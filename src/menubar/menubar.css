@@ -38,8 +38,21 @@
   transition: none;
 }
 
+.gg-mb-strip.has-bg-light:not(.is-solid-light)::after,
+.gg-mb-strip.has-bg-dark:not(.is-solid-dark)::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 0;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='96' height='96'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='2' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)' opacity='0.065'/%3E%3C/svg%3E");
+  background-size: 96px 96px;
+}
+
 .gg-mb-left,
 .gg-mb-right {
+  position: relative;
+  z-index: 1;
   display: flex;
   align-items: center;
   height: 100%;

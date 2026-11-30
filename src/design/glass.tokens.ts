@@ -44,8 +44,11 @@ export interface ResolvedGlassMaterial {
     "--gg-glass-tint": string;
     "--gg-glass-scrim": string;
     "--gg-glass-border": string;
+    "--gg-glass-rim-gradient": string;
+    "--gg-glass-inner-glow": string;
     "--gg-glass-specular-top": string;
     "--gg-glass-specular-bottom": string;
+    "--gg-glass-meniscus": string;
     "--gg-glass-shadow": string;
     "--gg-text-primary": string;
     "--gg-text-secondary": string;
@@ -103,12 +106,13 @@ export function resolveGlassMaterial(input: GlassMaterialInput): ResolvedGlassMa
   const bias = surfaceDensityBias(input.kind);
 
   // macOS Liquid Glass adapts contrast on both bright scenes and dark desktop apps.
+  // Keep strong milky scrim guard only for text-bearing surfaces ("menu" / "popover") so the Dock remains truly transparent.
   const brightSceneGuard = isLight
     ? Math.max(0, (luminance - 0.64) * 0.16)
-    : Math.max(0, (luminance - 0.48) * 0.4);
+    : Math.max(0, (luminance - 0.48) * 0.38);
   const darkSceneGuard =
-    isLight && (input.kind === "menu" || input.kind === "popover" || input.kind === "dock")
-      ? Math.max(0, (0.58 - luminance) * (input.kind === "dock" ? 0.52 : 0.72))
+    isLight && (input.kind === "menu" || input.kind === "popover")
+      ? Math.max(0, (0.58 - luminance) * 0.72)
       : 0;
 
   if (input.reduceTransparency) {
@@ -137,8 +141,11 @@ export function resolveGlassMaterial(input: GlassMaterialInput): ResolvedGlassMa
         "--gg-glass-tint": tint,
         "--gg-glass-scrim": "transparent",
         "--gg-glass-border": border,
+        "--gg-glass-rim-gradient": "none",
+        "--gg-glass-inner-glow": "transparent",
         "--gg-glass-specular-top": isLight ? "rgba(255, 255, 255, 0.9)" : "rgba(255, 255, 255, 0.14)",
         "--gg-glass-specular-bottom": isLight ? "rgba(0, 0, 0, 0.08)" : "rgba(0, 0, 0, 0.45)",
+        "--gg-glass-meniscus": "none",
         "--gg-glass-shadow": isLight
           ? "0 12px 32px rgba(15, 23, 42, 0.16), 0 2px 6px rgba(15, 23, 42, 0.09)"
           : "0 14px 36px rgba(0, 0, 0, 0.56), 0 2px 8px rgba(0, 0, 0, 0.36)",
@@ -153,34 +160,98 @@ export function resolveGlassMaterial(input: GlassMaterialInput): ResolvedGlassMa
     };
   }
 
-  // Piecewise Clear (0) -> Medium (0.5) -> Opaque (1) curve with unmistakable visual separation.
-  const baseCurve =
-    slider <= 0.5 ? lerp(0.11, 0.33, slider * 2) : lerp(0.33, 0.72, (slider - 0.5) * 2);
-  const darkBoost = isLight ? 0 : 0.05;
-  const clampedFrostAlpha = clampUnit(
-    Math.max(
-      0.08,
-      Math.min(0.86, baseCurve + darkBoost + bias.frostBoost + brightSceneGuard + darkSceneGuard)
-    )
-  );
+  // Piecewise Clear (0) -> Medium (0.5) -> Opaque (1) curve calibrated to macOS 27 Golden Gate Liquid Glass.
+  let clampedFrostAlpha: number;
+  if (input.kind === "dock") {
+    if (isLight) {
+      const dockBase = slider <= 0.5 ? lerp(0.42, 0.58, slider * 2) : lerp(0.58, 0.84, (slider - 0.5) * 2);
+      const subtleDarkAssist = Math.max(0, (0.35 - luminance) * 0.08);
+      clampedFrostAlpha = Math.max(0.4, Math.min(0.88, dockBase + subtleDarkAssist));
+    } else {
+      const dockBase = slider <= 0.5 ? lerp(0.54, 0.68, slider * 2) : lerp(0.68, 0.88, (slider - 0.5) * 2);
+      clampedFrostAlpha = Math.max(0.52, Math.min(0.9, dockBase + brightSceneGuard * 0.35));
+    }
+  } else {
+    const baseCurve =
+      slider <= 0.5 ? lerp(0.12, 0.34, slider * 2) : lerp(0.34, 0.72, (slider - 0.5) * 2);
+    const darkBoost = isLight ? 0 : 0.05;
+    clampedFrostAlpha = clampUnit(
+      Math.max(
+        0.1,
+        Math.min(0.86, baseCurve + darkBoost + bias.frostBoost + brightSceneGuard + darkSceneGuard)
+      )
+    );
+  }
 
-  const tintRgb = isLight ? "250, 252, 255" : "22, 26, 35";
+  const tintRgb =
+    input.kind === "dock"
+      ? isLight
+        ? "236, 240, 248"
+        : "24, 27, 34"
+      : isLight
+        ? "246, 248, 252"
+        : "24, 26, 32";
   const scrimAlpha =
     input.kind === "menu" || input.kind === "popover"
       ? clampUnit((isLight ? 0.1 : 0.12) + slider * 0.12 + brightSceneGuard * 0.5)
-      : clampUnit(0.02 + slider * 0.06);
+      : clampUnit(0.02 + slider * 0.05);
 
-  const blurPx = Math.max(4, Math.round(lerp(6, 18, slider) + bias.blurBias));
-  const distortionScale = Math.round(lerp(-165, -24, slider) * bias.distortFactor);
+  const blurPx =
+    input.kind === "dock"
+      ? Math.round(lerp(16, 36, slider))
+      : Math.max(8, Math.round(lerp(10, 26, slider) + bias.blurBias));
+  const distortionScale = Math.round(lerp(-78, -16, slider) * bias.distortFactor);
   // `displace` maps to <feGaussianBlur stdDeviation> in GlassSurface SVG filter: crisp refraction at Clear, deep frost at Opaque.
-  const displace = round3(lerp(3.5, 19, slider) + Math.max(0, bias.blurBias * 0.45));
-  const saturation = round3(lerp(1.48, 1.1, slider));
+  const displace = round3(lerp(2.2, 13.5, slider) + Math.max(0, bias.blurBias * 0.35));
+  const saturation = round3(
+    input.kind === "dock" ? lerp(1.36, 1.12, slider) : lerp(1.52, 1.12, slider)
+  );
   const opacity = round3(lerp(0.84, 0.98, slider));
-  const backgroundOpacity = round3(lerp(0.05, 0.32, slider) + Math.max(0, bias.frostBoost * 0.35));
+  const backgroundOpacity = round3(lerp(0.04, 0.28, slider) + Math.max(0, bias.frostBoost * 0.35));
   const chromaSpread = (1 - slider) * (input.kind === "dock" ? 1 : 0.4);
 
-  const specTopAlpha = isLight ? lerp(0.72, 0.46, slider) : lerp(0.36, 0.18, slider);
-  const borderAlpha = isLight ? lerp(0.46, 0.28, slider) : lerp(0.22, 0.14, slider);
+  const isDock = input.kind === "dock";
+  const rimTopLeft = isLight ? round3(lerp(0.56, 0.36, slider)) : round3(lerp(0.38, 0.22, slider));
+  const rimMidTop = isLight ? round3(lerp(0.32, 0.2, slider)) : round3(lerp(0.2, 0.12, slider));
+  const rimSide = isLight ? round3(lerp(0.16, 0.11, slider)) : round3(lerp(0.09, 0.06, slider));
+  const rimBottomRight = isLight ? round3(lerp(0.38, 0.24, slider)) : round3(lerp(0.24, 0.14, slider));
+  const rimGradient = `linear-gradient(168deg, rgba(255, 255, 255, ${rimTopLeft}) 0%, rgba(255, 255, 255, ${rimMidTop}) 24%, rgba(255, 255, 255, ${rimSide}) 52%, rgba(255, 255, 255, ${rimMidTop}) 78%, rgba(255, 255, 255, ${rimBottomRight}) 100%)`;
+
+  const specTopAlpha = isDock
+    ? isLight
+      ? lerp(0.3, 0.16, slider)
+      : lerp(0.2, 0.1, slider)
+    : isLight
+      ? lerp(0.68, 0.44, slider)
+      : lerp(0.42, 0.22, slider);
+  const specBottomAlpha = isDock
+    ? isLight
+      ? lerp(0.14, 0.07, slider)
+      : lerp(0.08, 0.04, slider)
+    : isLight
+      ? lerp(0.3, 0.18, slider)
+      : lerp(0.16, 0.08, slider);
+  const innerGlow = isDock
+    ? isLight
+      ? `rgba(255, 255, 255, ${round3(lerp(0.09, 0.04, slider))})`
+      : `rgba(255, 255, 255, ${round3(lerp(0.05, 0.02, slider))})`
+    : "transparent";
+  const borderAlpha = isLight ? lerp(0.42, 0.26, slider) : lerp(0.24, 0.14, slider);
+  const meniscus = isDock
+    ? isLight
+      ? `linear-gradient(180deg, rgba(255, 255, 255, ${round3(lerp(0.18, 0.09, slider))}) 0%, rgba(255, 255, 255, ${round3(lerp(0.04, 0.015, slider))}) 22%, rgba(255, 255, 255, 0) 60%, rgba(255, 255, 255, ${round3(lerp(0.07, 0.03, slider))}) 100%)`
+      : `linear-gradient(180deg, rgba(255, 255, 255, ${round3(lerp(0.12, 0.06, slider))}) 0%, rgba(255, 255, 255, ${round3(lerp(0.025, 0.01, slider))}) 22%, rgba(255, 255, 255, 0) 60%, rgba(255, 255, 255, ${round3(lerp(0.05, 0.02, slider))}) 100%)`
+    : isLight
+      ? `linear-gradient(180deg, rgba(255, 255, 255, ${round3(lerp(0.26, 0.14, slider))}) 0%, rgba(255, 255, 255, ${round3(lerp(0.05, 0.02, slider))}) 24%, rgba(255, 255, 255, 0) 64%, rgba(255, 255, 255, ${round3(lerp(0.12, 0.05, slider))}) 100%)`
+      : `linear-gradient(180deg, rgba(255, 255, 255, ${round3(lerp(0.16, 0.08, slider))}) 0%, rgba(255, 255, 255, ${round3(lerp(0.03, 0.01, slider))}) 24%, rgba(255, 255, 255, 0) 64%, rgba(255, 255, 255, ${round3(lerp(0.08, 0.03, slider))}) 100%)`;
+
+  const glassShadow = isDock
+    ? isLight
+      ? "0 10px 28px rgba(10, 14, 24, 0.18), 0 2px 8px rgba(10, 14, 24, 0.08), 0 0 0 0.5px rgba(0, 0, 0, 0.09)"
+      : "0 14px 36px rgba(0, 0, 0, 0.44), 0 3px 10px rgba(0, 0, 0, 0.24), 0 0 0 0.5px rgba(0, 0, 0, 0.28)"
+    : isLight
+      ? "0 18px 40px rgba(10, 14, 24, 0.28), 0 4px 12px rgba(10, 14, 24, 0.14), 0 0 0 0.5px rgba(0, 0, 0, 0.22)"
+      : "0 20px 46px rgba(0, 0, 0, 0.58), 0 5px 14px rgba(0, 0, 0, 0.36), 0 0 0 0.5px rgba(0, 0, 0, 0.35)";
 
   return {
     slider,
@@ -197,8 +268,8 @@ export function resolveGlassMaterial(input: GlassMaterialInput): ResolvedGlassMa
       opacity,
       backgroundOpacity,
       redOffset: 0,
-      greenOffset: Math.round(5 * chromaSpread),
-      blueOffset: Math.round(11 * chromaSpread),
+      greenOffset: Math.round(2 * chromaSpread),
+      blueOffset: Math.round(4 * chromaSpread),
       refraction: true,
     },
     cssVars: {
@@ -206,20 +277,17 @@ export function resolveGlassMaterial(input: GlassMaterialInput): ResolvedGlassMa
       "--gg-glass-scrim": isLight
         ? `rgba(255, 255, 255, ${round3(scrimAlpha * 0.7)})`
         : `rgba(10, 14, 22, ${round3(scrimAlpha * 0.85)})`,
-      "--gg-glass-border": isLight
-        ? `rgba(255, 255, 255, ${round3(borderAlpha)})`
-        : `rgba(255, 255, 255, ${round3(borderAlpha)})`,
+      "--gg-glass-border": `rgba(255, 255, 255, ${round3(borderAlpha)})`,
+      "--gg-glass-rim-gradient": rimGradient,
+      "--gg-glass-inner-glow": innerGlow,
       "--gg-glass-specular-top": `rgba(255, 255, 255, ${round3(specTopAlpha)})`,
-      "--gg-glass-specular-bottom": isLight
-        ? `rgba(16, 24, 40, ${round3(lerp(0.1, 0.18, slider))})`
-        : `rgba(0, 0, 0, ${round3(lerp(0.32, 0.5, slider))})`,
-      "--gg-glass-shadow": isLight
-        ? "0 18px 42px rgba(13, 21, 36, 0.19), 0 4px 12px rgba(13, 21, 36, 0.1), 0 0 0 0.5px rgba(15, 23, 42, 0.08)"
-        : "0 20px 46px rgba(0, 0, 0, 0.58), 0 5px 14px rgba(0, 0, 0, 0.36), 0 0 0 0.5px rgba(255, 255, 255, 0.07)",
+      "--gg-glass-specular-bottom": `rgba(255, 255, 255, ${round3(specBottomAlpha)})`,
+      "--gg-glass-meniscus": meniscus,
+      "--gg-glass-shadow": glassShadow,
       "--gg-text-primary": isLight ? "rgba(12, 16, 24, 0.95)" : "rgba(246, 248, 252, 0.97)",
       "--gg-text-secondary": isLight ? "rgba(38, 46, 62, 0.82)" : "rgba(216, 224, 238, 0.8)",
       "--gg-text-disabled": isLight ? "rgba(54, 62, 78, 0.56)" : "rgba(196, 206, 222, 0.54)",
-      "--gg-separator": isLight ? "rgba(15, 20, 30, 0.14)" : "rgba(255, 255, 255, 0.16)",
+      "--gg-separator": isLight ? "rgba(18, 22, 30, 0.32)" : "rgba(255, 255, 255, 0.24)",
       "--gg-selection-bg": "#0060df",
       "--gg-selection-fg": "#ffffff",
       "--gg-hover-pill": isLight ? "rgba(15, 23, 42, 0.09)" : "rgba(255, 255, 255, 0.15)",

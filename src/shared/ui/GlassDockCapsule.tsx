@@ -30,7 +30,7 @@ export const SAMPLE_DOCK_ENTRIES: readonly DockSampleEntry[] = [
   { id: "notes", label: "Notes", icon: "notes", fullBleed: true, indicator: "background" },
   { id: "legacy", label: "Mixer Utility", icon: "legacy-win", fullBleed: false, indicator: "none" },
   { id: "settings", label: "System Settings", icon: "settings", fullBleed: true, indicator: "none", dividerAfter: true },
-  { id: "trash", label: "Trash", icon: "trash", fullBleed: false, indicator: "none" },
+  { id: "trash", label: "Trash", icon: "trash", fullBleed: true, indicator: "none" },
 ];
 
 export interface GlassDockCapsuleProps {

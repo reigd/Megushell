@@ -31,16 +31,6 @@ import { DockPoofBurstLayer } from "./DockPoofBurst";
 import { DockSlotIcon } from "./DockSlotIcon";
 import type { DockRenderEntry, DockSlotItem, PoofParticleBurst } from "./dockTypes";
 
-export interface DockWallpaperBackdrop {
-  dataUrl: string;
-  monLeft: number;
-  monTop: number;
-  monWidth: number;
-  monHeight: number;
-  winLeft: number;
-  winTop: number;
-}
-
 export interface DockBarProps {
   entries: DockRenderEntry[];
   settings: DockSettingsState;
@@ -49,7 +39,6 @@ export interface DockBarProps {
   reduceTransparency: boolean;
   reduceMotion: boolean;
   wallpaperLuminance?: number;
-  nativeBackdrop?: DockWallpaperBackdrop | null;
   launchingSlotIds: ReadonlySet<string>;
   flashingSlotIds: ReadonlySet<string>;
   poofs: readonly PoofParticleBurst[];
@@ -99,7 +88,6 @@ export function DockBar({
   reduceTransparency,
   reduceMotion,
   wallpaperLuminance,
-  nativeBackdrop = null,
   launchingSlotIds,
   flashingSlotIds,
   poofs,
@@ -850,15 +838,8 @@ export function DockBar({
     "--dock-sep-len": `${Math.round(baseSize * DOCK_METRICS.separatorHeightRatio)}px`,
   } as CSSProperties;
 
-  const backdropStyle: CSSProperties | undefined = nativeBackdrop
-    ? {
-        backgroundImage: `url("${nativeBackdrop.dataUrl}")`,
-        backgroundSize: `${nativeBackdrop.monWidth}px ${nativeBackdrop.monHeight}px`,
-        backgroundPosition: `${nativeBackdrop.monLeft - nativeBackdrop.winLeft}px ${nativeBackdrop.monTop - nativeBackdrop.winTop}px`,
-      }
-    : undefined;
-
   const hoverThemeClass = theme === "light" ? "gg-dock-pill--light" : "gg-dock-pill--dark";
+  const dockThemeClass = theme === "dark" ? "gg-theme-dark" : "gg-theme-light";
 
   return (
     <>
@@ -874,7 +855,7 @@ export function DockBar({
 
       <div
         ref={shellRef}
-        className={`gg-dock-anchor gg-dock-anchor--${position} ${
+        className={`gg-dock-anchor gg-dock-anchor--${position} ${dockThemeClass} ${
           embedded ? "gg-dock-anchor--embedded" : ""
         } ${isDockHidden ? "gg-dock-anchor--hidden" : ""}`}
         style={shellStyle}
@@ -914,17 +895,12 @@ export function DockBar({
         >
           {/* Unclipped Liquid Glass backing behind icons */}
           <div ref={backingRef} className="gg-dock-glass-backing" style={{ borderRadius: `${capsuleRadius}px` }}>
-            {nativeBackdrop ? (
-              <div
-                className="gg-dock-native-wallpaper-slice"
-                style={{ ...backdropStyle, borderRadius: `${capsuleRadius}px` }}
-              />
-            ) : null}
             <LiquidGlassSurface
               slider={slider}
               theme={theme}
               reduceTransparency={reduceTransparency}
               kind="dock"
+              backdropMode={embedded ? "dom-refraction" : "native-transparent"}
               wallpaperLuminance={wallpaperLuminance}
               width="100%"
               height="100%"

@@ -6,18 +6,18 @@ export const DOCK_METRICS = {
   iconSizeMax: 128,
   magnifiedSizeDefault: 96,
   magnifiedSizeMax: 128,
-  capsulePaddingX: 10,
+  capsulePaddingX: 11,
   capsulePaddingY: 8,
   capsuleGap: 8,
   capsuleBottomGap: 8,
   capsuleMinRadius: 16,
-  capsuleMaxRadius: 28,
-  capsuleRadiusRatio: 0.34,
+  capsuleMaxRadius: 34,
+  capsuleRadiusRatio: 0.38,
   iconCornerRatio: 0.225,
   separatorWidth: 1,
   separatorMarginX: 4,
   separatorHeightRatio: 0.64,
-  indicatorSize: 4.5,
+  indicatorSize: 4,
   indicatorOffsetY: 3,
   indicatorMaxHeight: 7,
   hoverLabelOffsetY: 12,
@@ -41,7 +41,7 @@ export interface DockIndicatorStyle {
 }
 
 export function resolveDockCapsuleRadius(iconSize: number): number {
-  const raw = Math.round(iconSize * DOCK_METRICS.capsuleRadiusRatio + DOCK_METRICS.capsulePaddingY * 0.45);
+  const raw = Math.round(iconSize * DOCK_METRICS.capsuleRadiusRatio + DOCK_METRICS.capsulePaddingY * 0.5);
   return Math.max(DOCK_METRICS.capsuleMinRadius, Math.min(DOCK_METRICS.capsuleMaxRadius, raw));
 }
 
@@ -91,7 +91,7 @@ export function resolveDockIndicatorStyle(
   }
   return {
     sizePx: DOCK_METRICS.indicatorSize,
-    background: theme === "light" ? "rgba(20, 24, 34, 0.78)" : "rgba(255, 255, 255, 0.88)",
+    background: theme === "light" ? "rgba(18, 20, 24, 0.82)" : "rgba(255, 255, 255, 0.9)",
     opacity: 1,
     tooltipTag: null,
   };

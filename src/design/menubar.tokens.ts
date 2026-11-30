@@ -127,23 +127,23 @@ export function resolveMenuBarAppearance(input: MenuBarAppearanceInput): MenuBar
   }
 
   if (input.showBackground) {
-    const tintAlpha = piecewiseAlpha(slider, 0.38, 0.62, 0.88);
-    const blurPx = Math.round(14 + slider * 12);
-    const satPct = Math.round(170 - slider * 35);
+    const tintAlpha = piecewiseAlpha(slider, 0.52, 0.68, 0.88);
+    const blurPx = Math.round(16 + slider * 14);
+    const satPct = Math.round(168 - slider * 35);
     return {
       mode: "background",
       theme: input.theme,
       tintAlpha,
-      backgroundColor: isLight ? `rgba(246, 248, 252, ${tintAlpha})` : `rgba(20, 24, 33, ${tintAlpha})`,
+      backgroundColor: isLight ? `rgba(238, 241, 248, ${tintAlpha})` : `rgba(24, 27, 34, ${tintAlpha})`,
       backgroundImage: isLight
-        ? "linear-gradient(180deg, rgba(255, 255, 255, 0.18) 0%, rgba(255, 255, 255, 0) 100%)"
-        : "linear-gradient(180deg, rgba(255, 255, 255, 0.06) 0%, rgba(255, 255, 255, 0) 100%)",
+        ? "linear-gradient(180deg, rgba(255, 255, 255, 0.22) 0%, rgba(255, 255, 255, 0) 100%)"
+        : "linear-gradient(180deg, rgba(255, 255, 255, 0.08) 0%, rgba(255, 255, 255, 0) 100%)",
       borderBottom: isLight
         ? "1px solid rgba(15, 23, 42, 0.1)"
         : "1px solid rgba(255, 255, 255, 0.12)",
       boxShadow: isLight
-        ? "inset 0 1px 0 rgba(255, 255, 255, 0.45)"
-        : "inset 0 1px 0 rgba(255, 255, 255, 0.12)",
+        ? "inset 0 1px 0 rgba(255, 255, 255, 0.48)"
+        : "inset 0 1px 0 rgba(255, 255, 255, 0.14)",
       backdropFilter: `blur(${blurPx}px) saturate(${satPct}%)`,
       tone: buildMenuBarTone(isLight, true),
     };

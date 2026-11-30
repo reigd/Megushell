@@ -77,7 +77,7 @@ describe("glass.tokens", () => {
       return m ? Number(m[1]) : 0;
     };
 
-    for (const kind of ["dock", "menu", "popover"] as const) {
+    for (const kind of ["menu", "popover"] as const) {
       const lightOnBright = resolveGlassMaterial({
         slider: 0,
         theme: "light",
@@ -96,6 +96,35 @@ describe("glass.tokens", () => {
         parseTintAlpha(lightOnBright.cssVars["--gg-glass-tint"]) + 0.2,
       );
     }
+
+    // Dock stays genuinely translucent at Clear even over dark scenes while scaling monotonically.
+    const dockLightClear = resolveGlassMaterial({
+      slider: 0,
+      theme: "light",
+      reduceTransparency: false,
+      kind: "dock",
+      wallpaperLuminance: 0.08,
+    });
+    const dockLightMid = resolveGlassMaterial({
+      slider: 0.5,
+      theme: "light",
+      reduceTransparency: false,
+      kind: "dock",
+      wallpaperLuminance: 0.42,
+    });
+    const dockLightOpaque = resolveGlassMaterial({
+      slider: 1,
+      theme: "light",
+      reduceTransparency: false,
+      kind: "dock",
+      wallpaperLuminance: 0.42,
+    });
+    expect(parseTintAlpha(dockLightClear.cssVars["--gg-glass-tint"])).toBeGreaterThanOrEqual(0.4);
+    expect(parseTintAlpha(dockLightClear.cssVars["--gg-glass-tint"])).toBeLessThanOrEqual(0.52);
+    expect(parseTintAlpha(dockLightMid.cssVars["--gg-glass-tint"])).toBeLessThan(
+      parseTintAlpha(dockLightOpaque.cssVars["--gg-glass-tint"]),
+    );
+    expect(dockLightClear.cssVars["--gg-glass-meniscus"]).not.toBe("none");
 
     const darkOnDark = resolveGlassMaterial({
       slider: 0,
@@ -282,12 +311,14 @@ describe("M4 matrix invariants (themes, slider extremes, reduce transparency/mot
         expect(mid.surfaceProps.blur!).toBeLessThan(max.surfaceProps.blur!);
         expect(min.surfaceProps.backgroundOpacity!).toBeLessThan(max.surfaceProps.backgroundOpacity!);
         expect(min.cssVars["--gg-glass-tint"]).toBeTruthy();
+        expect(min.cssVars["--gg-glass-rim-gradient"]).not.toBe("none");
 
         const solid = resolveGlassMaterial({ slider: 0, theme, reduceTransparency: true, kind });
         expect(solid.refractionEnabled).toBe(false);
         expect(solid.surfaceProps.refraction).toBe(false);
         expect(solid.surfaceProps.distortionScale).toBe(0);
         expect(solid.surfaceProps.opacity).toBe(1);
+        expect(solid.cssVars["--gg-glass-rim-gradient"]).toBe("none");
       }
     }
   });

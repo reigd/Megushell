@@ -116,13 +116,6 @@
   will-change: transform;
 }
 
-.gg-dock-native-wallpaper-slice {
-  position: absolute;
-  inset: 0;
-  background-repeat: no-repeat;
-  opacity: 0.94;
-}
-
 .gg-dock-track {
   position: relative;
   z-index: 2;
@@ -192,6 +185,10 @@
   justify-content: center;
   pointer-events: auto;
   will-change: transform;
+}
+
+.gg-dock-tile .gg-squircle-icon {
+  filter: drop-shadow(0 3px 6px rgba(0, 0, 0, 0.24));
 }
 
 .gg-dock-slot-item--bottom .gg-dock-tile {
@@ -283,7 +280,13 @@
   flex: none;
   align-self: center;
   border-radius: 1px;
+  background: rgba(18, 22, 30, 0.34);
+  box-shadow: 0.5px 0 0 rgba(255, 255, 255, 0.18);
+}
+
+.gg-theme-dark .gg-dock-separator {
   background: rgba(255, 255, 255, 0.24);
+  box-shadow: 0.5px 0 0 rgba(0, 0, 0, 0.28);
 }
 
 .gg-dock-separator--bottom {

@@ -6,6 +6,8 @@ import {
   type ResolvedTheme,
 } from "../../design/glass.tokens";
 
+export type LiquidGlassBackdropMode = "dom-refraction" | "native-transparent";
+
 export interface LiquidGlassSurfaceProps {
   children?: ReactNode;
   slider: number;
@@ -19,6 +21,7 @@ export interface LiquidGlassSurfaceProps {
   padding?: string | number;
   renderer?: GlassSurfaceRenderer;
   backdrop?: RefObject<GlassSurfaceBackdrop | null> | GlassSurfaceBackdrop | null;
+  backdropMode?: LiquidGlassBackdropMode;
   className?: string;
   style?: CSSProperties;
 }
@@ -36,6 +39,7 @@ export function LiquidGlassSurface({
   padding = 0,
   renderer = "svg",
   backdrop = null,
+  backdropMode = "dom-refraction",
   className = "",
   style,
 }: LiquidGlassSurfaceProps) {
@@ -57,6 +61,22 @@ export function LiquidGlassSurface({
     ...style,
   } as CSSProperties;
 
+  if (backdropMode === "native-transparent") {
+    return (
+      <div
+        className={`gg-glass gg-glass--${kind} gg-glass--native ${themeClass} ${opaqueClass} ${className}`.trim()}
+        style={{
+          ...mergedStyle,
+          width: typeof width === "number" ? `${width}px` : width,
+          height: typeof height === "number" ? `${height}px` : height,
+          borderRadius: `${borderRadius}px`,
+        }}
+      >
+        <div className="glass-surface__content">{children}</div>
+      </div>
+    );
+  }
+
   return (
     <GlassSurface
       width={width}
@@ -66,7 +86,7 @@ export function LiquidGlassSurface({
       renderer={renderer}
       backdrop={backdrop}
       {...material.surfaceProps}
-      className={`gg-glass ${themeClass} ${opaqueClass} ${className}`.trim()}
+      className={`gg-glass gg-glass--${kind} ${themeClass} ${opaqueClass} ${className}`.trim()}
       style={mergedStyle}
     >
       {children}

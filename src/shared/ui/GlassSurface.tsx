@@ -356,6 +356,24 @@ const bendShape = (trace: ShapeTrace, edge: number, softness: number, calm: numb
   });
 };
 
+const supportsSVGFilters = () => {
+  if (typeof window === 'undefined' || typeof document === 'undefined') {
+    return false;
+  }
+
+  const isWebkit = /Safari/.test(navigator.userAgent) && !/Chrome/.test(navigator.userAgent);
+  const isFirefox = /Firefox/.test(navigator.userAgent);
+
+  if (isWebkit || isFirefox) {
+    return false;
+  }
+
+  const div = document.createElement('div');
+  div.style.backdropFilter = 'url(#gg-svg-test)';
+
+  return div.style.backdropFilter !== '';
+};
+
 const GlassSurface = ({
   children,
   width = 200,
@@ -388,8 +406,8 @@ const GlassSurface = ({
   const blueGradId = `blue-grad-${uniqueId}`;
   const softId = `soft-${uniqueId}`;
 
-  const [svgSupported, setSvgSupported] = useState<boolean>(false);
-  const [checked, setChecked] = useState(false);
+  const [svgSupported] = useState<boolean>(() => supportsSVGFilters());
+  const [checked] = useState<boolean>(() => typeof window !== 'undefined');
   const [webglFailed, setWebglFailed] = useState(false);
   const [boxSize, setBoxSize] = useState<string>('');
   const [loaded, setLoaded] = useState<{ src: string; image: HTMLImageElement | null }>({ src: '', image: null });
@@ -547,11 +565,6 @@ const GlassSurface = ({
     if (shape && trace) setArt({ src: shape, box: trace.box, line: trace.line, glow: trace.glow });
     else if (shape && loaded.src === shape) setArt({ src: shape, failed: true });
   }, [shape, loaded, boxSize, borderWidth, blur, opacity, brightness]);
-
-  useEffect(() => {
-    setSvgSupported(supportsSVGFilters());
-    setChecked(true);
-  }, []);
 
   const webgl =
     checked &&
@@ -801,24 +814,6 @@ const GlassSurface = ({
       gl.deleteProgram(program);
     };
   }, [webgl]);
-
-  const supportsSVGFilters = () => {
-    if (typeof window === 'undefined' || typeof document === 'undefined') {
-      return false;
-    }
-
-    const isWebkit = /Safari/.test(navigator.userAgent) && !/Chrome/.test(navigator.userAgent);
-    const isFirefox = /Firefox/.test(navigator.userAgent);
-
-    if (isWebkit || isFirefox) {
-      return false;
-    }
-
-    const div = document.createElement('div');
-    div.style.backdropFilter = `url(#${filterId})`;
-
-    return div.style.backdropFilter !== '';
-  };
 
   const outline = shape && art?.src === shape && !art.failed ? art : null;
   const maskUrl = outline ? `url("${outline.src.replace(/"/g, '%22').replace(/[\n\r]+/g, ' ')}")` : '';

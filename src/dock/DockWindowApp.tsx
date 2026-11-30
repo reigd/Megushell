@@ -1,9 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { resolveEffectiveTheme, useAppearanceStore } from "../design/appearanceStore";
-import { resolveGlassMaterial } from "../design/glass.tokens";
 import { getNativeBridge } from "../shared/ipc/bridge";
 import type { DockWindowBounds, MonitorSnapshot, RegionRect } from "../shared/ipc/types";
-import { DockBar, type DockWallpaperBackdrop } from "./DockBar";
+import { DockBar } from "./DockBar";
 import { useDockController } from "./useDockController";
 
 export function DockWindowApp() {
@@ -12,14 +11,12 @@ export function DockWindowApp() {
   const [monitor, setMonitor] = useState<MonitorSnapshot | null>(null);
   const dock = useDockController({ monitorIndex: monitor?.index ?? 0 });
   const [winBounds, setWinBounds] = useState<DockWindowBounds | null>(null);
-  const [blurredWallUrl, setBlurredWallUrl] = useState<string | null>(null);
   const [edgeRevealActive, setEdgeRevealActive] = useState(false);
 
   const revealTimerRef = useRef<number | null>(null);
   const lastRectSigRef = useRef<string>("");
   const lastBoundsSigRef = useRef<string>("");
   const lastAppBarSigRef = useRef<string>("");
-  const lastWallUrlRef = useRef<string>("");
 
   const slider = appearance.liquidGlass;
   const theme = resolveEffectiveTheme(appearance.themePreference, appearance.systemDarkMode);
@@ -67,34 +64,6 @@ export function DockWindowApp() {
       window.clearInterval(timer);
     };
   }, [bridge]);
-
-  // Capture GPU-blurred monitor wallpaper when monitor/theme/slider settles (C++ caches encoded PNG on hits)
-  useEffect(() => {
-    if (!monitor) return;
-    let alive = true;
-    const mat = resolveGlassMaterial({
-      slider,
-      theme,
-      reduceTransparency,
-      kind: "dock",
-    });
-    const blur = mat.refractionEnabled ? (mat.surfaceProps.blur ?? 16) : 0;
-    const delayMs = lastWallUrlRef.current ? 65 : 0;
-    const timer = window.setTimeout(() => {
-      void bridge
-        .captureBlurredWallpaper(monitor.index, blur)
-        .then((wall) => {
-          if (!alive || !wall.dataUrl || wall.dataUrl === lastWallUrlRef.current) return;
-          lastWallUrlRef.current = wall.dataUrl;
-          setBlurredWallUrl(wall.dataUrl);
-        })
-        .catch(() => {});
-    }, delayMs);
-    return () => {
-      alive = false;
-      window.clearTimeout(timer);
-    };
-  }, [bridge, monitor, reduceTransparency, slider, theme]);
 
   // Synchronize Dock overlay HWND bounds + AppBar reservation cleanly with Monitor & Settings
   useEffect(() => {
@@ -245,55 +214,6 @@ export function DockWindowApp() {
   );
 
   const dpr = window.devicePixelRatio || 1;
-  const [wallLuminance, setWallLuminance] = useState<number>(0.42);
-
-  useEffect(() => {
-    if (!blurredWallUrl || typeof document === "undefined") return;
-    let cancelled = false;
-    const img = new Image();
-    img.onload = () => {
-      if (cancelled || img.naturalWidth <= 0 || img.naturalHeight <= 0) return;
-      try {
-        const canvas = document.createElement("canvas");
-        canvas.width = 16;
-        canvas.height = 16;
-        const ctx = canvas.getContext("2d", { willReadFrequently: true });
-        if (!ctx) return;
-        const sy = Math.floor(img.naturalHeight * 0.85);
-        const sh = Math.max(1, img.naturalHeight - sy);
-        ctx.drawImage(img, 0, sy, img.naturalWidth, sh, 0, 0, 16, 16);
-        const data = ctx.getImageData(0, 0, 16, 16).data;
-        let sum = 0;
-        for (let i = 0; i < data.length; i += 4) {
-          sum +=
-            (0.2126 * (data[i] ?? 0) +
-              0.7152 * (data[i + 1] ?? 0) +
-              0.0722 * (data[i + 2] ?? 0)) /
-            255;
-        }
-        setWallLuminance(sum / (16 * 16));
-      } catch {
-        // Keep previous luminance on canvas taint
-      }
-    };
-    img.src = blurredWallUrl;
-    return () => {
-      cancelled = true;
-    };
-  }, [blurredWallUrl]);
-
-  const nativeBackdrop: DockWallpaperBackdrop | null =
-    blurredWallUrl && monitor && winBounds
-      ? {
-          dataUrl: blurredWallUrl,
-          monLeft: monitor.left / dpr,
-          monTop: monitor.top / dpr,
-          monWidth: (monitor.right - monitor.left) / dpr,
-          monHeight: (monitor.bottom - monitor.top) / dpr,
-          winLeft: winBounds.left / dpr,
-          winTop: winBounds.top / dpr,
-        }
-      : null;
 
   return (
     <div style={{ width: "100vw", height: "100vh", position: "relative", background: "transparent" }}>
@@ -304,8 +224,6 @@ export function DockWindowApp() {
         theme={theme}
         reduceTransparency={reduceTransparency}
         reduceMotion={reduceMotion}
-        wallpaperLuminance={wallLuminance}
-        nativeBackdrop={nativeBackdrop}
         launchingSlotIds={dock.launchingSlotIds}
         flashingSlotIds={dock.flashingSlotIds}
         poofs={dock.poofs}
