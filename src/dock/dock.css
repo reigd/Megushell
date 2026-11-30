@@ -1,0 +1,503 @@
+.gg-dock-anchor {
+  position: fixed;
+  z-index: 40;
+  pointer-events: none;
+  transition:
+    transform 0.34s cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 0.2s ease;
+}
+
+.gg-dock-anchor--embedded {
+  position: absolute;
+}
+
+.gg-dock-anchor--bottom {
+  left: 50%;
+  bottom: 8px;
+  transform: translate3d(-50%, 0, 0);
+}
+
+.gg-dock-anchor--left {
+  left: 8px;
+  top: calc(50% + 14px);
+  transform: translate3d(0, -50%, 0);
+}
+
+.gg-dock-anchor--right {
+  right: 8px;
+  top: calc(50% + 14px);
+  transform: translate3d(0, -50%, 0);
+}
+
+.gg-dock-anchor--bottom.gg-dock-anchor--hidden {
+  opacity: 0;
+  transform: translate3d(-50%, calc(100% + 26px), 0);
+}
+
+.gg-dock-anchor--left.gg-dock-anchor--hidden {
+  opacity: 0;
+  transform: translate3d(calc(-100% - 26px), -50%, 0);
+}
+
+.gg-dock-anchor--right.gg-dock-anchor--hidden {
+  opacity: 0;
+  transform: translate3d(calc(100% + 26px), -50%, 0);
+}
+
+.gg-dock-edge-sensor {
+  position: fixed;
+  z-index: 39;
+  pointer-events: auto;
+  background: transparent;
+}
+
+.gg-dock-edge-sensor--embedded {
+  position: absolute;
+}
+
+.gg-dock-edge-sensor--bottom {
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 6px;
+}
+
+.gg-dock-edge-sensor--left {
+  left: 0;
+  top: 0;
+  bottom: 0;
+  width: 6px;
+}
+
+.gg-dock-edge-sensor--right {
+  right: 0;
+  top: 0;
+  bottom: 0;
+  width: 6px;
+}
+
+.gg-dock-capsule {
+  position: relative;
+  display: inline-flex;
+  pointer-events: auto;
+  overflow: visible;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.gg-dock-anchor--hidden .gg-dock-capsule {
+  pointer-events: none;
+}
+
+.gg-dock-capsule--bottom {
+  height: var(--dock-thickness);
+  padding: var(--dock-pad-cross-lead) var(--dock-pad-main) var(--dock-pad-indicator) var(--dock-pad-main);
+  align-items: flex-end;
+}
+
+.gg-dock-capsule--left {
+  width: var(--dock-thickness);
+  padding: var(--dock-pad-main) var(--dock-pad-cross-lead) var(--dock-pad-main) var(--dock-pad-indicator);
+  align-items: flex-start;
+}
+
+.gg-dock-capsule--right {
+  width: var(--dock-thickness);
+  padding: var(--dock-pad-main) var(--dock-pad-indicator) var(--dock-pad-main) var(--dock-pad-cross-lead);
+  align-items: flex-end;
+}
+
+.gg-dock-glass-backing {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  pointer-events: none;
+  transform-origin: center center;
+  will-change: transform;
+}
+
+.gg-dock-native-wallpaper-slice {
+  position: absolute;
+  inset: 0;
+  background-repeat: no-repeat;
+  opacity: 0.94;
+}
+
+.gg-dock-track {
+  position: relative;
+  z-index: 2;
+  display: flex;
+  gap: var(--dock-gap);
+  overflow: visible;
+}
+
+.gg-dock-track--bottom {
+  flex-direction: row;
+  align-items: flex-end;
+}
+
+.gg-dock-track--left {
+  flex-direction: column;
+  align-items: flex-start;
+}
+
+.gg-dock-track--right {
+  flex-direction: column;
+  align-items: flex-end;
+}
+
+.gg-dock-slot-item {
+  position: relative;
+  flex: none;
+  overflow: visible;
+  will-change: transform;
+}
+
+.gg-dock-slot {
+  position: relative;
+  display: block;
+  width: 100%;
+  height: 100%;
+  padding: 0;
+  margin: 0;
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+  outline: none;
+  overflow: visible;
+}
+
+.gg-dock-slot-item--dragged-hidden {
+  width: 0 !important;
+  height: 0 !important;
+  opacity: 0;
+  margin: 0 -4px;
+  pointer-events: none;
+  transition: width 0.2s cubic-bezier(0.22, 1, 0.36, 1), height 0.2s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.14s ease;
+}
+
+.gg-dock-drag-gap {
+  flex: none;
+  border-radius: 14px;
+  background: rgba(255, 255, 255, 0.08);
+  transition:
+    width 0.18s cubic-bezier(0.22, 1, 0.36, 1),
+    height 0.18s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.gg-dock-tile {
+  position: absolute;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: auto;
+  will-change: transform;
+}
+
+.gg-dock-slot-item--bottom .gg-dock-tile {
+  left: 50%;
+  bottom: 0;
+  transform-origin: bottom center;
+}
+
+.gg-dock-slot-item--left .gg-dock-tile {
+  left: 0;
+  top: 50%;
+  transform-origin: left center;
+}
+
+.gg-dock-slot-item--right .gg-dock-tile {
+  right: 0;
+  top: 50%;
+  transform-origin: right center;
+}
+
+.gg-dock-slot:active .gg-dock-tile {
+  filter: brightness(0.84);
+}
+
+.gg-dock-slot:focus-visible .gg-dock-tile {
+  outline: 2px solid var(--gg-accent);
+  outline-offset: 2px;
+  border-radius: 16px;
+}
+
+.gg-dock-slot-item--drop-target .gg-dock-tile::after {
+  content: "";
+  position: absolute;
+  inset: -4px;
+  border-radius: 18px;
+  border: 2px solid var(--gg-accent);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--gg-accent) 28%, transparent);
+}
+
+.gg-dock-icon-img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  display: block;
+}
+
+.gg-dock-icon-img--plated {
+  width: 74%;
+  height: 74%;
+}
+
+.gg-dock-fallback-tile {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: #ffffff;
+  font-weight: 700;
+  font-size: 16px;
+  letter-spacing: -0.02em;
+  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.35);
+}
+
+.gg-dock-indicator {
+  position: absolute;
+  border-radius: 999px;
+  pointer-events: none;
+  transition: opacity 0.16s ease, background 0.16s ease;
+}
+
+.gg-dock-indicator--bottom {
+  bottom: -7.5px;
+  left: 50%;
+  transform: translateX(-50%);
+}
+
+.gg-dock-indicator--left {
+  left: -7.5px;
+  top: 50%;
+  transform: translateY(-50%);
+}
+
+.gg-dock-indicator--right {
+  right: -7.5px;
+  top: 50%;
+  transform: translateY(-50%);
+}
+
+.gg-dock-separator {
+  flex: none;
+  align-self: center;
+  border-radius: 1px;
+  background: rgba(255, 255, 255, 0.24);
+}
+
+.gg-dock-separator--bottom {
+  width: 1px;
+  height: var(--dock-sep-len);
+  margin: 0 4px 1px;
+}
+
+.gg-dock-separator--left,
+.gg-dock-separator--right {
+  width: var(--dock-sep-len);
+  height: 1px;
+  margin: 4px 0;
+}
+
+.gg-dock-hover-pill {
+  position: absolute;
+  z-index: 12;
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 1px;
+  padding: 5px 11px;
+  border-radius: 9px;
+  white-space: nowrap;
+  pointer-events: none;
+  animation: ggHoverPillIn 0.08s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+@keyframes ggHoverPillIn {
+  from {
+    opacity: 0;
+    scale: 0.95;
+  }
+  to {
+    opacity: 1;
+    scale: 1;
+  }
+}
+
+.gg-dock-hover-pill--bottom {
+  bottom: calc(var(--dock-base) + 16px);
+  left: 50%;
+  transform: translate3d(-50%, calc(-1 * var(--slot-mag-lift, 0px)), 0);
+}
+
+.gg-dock-hover-pill--left {
+  left: calc(var(--dock-base) + 16px);
+  top: 50%;
+  transform: translate3d(var(--slot-mag-lift, 0px), -50%, 0);
+  align-items: flex-start;
+}
+
+.gg-dock-hover-pill--right {
+  right: calc(var(--dock-base) + 16px);
+  top: 50%;
+  transform: translate3d(calc(-1 * var(--slot-mag-lift, 0px)), -50%, 0);
+  align-items: flex-end;
+}
+
+.gg-reduced-motion .gg-dock-anchor {
+  transition: opacity 0.12s ease;
+}
+
+.gg-reduced-motion .gg-dock-anchor--bottom.gg-dock-anchor--hidden {
+  transform: translate3d(-50%, 0, 0);
+}
+
+.gg-reduced-motion .gg-dock-anchor--left.gg-dock-anchor--hidden {
+  transform: translate3d(0, -50%, 0);
+}
+
+.gg-reduced-motion .gg-dock-anchor--right.gg-dock-anchor--hidden {
+  transform: translate3d(0, -50%, 0);
+}
+
+.gg-reduced-motion .gg-dock-hover-pill {
+  animation: none;
+}
+
+.gg-dock-pill--dark,
+.gg-dock-remove-pill.gg-dock-pill--dark {
+  background: rgba(24, 28, 36, 0.86);
+  color: rgba(255, 255, 255, 0.96);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.18),
+    0 10px 26px rgba(0, 0, 0, 0.36);
+  backdrop-filter: blur(18px) saturate(1.4);
+}
+
+.gg-dock-pill--light,
+.gg-dock-remove-pill.gg-dock-pill--light {
+  background: rgba(250, 251, 255, 0.88);
+  color: rgba(16, 20, 28, 0.94);
+  border: 1px solid rgba(255, 255, 255, 0.72);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.92),
+    0 10px 26px rgba(15, 23, 42, 0.22);
+  backdrop-filter: blur(18px) saturate(1.4);
+}
+
+.gg-dock-hover-pill__title {
+  font-size: 12px;
+  font-weight: 550;
+  line-height: 1.25;
+}
+
+.gg-dock-hover-pill__sub {
+  font-size: 10.5px;
+  font-weight: 500;
+  opacity: 0.7;
+  line-height: 1.2;
+}
+
+.gg-dock-drag-ghost {
+  position: fixed;
+  z-index: 900;
+  transform: translate(-50%, -50%) scale(1.06);
+  pointer-events: none;
+  filter: drop-shadow(0 14px 28px rgba(0, 0, 0, 0.36));
+}
+
+.gg-dock-remove-pill {
+  position: absolute;
+  left: 50%;
+  bottom: calc(100% + 10px);
+  transform: translateX(-50%);
+  padding: 4px 10px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.gg-poof-layer {
+  position: fixed;
+  inset: 0;
+  z-index: 920;
+  pointer-events: none;
+}
+
+.gg-poof-origin {
+  position: fixed;
+  width: 0;
+  height: 0;
+}
+
+.gg-poof-core {
+  position: absolute;
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  transform: translate(-50%, -50%) scale(0.5);
+  background: radial-gradient(circle, rgba(255, 255, 255, 0.9) 0%, rgba(235, 240, 248, 0) 74%);
+  animation: ggPoofCore 0.34s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.gg-poof-puff {
+  position: absolute;
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  transform: translate(-50%, -50%);
+  background: radial-gradient(circle, rgba(246, 249, 255, 0.88) 0%, rgba(215, 224, 238, 0.42) 55%, rgba(215, 224, 238, 0) 100%);
+  filter: blur(1px);
+  animation: ggPoofPuff 0.36s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.gg-poof-origin--reduced .gg-poof-core,
+.gg-poof-origin--reduced .gg-poof-puff {
+  animation-duration: 0.1s;
+}
+
+@keyframes ggPoofCore {
+  0% {
+    opacity: 0.92;
+    transform: translate(-50%, -50%) scale(0.45);
+  }
+  100% {
+    opacity: 0;
+    transform: translate(-50%, -50%) scale(2.1);
+  }
+}
+
+@keyframes ggPoofPuff {
+  0% {
+    opacity: 0.9;
+    transform: translate(-50%, -50%) scale(0.55);
+  }
+  65% {
+    opacity: 0.65;
+  }
+  100% {
+    opacity: 0;
+    transform: translate(calc(-50% + var(--poof-dx)), calc(-50% + var(--poof-dy))) scale(calc(var(--poof-scale) * 1.45));
+  }
+}
+
+.gg-dock-menu-anchor {
+  z-index: 950;
+}
+
+.gg-dock-menu-columns {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+.gg-dock-menu-columns--flip {
+  flex-direction: row-reverse;
+}
+
+.gg-dock-submenu {
+  position: relative;
+  z-index: 2;
+}

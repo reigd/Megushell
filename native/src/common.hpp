@@ -1,0 +1,130 @@
+#pragma once
+
+#include <windows.h>
+#include <objbase.h>
+#include <shellcore.h>
+
+#include <cstdio>
+#include <cstring>
+#include <filesystem>
+#include <string>
+#include <string_view>
+#include <system_error>
+
+namespace gg {
+
+inline GgResult ok_result() noexcept {
+  GgResult r{};
+  r.code = 0;
+  return r;
+}
+
+inline GgResult err_result(int32_t code, std::string_view msg) noexcept {
+  GgResult r{};
+  r.code = code == 0 ? -1 : code;
+  const size_t n = (std::min)(msg.size(), sizeof(r.message) - 1);
+  if (n > 0) {
+    std::memcpy(r.message, msg.data(), n);
+  }
+  r.message[n] = '\0';
+  return r;
+}
+
+inline GgResult win32_err(DWORD err, std::string_view prefix) noexcept {
+  std::string full(prefix);
+  if (err != 0) {
+    full += ": ";
+    full += std::system_category().message(static_cast<int>(err));
+  }
+  return err_result(static_cast<int32_t>(err ? err : ERROR_GEN_FAILURE), full);
+}
+
+inline GgResult hr_err(HRESULT hr, std::string_view prefix) noexcept {
+  char buf[64]{};
+  std::snprintf(buf, sizeof(buf), " (HRESULT=0x%08lX)", static_cast<unsigned long>(hr));
+  std::string full(prefix);
+  full += buf;
+  return err_result(static_cast<int32_t>(hr), full);
+}
+
+inline std::wstring utf8_to_wide(std::string_view s) {
+  if (s.empty()) return {};
+  int needed = MultiByteToWideChar(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), nullptr, 0);
+  if (needed <= 0) return {};
+  std::wstring out(static_cast<size_t>(needed), L'\0');
+  MultiByteToWideChar(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), out.data(), needed);
+  return out;
+}
+
+inline std::string wide_to_utf8(std::wstring_view s) {
+  if (s.empty()) return {};
+  int needed = WideCharToMultiByte(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), nullptr, 0, nullptr, nullptr);
+  if (needed <= 0) return {};
+  std::string out(static_cast<size_t>(needed), '\0');
+  WideCharToMultiByte(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), out.data(), needed, nullptr, nullptr);
+  return out;
+}
+
+inline void copy_cstr(char* dst, size_t cap, std::string_view src) noexcept {
+  if (!dst || cap == 0) return;
+  const size_t n = (std::min)(src.size(), cap - 1);
+  if (n > 0) {
+    std::memcpy(dst, src.data(), n);
+  }
+  dst[n] = '\0';
+}
+
+inline std::filesystem::path path_from_utf8(std::string_view utf8) {
+  std::u8string u8(reinterpret_cast<const char8_t*>(utf8.data()), utf8.size());
+  return std::filesystem::path(u8);
+}
+
+struct ScopedComInit {
+  HRESULT hr = E_FAIL;
+  bool should_uninit = false;
+  explicit ScopedComInit(DWORD coinit = COINIT_APARTMENTTHREADED) noexcept {
+    hr = CoInitializeEx(nullptr, coinit);
+    if (SUCCEEDED(hr)) {
+      should_uninit = true;
+    }
+  }
+  ~ScopedComInit() {
+    if (should_uninit) {
+      CoUninitialize();
+    }
+  }
+  ScopedComInit(const ScopedComInit&) = delete;
+  ScopedComInit& operator=(const ScopedComInit&) = delete;
+};
+
+struct UniqueHandle {
+  HANDLE h = nullptr;
+  UniqueHandle() = default;
+  explicit UniqueHandle(HANDLE handle) noexcept : h(handle) {}
+  ~UniqueHandle() {
+    if (h && h != INVALID_HANDLE_VALUE) {
+      CloseHandle(h);
+    }
+  }
+  UniqueHandle(const UniqueHandle&) = delete;
+  UniqueHandle& operator=(const UniqueHandle&) = delete;
+  UniqueHandle(UniqueHandle&& other) noexcept : h(other.h) { other.h = nullptr; }
+  UniqueHandle& operator=(UniqueHandle&& other) noexcept {
+    if (this != &other) {
+      if (h && h != INVALID_HANDLE_VALUE) CloseHandle(h);
+      h = other.h;
+      other.h = nullptr;
+    }
+    return *this;
+  }
+  bool valid() const noexcept { return h != nullptr && h != INVALID_HANDLE_VALUE; }
+};
+
+void set_overlay_passthrough_watch(bool enabled);
+void notify_overlay_passthrough_sync(int32_t screen_x, int32_t screen_y, bool mouse_down);
+bool overlay_peek_needs_passthrough_sync(int32_t screen_x, int32_t screen_y, bool mouse_down) noexcept;
+bool is_point_in_overlay_region(HWND hwnd, POINT screen_pt, bool* out_tracked) noexcept;
+void clear_overlay_region(HWND hwnd) noexcept;
+void shutdown_overlay_passthrough() noexcept;
+
+}  // namespace gg

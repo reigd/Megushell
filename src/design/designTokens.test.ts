@@ -1,0 +1,314 @@
+import { describe, expect, it } from "vitest";
+import {
+  GLASS_NOTCH_VALUES,
+  resolveGlassMaterial,
+  resolveGlassSliderNotch,
+} from "./glass.tokens";
+import {
+  computeDockMagnificationScale,
+  DOCK_METRICS,
+  resolveDockCapsuleRadius,
+  resolveDockIndicatorStyle,
+} from "./dock.tokens";
+import {
+  formatShortcutGlyphs,
+  resolveAdaptiveMenuBarTone,
+  resolveMenuBarAppearance,
+} from "./menubar.tokens";
+import { MOTION_TIMINGS, MOTION_SPRINGS, resolveTransition } from "./motion.tokens";
+import { generateSquirclePath, needsIconGlassPlate } from "./squircle";
+
+describe("glass.tokens", () => {
+  it("resolves slider notches and continuous values", () => {
+    expect(resolveGlassSliderNotch(GLASS_NOTCH_VALUES.clear)).toBe("clear");
+    expect(resolveGlassSliderNotch(GLASS_NOTCH_VALUES.medium)).toBe("medium");
+    expect(resolveGlassSliderNotch(GLASS_NOTCH_VALUES.opaque)).toBe("opaque");
+    expect(resolveGlassSliderNotch(0.28)).toBe("custom");
+    expect(resolveGlassSliderNotch(-1)).toBe("clear");
+    expect(resolveGlassSliderNotch(4)).toBe("opaque");
+  });
+
+  it("scales refraction vs frosting monotonically from clear to opaque", () => {
+    const clear = resolveGlassMaterial({
+      slider: 0,
+      theme: "light",
+      reduceTransparency: false,
+      kind: "dock",
+    });
+    const mid = resolveGlassMaterial({
+      slider: 0.5,
+      theme: "light",
+      reduceTransparency: false,
+      kind: "dock",
+    });
+    const opaque = resolveGlassMaterial({
+      slider: 1,
+      theme: "light",
+      reduceTransparency: false,
+      kind: "dock",
+    });
+
+    expect(clear.refractionEnabled).toBe(true);
+    expect(clear.surfaceProps.blur!).toBeLessThan(mid.surfaceProps.blur!);
+    expect(mid.surfaceProps.blur!).toBeLessThan(opaque.surfaceProps.blur!);
+    expect(Math.abs(clear.surfaceProps.distortionScale!)).toBeGreaterThan(
+      Math.abs(opaque.surfaceProps.distortionScale!)
+    );
+    expect(clear.surfaceProps.backgroundOpacity!).toBeLessThan(opaque.surfaceProps.backgroundOpacity!);
+  });
+
+  it("turns off refraction and enforces solid opaque values when reduceTransparency is on", () => {
+    const solidDark = resolveGlassMaterial({
+      slider: 0.1,
+      theme: "dark",
+      reduceTransparency: true,
+      kind: "menu",
+    });
+    expect(solidDark.refractionEnabled).toBe(false);
+    expect(solidDark.surfaceProps.refraction).toBe(false);
+    expect(solidDark.surfaceProps.distortionScale).toBe(0);
+    expect(solidDark.surfaceProps.opacity).toBe(1);
+    expect(solidDark.cssVars["--gg-glass-tint"]).toContain("0.985");
+  });
+
+  it("applies darkSceneGuard for Light overlays over dark scenes and brightSceneGuard for Dark over bright scenes", () => {
+    const parseTintAlpha = (rgba: string): number => {
+      const m = rgba.match(/([\d.]+)\)\s*$/);
+      return m ? Number(m[1]) : 0;
+    };
+
+    for (const kind of ["dock", "menu", "popover"] as const) {
+      const lightOnBright = resolveGlassMaterial({
+        slider: 0,
+        theme: "light",
+        reduceTransparency: false,
+        kind,
+        wallpaperLuminance: 0.68,
+      });
+      const lightOnDark = resolveGlassMaterial({
+        slider: 0,
+        theme: "light",
+        reduceTransparency: false,
+        kind,
+        wallpaperLuminance: 0.08,
+      });
+      expect(parseTintAlpha(lightOnDark.cssVars["--gg-glass-tint"])).toBeGreaterThan(
+        parseTintAlpha(lightOnBright.cssVars["--gg-glass-tint"]) + 0.2,
+      );
+    }
+
+    const darkOnDark = resolveGlassMaterial({
+      slider: 0,
+      theme: "dark",
+      reduceTransparency: false,
+      kind: "menu",
+      wallpaperLuminance: 0.1,
+    });
+    const darkOnBright = resolveGlassMaterial({
+      slider: 0,
+      theme: "dark",
+      reduceTransparency: false,
+      kind: "menu",
+      wallpaperLuminance: 0.9,
+    });
+    expect(parseTintAlpha(darkOnBright.cssVars["--gg-glass-tint"])).toBeGreaterThan(
+      parseTintAlpha(darkOnDark.cssVars["--gg-glass-tint"]) + 0.1,
+    );
+  });
+});
+
+describe("dock.tokens", () => {
+  it("computes smooth bell-curve magnification bounded to 3 neighbors and max 128pt", () => {
+    const step = 56 + DOCK_METRICS.capsuleGap;
+    expect(computeDockMagnificationScale(0, 56, 96, false)).toBe(1);
+    expect(computeDockMagnificationScale(null, 56, 96, true)).toBe(1);
+
+    const center = computeDockMagnificationScale(0, 56, 96, true);
+    const n1 = computeDockMagnificationScale(step, 56, 96, true);
+    const n2 = computeDockMagnificationScale(step * 2, 56, 96, true);
+    const n3 = computeDockMagnificationScale(step * 3, 56, 96, true);
+    const far = computeDockMagnificationScale(step * 4, 56, 96, true);
+
+    expect(center).toBeCloseTo(96 / 56, 2);
+    expect(center).toBeGreaterThan(n1);
+    expect(n1).toBeGreaterThan(n2);
+    expect(n2).toBeGreaterThan(n3);
+    expect(n3).toBeGreaterThan(1);
+    expect(far).toBe(1);
+
+    // Never scales past 128pt baseline ceiling even if requested higher.
+    const clampedMax = computeDockMagnificationScale(0, 64, 180, true);
+    expect(clampedMax).toBe(2);
+  });
+
+  it("distinguishes active running dot from lighter background-running dot", () => {
+    expect(resolveDockIndicatorStyle("none", "dark")).toBeNull();
+    const active = resolveDockIndicatorStyle("running", "dark");
+    const bg = resolveDockIndicatorStyle("background", "dark");
+    expect(active?.tooltipTag).toBeNull();
+    expect(bg?.tooltipTag).toBe("Running in Background");
+    expect(active?.background).not.toBe(bg?.background);
+    expect(resolveDockCapsuleRadius(56)).toBeGreaterThanOrEqual(DOCK_METRICS.capsuleMinRadius);
+  });
+});
+
+describe("menubar.tokens & motion.tokens", () => {
+  it("adapts menu bar foreground ink to transparent wallpaper luminance", () => {
+    const brightDay = resolveAdaptiveMenuBarTone(0.82, false, "dark");
+    const darkNight = resolveAdaptiveMenuBarTone(0.14, false, "light");
+    const opaqueBgLight = resolveAdaptiveMenuBarTone(0.1, true, "light");
+
+    expect(brightDay.inkMode).toBe("dark-ink");
+    expect(darkNight.inkMode).toBe("light-ink");
+    expect(opaqueBgLight.inkMode).toBe("dark-ink");
+  });
+
+  it("renders a completely transparent menu bar by default and applies Liquid Glass when background is enabled", () => {
+    const lightClearDarkWall = resolveMenuBarAppearance({
+      wallpaperTopLuminance: 0.45,
+      showBackground: false,
+      theme: "light",
+      liquidGlass: 0,
+      reduceTransparency: false,
+    });
+    const darkClearBrightWall = resolveMenuBarAppearance({
+      wallpaperTopLuminance: 0.72,
+      showBackground: false,
+      theme: "dark",
+      liquidGlass: 0.5,
+      reduceTransparency: false,
+    });
+    const lightBgClear = resolveMenuBarAppearance({
+      wallpaperTopLuminance: 0.45,
+      showBackground: true,
+      theme: "light",
+      liquidGlass: 0,
+      reduceTransparency: false,
+    });
+    const darkBgClear = resolveMenuBarAppearance({
+      wallpaperTopLuminance: 0.45,
+      showBackground: true,
+      theme: "dark",
+      liquidGlass: 0,
+      reduceTransparency: false,
+    });
+    const lightBgOpaque = resolveMenuBarAppearance({
+      wallpaperTopLuminance: 0.45,
+      showBackground: true,
+      theme: "light",
+      liquidGlass: 1,
+      reduceTransparency: false,
+    });
+    const rtLight = resolveMenuBarAppearance({
+      wallpaperTopLuminance: 0.08,
+      showBackground: false,
+      theme: "light",
+      liquidGlass: 0.5,
+      reduceTransparency: true,
+    });
+    const rtDark = resolveMenuBarAppearance({
+      wallpaperTopLuminance: 0.92,
+      showBackground: false,
+      theme: "dark",
+      liquidGlass: 0.5,
+      reduceTransparency: true,
+    });
+
+    expect(lightClearDarkWall.mode).toBe("transparent");
+    expect(lightClearDarkWall.tintAlpha).toBe(0);
+    expect(lightClearDarkWall.backgroundColor).toBe("transparent");
+    expect(lightClearDarkWall.backgroundImage).toBe("none");
+    expect(lightClearDarkWall.borderBottom).toBe("none");
+    expect(lightClearDarkWall.boxShadow).toBe("none");
+    expect(lightClearDarkWall.backdropFilter).toBe("none");
+    expect(lightClearDarkWall.tone.inkMode).toBe("light-ink");
+    expect(lightClearDarkWall.tone.iconDropShadow).not.toBe("none");
+
+    expect(darkClearBrightWall.mode).toBe("transparent");
+    expect(darkClearBrightWall.tintAlpha).toBe(0);
+    expect(darkClearBrightWall.tone.inkMode).toBe("dark-ink");
+
+    expect(lightBgClear.mode).toBe("background");
+    expect(darkBgClear.mode).toBe("background");
+    expect(lightBgClear.backgroundColor).not.toBe(darkBgClear.backgroundColor);
+    expect(lightBgOpaque.tintAlpha).toBeGreaterThan(lightBgClear.tintAlpha);
+    expect(lightBgClear.tone.iconDropShadow).toBe("none");
+
+    expect(rtLight.mode).toBe("solid");
+    expect(rtLight.tone.inkMode).toBe("dark-ink");
+    expect(rtLight.tone.iconDropShadow).toBe("none");
+    expect(rtDark.mode).toBe("solid");
+    expect(rtDark.tone.inkMode).toBe("light-ink");
+    expect(rtDark.tone.iconDropShadow).toBe("none");
+  });
+
+  it("formats macOS modifier glyphs from Windows shortcut specs", () => {
+    expect(formatShortcutGlyphs({ ctrl: true, shift: true, key: "Z" })).toBe("⌃⇧Z");
+    expect(formatShortcutGlyphs({ ctrl: true, alt: true, win: true, key: "P" })).toBe("⌃⌥⌘P");
+  });
+
+  it("collapses springs to short linear-out transition under reduceMotion", () => {
+    expect(resolveTransition(MOTION_SPRINGS.popoverAppear, false)).toEqual(MOTION_SPRINGS.popoverAppear);
+    expect(resolveTransition(MOTION_SPRINGS.popoverAppear, true)).toEqual({
+      duration: 0.08,
+      ease: "easeOut",
+    });
+  });
+});
+
+describe("squircle", () => {
+  it("builds valid continuous-corner SVG paths and classifies icon plates", () => {
+    const p = generateSquirclePath(56, 56, 12.6);
+    expect(p.startsWith("M ")).toBe(true);
+    expect(p.endsWith(" Z")).toBe(true);
+    expect(p).not.toContain("NaN");
+    expect(p).not.toContain("Infinity");
+
+    expect(needsIconGlassPlate(true)).toBe(false);
+    expect(needsIconGlassPlate(false)).toBe(true);
+  });
+});
+
+describe("M4 matrix invariants (themes, slider extremes, reduce transparency/motion, DPI bounds)", () => {
+  it("preserves monotonic glass curves across both themes and all surface kinds", () => {
+    for (const theme of ["light", "dark"] as const) {
+      for (const kind of ["dock", "menu", "popover"] as const) {
+        const min = resolveGlassMaterial({ slider: 0, theme, reduceTransparency: false, kind });
+        const mid = resolveGlassMaterial({ slider: 0.5, theme, reduceTransparency: false, kind });
+        const max = resolveGlassMaterial({ slider: 1, theme, reduceTransparency: false, kind });
+
+        expect(min.refractionEnabled).toBe(true);
+        expect(min.surfaceProps.blur!).toBeLessThan(mid.surfaceProps.blur!);
+        expect(mid.surfaceProps.blur!).toBeLessThan(max.surfaceProps.blur!);
+        expect(min.surfaceProps.backgroundOpacity!).toBeLessThan(max.surfaceProps.backgroundOpacity!);
+        expect(min.cssVars["--gg-glass-tint"]).toBeTruthy();
+
+        const solid = resolveGlassMaterial({ slider: 0, theme, reduceTransparency: true, kind });
+        expect(solid.refractionEnabled).toBe(false);
+        expect(solid.surfaceProps.refraction).toBe(false);
+        expect(solid.surfaceProps.distortionScale).toBe(0);
+        expect(solid.surfaceProps.opacity).toBe(1);
+      }
+    }
+  });
+
+  it("caps Dock magnification <= 128pt and scales capsule radius monotonically across 32..80pt", () => {
+    const radii = [32, 44, 56, 72, 80].map((size) => {
+      const magScale = computeDockMagnificationScale(0, size, 128, true);
+      expect(size * magScale).toBeLessThanOrEqual(128.001);
+      return resolveDockCapsuleRadius(size);
+    });
+    for (let i = 1; i < radii.length; i += 1) {
+      expect(radii[i]).toBeGreaterThanOrEqual(radii[i - 1]!);
+    }
+  });
+
+  it("flattens all motion springs under Reduce Motion and keeps menu timing caps within spec", () => {
+    for (const spec of Object.values(MOTION_SPRINGS)) {
+      expect(resolveTransition(spec, true)).toEqual({ duration: 0.08, ease: "easeOut" });
+    }
+    expect(MOTION_TIMINGS.dockLaunchBounce.safetyTimeoutMs).toBeGreaterThanOrEqual(10000);
+    expect(MOTION_TIMINGS.menu.openDurationSec).toBeLessThanOrEqual(0.12);
+    expect(MOTION_TIMINGS.menu.closeFadeDurationSec).toBeLessThanOrEqual(0.12);
+  });
+});

@@ -1,0 +1,130 @@
+/* GGShell M1 Design Tokens & Surface Styling (plain CSS variables, zero Tailwind) */
+:root {
+  --gg-font-sans: "Inter Variable", "Segoe UI Variable", system-ui, -apple-system, sans-serif;
+  --gg-font-mono: "Cascadia Mono", "Cascadia Code", ui-monospace, Consolas, monospace;
+  --gg-tracking-ui: -0.014em;
+  --gg-tracking-display: -0.022em;
+  --gg-accent: #0060df;
+  --gg-specular-duration: 0.16s;
+  --gg-text-scale: 1;
+  --gg-ui-scale: clamp(1, var(--gg-text-scale, 1), 1.35);
+}
+
+.gg-reduced-motion {
+  --gg-specular-duration: 0.04s;
+}
+
+.gg-theme-light {
+  color-scheme: light;
+  --gg-emblem-cutout: rgba(255, 255, 255, 0.72);
+  --gg-battery-bolt: #0a84ff;
+}
+
+.gg-theme-dark {
+  color-scheme: dark;
+  --gg-emblem-cutout: rgba(0, 0, 0, 0.45);
+  --gg-battery-bolt: #ffd60a;
+}
+
+/* Override ReactBits GlassSurface base padding so capsules/menus control exact geometry */
+.gg-glass.glass-surface {
+  position: relative;
+  display: inline-flex;
+  align-items: stretch;
+  justify-content: center;
+  background: var(--gg-glass-tint);
+  box-shadow:
+    inset 0 1px 0 0 var(--gg-glass-specular-top),
+    inset 0 -1px 0 0 var(--gg-glass-specular-bottom),
+    inset 0 0 0 1px var(--gg-glass-border),
+    var(--gg-glass-shadow);
+  transition:
+    background var(--gg-specular-duration) ease,
+    box-shadow var(--gg-specular-duration) ease,
+    border-color var(--gg-specular-duration) ease;
+}
+
+.gg-glass-backdrop-host {
+  position: relative;
+  display: inline-flex;
+  align-items: stretch;
+  justify-content: center;
+}
+
+.gg-glass-backdrop-clip {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+  z-index: 0;
+}
+
+.gg-glass-backdrop-img {
+  position: absolute;
+  left: 0;
+  top: 0;
+  max-width: none;
+  max-height: none;
+  pointer-events: none;
+  user-select: none;
+  will-change: transform;
+}
+
+.gg-glass.glass-surface::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background: var(--gg-glass-scrim, transparent);
+  pointer-events: none;
+  z-index: 0;
+}
+
+.gg-glass.glass-surface > .glass-surface__content {
+  padding: var(--gg-glass-padding, 0);
+  width: 100%;
+  height: auto;
+  display: flex;
+  align-items: stretch;
+  justify-content: flex-start;
+  z-index: 2;
+}
+
+.gg-glass--opaque.glass-surface {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}
+
+.gg-glass--opaque .glass-surface__sheen,
+.gg-glass--opaque .glass-surface__rim,
+.gg-glass--opaque .glass-surface__canvas,
+.gg-glass--opaque .glass-surface__frame {
+  display: none !important;
+}
+
+/* Squircle icon container & normalization plate */
+.gg-squircle-icon {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  flex-shrink: 0;
+  user-select: none;
+}
+
+.gg-squircle-icon--plated {
+  background: var(--gg-glass-tint, rgba(255, 255, 255, 0.42));
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.72),
+    inset 0 0 0 0.75px rgba(255, 255, 255, 0.42),
+    0 4px 10px rgba(0, 0, 0, 0.22);
+}
+
+.gg-theme-dark .gg-squircle-icon--plated {
+  background: var(--gg-glass-tint, rgba(44, 50, 64, 0.68));
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.28),
+    inset 0 0 0 0.75px rgba(255, 255, 255, 0.16),
+    0 4px 10px rgba(0, 0, 0, 0.44);
+}

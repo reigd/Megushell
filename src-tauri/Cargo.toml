@@ -1,0 +1,32 @@
+[package]
+name = "ggshell"
+version = "1.0.0"
+edition = "2021"
+build = "build.rs"
+
+[lib]
+name = "ggshell_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[features]
+# This feature is used for production builds or when a dev server is not running.
+custom-protocol = ["tauri/custom-protocol"]
+
+[dependencies]
+raw-window-handle = "=0.6.2"
+serde = { version = "=1.0.229", features = ["derive"] }
+serde_json = "=1.0.154"
+tauri = { version = "=2.12.5", features = [] }
+tauri-plugin-single-instance = "=2.5.5"
+thiserror = "=2.0.21"
+tracing = "=0.1.44"
+tracing-subscriber = { version = "=0.3.23", features = ["env-filter"] }
+
+[build-dependencies]
+cmake = "=0.1.58"
+tauri-build = { version = "=2.7.4", features = [] }
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true

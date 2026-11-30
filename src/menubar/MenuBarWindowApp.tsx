@@ -1,0 +1,404 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { resolveEffectiveTheme, useAppearanceStore } from "../design/appearanceStore";
+import { MENUBAR_METRICS } from "../design/menubar.tokens";
+import { getNativeBridge } from "../shared/ipc/bridge";
+import type {
+  MonitorSnapshot,
+  RecentItemEntry,
+  RegionRect,
+  SystemStatusSnapshot,
+  TrackedWindow,
+} from "../shared/ipc/types";
+import { buildMenuBarMenus, resolveMenuBarAutohideState } from "./menuGeometry";
+import { MenuBarStrip, type BarTriggerKey } from "./MenuBarStrip";
+import type { TopMenuKey } from "./menuTypes";
+
+const EMPTY_STATUS: SystemStatusSnapshot = {
+  hasBattery: false,
+  onAcPower: true,
+  isCharging: false,
+  batteryPercent: 100,
+  batterySecondsRemaining: null,
+  networkKind: "wifi",
+  wifiSignal: 80,
+  networkName: "",
+  ipv4: "",
+  volumeLevel: 0.7,
+  volumeMuted: false,
+  audioDevices: [],
+  username: "User",
+  osPrefers24h: false,
+};
+
+function parseMonitorIndex(): number {
+  const params = new URLSearchParams(window.location.search);
+  const raw = Number(params.get("monitor") ?? "0");
+  return Number.isFinite(raw) && raw >= 0 ? Math.floor(raw) : 0;
+}
+
+export function MenuBarWindowApp() {
+  const bridge = useMemo(() => getNativeBridge(), []);
+  const monitorIndex = useMemo(() => parseMonitorIndex(), []);
+  const windowLabel = `menubar-${monitorIndex}`;
+
+  const store = useAppearanceStore();
+  const [monitor, setMonitor] = useState<MonitorSnapshot | null>(null);
+  const [topLuminance, setTopLuminance] = useState(0.32);
+  const [windows, setWindows] = useState<TrackedWindow[]>([]);
+  const [recentItems, setRecentItems] = useState<RecentItemEntry[]>([]);
+  const [status, setStatus] = useState<SystemStatusSnapshot>(EMPTY_STATUS);
+  const [now, setNow] = useState(() => new Date());
+  const [activeTrigger, setActiveTrigger] = useState<BarTriggerKey | null>(null);
+  const [isFullscreen, setIsFullscreen] = useState(false);
+  const [isD3dExclusive, setIsD3dExclusive] = useState(false);
+  const [edgeHovered, setEdgeHovered] = useState(false);
+
+  const edgeHideTimerRef = useRef<number | null>(null);
+  const lastRectSigRef = useRef<string>("");
+  const lastAppBarSigRef = useRef<string>("");
+  const activeTriggerRef = useRef<BarTriggerKey | null>(null);
+  activeTriggerRef.current = activeTrigger;
+
+  const settings = store.toShellSettingsDto();
+  const effectiveTheme = resolveEffectiveTheme(store.themePreference, store.systemDarkMode);
+
+  useEffect(() => {
+    document.body.className = "mode-overlay";
+    void store.syncFromSystem();
+  }, []);
+
+  const refreshSystemTelemetry = useCallback(async () => {
+    try {
+      const [, mons, sysStatus] = await Promise.all([
+        useAppearanceStore.getState().syncSystemAppearance().catch(() => {}),
+        bridge.getMonitors(),
+        bridge.querySystemStatus().catch(() => EMPTY_STATUS),
+      ]);
+      const mon = mons.find((m) => m.index === monitorIndex) ?? mons[0] ?? null;
+      if (mon) setMonitor(mon);
+      const scale = Math.max(1, (mon?.dpiX || 96) / 96);
+      const stripPx = Math.round(MENUBAR_METRICS.height * scale);
+      const lum = await bridge.sampleMonitorTopLuminance(monitorIndex, stripPx).catch(() => 0.35);
+      setTopLuminance(lum);
+      setStatus(sysStatus);
+    } catch {
+      // Transient native polling errors are ignored safely.
+    }
+  }, [bridge, monitorIndex]);
+
+  useEffect(() => {
+    let alive = true;
+    void refreshSystemTelemetry();
+    void bridge
+      .enumerateWindows(false)
+      .then((wins) => {
+        if (alive) setWindows(wins);
+      })
+      .catch(() => {});
+    void bridge
+      .enumerateRecentItems()
+      .then((items) => {
+        if (alive) setRecentItems(items);
+      })
+      .catch(() => {});
+
+    let unlistenSettings: (() => void) | null = null;
+    let unlistenWin: (() => void) | null = null;
+    let unlistenOutside: (() => void) | null = null;
+    let unlistenPopover: (() => void) | null = null;
+    let unlistenClosed: (() => void) | null = null;
+
+    void bridge
+      .onShellSettingsChanged((next) => {
+        if (alive) useAppearanceStore.getState().applyShellSettings(next);
+      })
+      .then((fn) => {
+        if (!alive) fn();
+        else unlistenSettings = fn;
+      });
+
+    void bridge
+      .onWindowEvent(() => {
+        if (alive) {
+          void bridge
+            .enumerateWindows(false)
+            .then((wins) => {
+              if (alive) setWindows(wins);
+            })
+            .catch(() => {});
+        }
+      })
+      .then((fn) => {
+        if (!alive) fn();
+        else unlistenWin = fn;
+      });
+
+    void bridge
+      .onMenuOutsideClick(() => {
+        if (alive && activeTriggerRef.current !== null) {
+          setActiveTrigger(null);
+          void bridge.closeShellPopover();
+        }
+      })
+      .then((fn) => {
+        if (!alive) fn();
+        else unlistenOutside = fn;
+      });
+
+    void bridge
+      .onShellPopoverPayload((payload) => {
+        if (!alive) return;
+        if (payload.monitorIndex === monitorIndex) {
+          const nextKey = (payload.kind === "menubar-menu" ? payload.menuKey : payload.kind) as BarTriggerKey;
+          setActiveTrigger(nextKey ?? null);
+        } else {
+          setActiveTrigger(null);
+        }
+      })
+      .then((fn) => {
+        if (!alive) fn();
+        else unlistenPopover = fn;
+      });
+
+    void bridge
+      .onShellPopoverClosed(() => {
+        if (alive) setActiveTrigger(null);
+      })
+      .then((fn) => {
+        if (!alive) fn();
+        else unlistenClosed = fn;
+      });
+
+    const fsTick = window.setInterval(() => {
+      if (!bridge.isNative) return;
+      void bridge
+        .getFullscreenState(monitorIndex)
+        .then((fs) => {
+          if (!alive) return;
+          setIsFullscreen(fs.isFullscreen);
+          setIsD3dExclusive(fs.isD3dExclusive);
+        })
+        .catch(() => {});
+    }, 1500);
+
+    const telemetryTick = window.setInterval(() => {
+      void refreshSystemTelemetry();
+    }, 10000);
+
+    return () => {
+      alive = false;
+      window.clearInterval(fsTick);
+      window.clearInterval(telemetryTick);
+      if (unlistenSettings) unlistenSettings();
+      if (unlistenWin) unlistenWin();
+      if (unlistenOutside) unlistenOutside();
+      if (unlistenPopover) unlistenPopover();
+      if (unlistenClosed) unlistenClosed();
+      if (bridge.isNative) {
+        void bridge.setMenuBarAppBar(monitorIndex, 0, false).catch(() => {});
+      }
+    };
+  }, [bridge, monitorIndex, refreshSystemTelemetry]);
+
+  // Minute-aligned clock updates unless seconds display is active (saves 60x idle ticks)
+  useEffect(() => {
+    setNow(new Date());
+    if (store.showClockSeconds) {
+      const id = window.setInterval(() => setNow(new Date()), 1000);
+      return () => window.clearInterval(id);
+    }
+    let alive = true;
+    let intervalId: number | null = null;
+    const msToNextMinute = Math.max(250, 60_000 - (Date.now() % 60_000) + 60);
+    const timeoutId = window.setTimeout(() => {
+      if (!alive) return;
+      setNow(new Date());
+      intervalId = window.setInterval(() => {
+        if (alive) setNow(new Date());
+      }, 60_000);
+    }, msToNextMinute);
+    return () => {
+      alive = false;
+      window.clearTimeout(timeoutId);
+      if (intervalId !== null) window.clearInterval(intervalId);
+    };
+  }, [store.showClockSeconds]);
+
+  const frontWindow = useMemo(
+    () => windows.find((w) => w.isForeground && !w.isMinimized) ?? windows.find((w) => !w.isMinimized) ?? null,
+    [windows]
+  );
+
+  const menus = useMemo(
+    () =>
+      buildMenuBarMenus({
+        frontWindow,
+        allWindows: windows,
+        recentItems,
+        status,
+        themePreference: store.themePreference,
+      }),
+    [frontWindow, recentItems, status, store.themePreference, windows]
+  );
+
+  const autohideState = resolveMenuBarAutohideState({
+    mode: store.menuBarAutohide,
+    isFullscreen,
+    isD3dExclusive,
+    isHoveredTopEdge: edgeHovered,
+    isMenuOpen: activeTrigger !== null,
+  });
+
+  // Top AppBar reservation (only when non-autohiding on desktop)
+  useEffect(() => {
+    if (!monitor || !bridge.isNative) return;
+    const scale = Math.max(1, (monitor.dpiX || 96) / 96);
+    const heightPx = Math.round(MENUBAR_METRICS.height * scale);
+    const reserve = autohideState.reserveTopAppBar;
+    const sig = `${monitorIndex}:${reserve ? heightPx : 0}`;
+    if (sig === lastAppBarSigRef.current) return;
+    lastAppBarSigRef.current = sig;
+    void bridge.setMenuBarAppBar(monitorIndex, heightPx, reserve).catch(() => {});
+  }, [autohideState.reserveTopAppBar, bridge, monitor, monitorIndex]);
+
+  // Dynamic Win32 SetWindowRgn so pixels below the 24pt bar (or entire bar when D3D hidden) click through
+  useEffect(() => {
+    if (!monitor || !bridge.isNative) return;
+    const scale = Math.max(1, (monitor.dpiX || 96) / 96);
+    const fullWidth = Math.max(64, monitor.right - monitor.left);
+    const barHeightPx = Math.round((MENUBAR_METRICS.height + 1) * scale);
+
+    let rects: RegionRect[] = [];
+    if (autohideState.visible) {
+      rects = [{ x: 0, y: 0, width: fullWidth, height: barHeightPx, radius: 0 }];
+    } else if (autohideState.allowEdgeReveal) {
+      rects = [{ x: 0, y: 0, width: fullWidth, height: Math.max(3, Math.round(3 * scale)), radius: 0 }];
+    }
+
+    const sig = rects.map((r) => `${r.x},${r.y},${r.width},${r.height}`).join("|");
+    if (sig === lastRectSigRef.current) return;
+    lastRectSigRef.current = sig;
+    void bridge.setWindowClickThroughRects(windowLabel, rects).catch(() => {});
+  }, [autohideState.allowEdgeReveal, autohideState.visible, bridge, monitor, windowLabel]);
+
+  const openTrigger = useCallback(
+    async (key: BarTriggerKey, el: HTMLButtonElement) => {
+      const rect = el.getBoundingClientRect();
+      const dpr = window.devicePixelRatio || 1;
+      const monLeft = monitor?.left ?? 0;
+      const monTop = monitor?.top ?? 0;
+
+      const anchorScreenX = Math.round(monLeft + rect.left * dpr);
+      const anchorScreenRight = Math.round(monLeft + rect.right * dpr);
+      const anchorScreenBottom = Math.round(monTop + MENUBAR_METRICS.height * dpr);
+
+      const isTopMenu =
+        key === "apple" ||
+        key === "app" ||
+        key === "file" ||
+        key === "edit" ||
+        key === "view" ||
+        key === "go" ||
+        key === "window" ||
+        key === "help";
+
+      let freshRecent = recentItems;
+      let freshStatus = status;
+      let cursorAlt = false;
+      try {
+        const [mods, latestStatus, latestRec] = await Promise.all([
+          bridge.getCursorAndModifiers().catch(() => ({ screenX: 0, screenY: 0, altDown: false })),
+          !isTopMenu && key !== "spotlight" ? bridge.querySystemStatus().catch(() => status) : Promise.resolve(status),
+          key === "apple" || key === "spotlight"
+            ? bridge.enumerateRecentItems().catch(() => recentItems)
+            : Promise.resolve(recentItems),
+        ]);
+        cursorAlt = mods.altDown;
+        freshStatus = latestStatus;
+        freshRecent = latestRec;
+        setStatus(latestStatus);
+        if (key === "apple" || key === "spotlight") setRecentItems(latestRec);
+      } catch {
+        // Fallback to cached snapshots
+      }
+
+      const freshMenus = buildMenuBarMenus({
+        frontWindow,
+        allWindows: windows,
+        recentItems: freshRecent,
+        status: freshStatus,
+        themePreference: store.themePreference,
+      });
+
+      setActiveTrigger(key);
+      await bridge.openShellPopover({
+        kind: isTopMenu ? "menubar-menu" : key,
+        anchorScreenX,
+        anchorScreenRight,
+        anchorScreenBottom,
+        monitorIndex,
+        menuKey: isTopMenu ? (key as TopMenuKey) : undefined,
+        targetHwnd: frontWindow?.hwnd ?? 0,
+        altHeld: cursorAlt,
+        showHelpSearch: key === "help",
+        menuSnapshot: freshMenus,
+        statusSnapshot: freshStatus,
+        settingsSnapshot: store.toShellSettingsDto(),
+        recentItems: freshRecent,
+        trackedWindows: windows,
+      });
+      await bridge.setMenuInteractionWatch(true, key === "help" || key === "spotlight");
+    },
+    [bridge, frontWindow, monitor, monitorIndex, recentItems, status, store, windows]
+  );
+
+  const handleTriggerClick = (key: BarTriggerKey, el: HTMLButtonElement) => {
+    if (activeTrigger === key) {
+      setActiveTrigger(null);
+      void bridge.closeShellPopover();
+      return;
+    }
+    void openTrigger(key, el);
+  };
+
+  const handleTriggerHover = (key: BarTriggerKey, el: HTMLButtonElement) => {
+    if (activeTrigger !== null && activeTrigger !== key) {
+      void openTrigger(key, el);
+    }
+  };
+
+  return (
+    <div
+      className={effectiveTheme === "dark" ? "gg-theme-dark" : "gg-theme-light"}
+      style={{ width: "100vw", height: "100vh", position: "relative", background: "transparent" }}
+      onMouseEnter={() => {
+        if (edgeHideTimerRef.current !== null) {
+          window.clearTimeout(edgeHideTimerRef.current);
+          edgeHideTimerRef.current = null;
+        }
+        if (autohideState.allowEdgeReveal) {
+          setEdgeHovered(true);
+        }
+      }}
+      onMouseLeave={() => {
+        if (edgeHideTimerRef.current !== null) window.clearTimeout(edgeHideTimerRef.current);
+        edgeHideTimerRef.current = window.setTimeout(() => {
+          setEdgeHovered(false);
+        }, 280);
+      }}
+    >
+      <MenuBarStrip
+        menus={menus}
+        settings={settings}
+        theme={effectiveTheme}
+        wallpaperTopLuminance={topLuminance}
+        status={status}
+        now={now}
+        activeTrigger={activeTrigger}
+        hiddenByAutohide={!autohideState.visible}
+        onTriggerClick={handleTriggerClick}
+        onTriggerHover={handleTriggerHover}
+      />
+    </div>
+  );
+}

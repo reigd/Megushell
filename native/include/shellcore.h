@@ -1,0 +1,293 @@
+#pragma once
+
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+typedef struct GgResult {
+  int32_t code;
+  char message[256];
+} GgResult;
+
+typedef struct GgSystemAppearance {
+  uint8_t dark_mode;
+  uint8_t reduce_transparency;
+  uint8_t reduce_motion;
+  char accent_hex[16];
+} GgSystemAppearance;
+
+typedef struct GgMonitorInfo {
+  char device_path[260];
+  int32_t left;
+  int32_t top;
+  int32_t right;
+  int32_t bottom;
+  int32_t work_left;
+  int32_t work_top;
+  int32_t work_right;
+  int32_t work_bottom;
+  uint32_t dpi_x;
+  uint32_t dpi_y;
+  uint8_t is_primary;
+  uint32_t wallpaper_position;
+  uint32_t bg_color_rgb;
+} GgMonitorInfo;
+
+typedef struct GgRegionRect {
+  int32_t x;
+  int32_t y;
+  int32_t width;
+  int32_t height;
+  int32_t radius;
+} GgRegionRect;
+
+typedef struct GgWindowInfo {
+  intptr_t hwnd;
+  uint32_t pid;
+  char title[260];
+  char exe_path[260];
+  char aumid[260];
+  uint8_t is_minimized;
+  uint8_t is_foreground;
+  uint8_t is_flashing;
+  uint8_t is_uwp;
+} GgWindowInfo;
+
+typedef void (*GgMenuKeyCallback)(
+    uint32_t vk_code,
+    uint32_t scan_code,
+    uint8_t is_down,
+    uint8_t ctrl,
+    uint8_t alt,
+    uint8_t shift,
+    uint8_t win,
+    const char* utf8_char,
+    void* user_data);
+
+typedef void (*GgWindowEventCallback)(
+    uint32_t event_kind,
+    intptr_t hwnd,
+    void* user_data);
+
+typedef void (*GgMenuOutsideClickCallback)(
+    int32_t screen_x,
+    int32_t screen_y,
+    void* user_data);
+
+// General & memory management
+GgResult gg_core_init(void);
+void gg_core_shutdown(void);
+void gg_free_buffer(void* ptr);
+void gg_free_monitors(GgMonitorInfo* ptr);
+void gg_free_windows(GgWindowInfo* ptr);
+
+// S1: System appearance, monitors & GPU-blurred wallpaper / DWM fallback
+GgResult gg_get_system_appearance(GgSystemAppearance* out_appearance);
+GgResult gg_get_text_scale_factor(float* out_scale);
+GgResult gg_get_monitors(GgMonitorInfo** out_monitors, uint32_t* out_count);
+GgResult gg_capture_blurred_wallpaper_png(
+    uint32_t monitor_index,
+    float blur_radius,
+    uint8_t** out_png,
+    uint32_t* out_len,
+    int32_t* out_width,
+    int32_t* out_height,
+    double* out_elapsed_ms);
+GgResult gg_capture_blurred_screen_rect_png(
+    int32_t left,
+    int32_t top,
+    int32_t width,
+    int32_t height,
+    float blur_radius,
+    uint8_t** out_png,
+    uint32_t* out_len,
+    int32_t* out_width,
+    int32_t* out_height,
+    double* out_luminance,
+    double* out_elapsed_ms);
+void gg_dwm_flush_frame(void);
+GgResult gg_apply_dwm_backdrop_fallback(intptr_t hwnd, int32_t backdrop_type);
+GgResult gg_release_glass_gpu(void);
+
+// S2: Non-activating windows & click-through regions
+GgResult gg_make_window_non_activating(intptr_t hwnd, uint8_t hide_from_taskbar);
+GgResult gg_set_window_click_through_rects(intptr_t hwnd, const GgRegionRect* rects, uint32_t count);
+GgResult gg_clear_window_region(intptr_t hwnd);
+GgResult gg_get_window_click_through_bounds(
+    intptr_t hwnd,
+    int32_t* out_left,
+    int32_t* out_top,
+    int32_t* out_right,
+    int32_t* out_bottom,
+    uint8_t* out_is_passthrough);
+intptr_t gg_get_foreground_hwnd(void);
+GgResult gg_get_window_screen_rect(intptr_t hwnd, int32_t* left, int32_t* top, int32_t* right, int32_t* bottom);
+
+// S3: Low-level keyboard hook for menus without stealing focus
+GgResult gg_set_menu_keyboard_hook(
+    uint8_t enabled,
+    uint8_t swallow_nav_keys,
+    GgMenuKeyCallback cb,
+    void* user_data);
+
+// S4: AppBar work area reservation & fullscreen detection
+GgResult gg_appbar_set(
+    uint32_t id,
+    uint32_t edge,
+    int32_t left,
+    int32_t top,
+    int32_t right,
+    int32_t bottom,
+    int32_t* out_left,
+    int32_t* out_top,
+    int32_t* out_right,
+    int32_t* out_bottom);
+GgResult gg_appbar_remove(uint32_t id);
+GgResult gg_appbar_remove_all(void);
+GgResult gg_query_fullscreen_state(
+    int32_t monitor_index,
+    uint8_t* out_is_fullscreen,
+    uint8_t* out_is_d3d_exclusive,
+    int32_t* out_quns_code,
+    intptr_t* out_fg_hwnd);
+
+// S5: Taskbar hide/restore with state-flag persistence
+GgResult gg_taskbar_is_visible(uint8_t* out_visible);
+GgResult gg_taskbar_set_hidden(uint8_t hidden, const char* flag_file_utf8);
+GgResult gg_taskbar_restore(const char* flag_file_utf8);
+
+// S6: Window tracking & icon extraction
+GgResult gg_enumerate_windows(GgWindowInfo** out_windows, uint32_t* out_count);
+GgResult gg_start_window_tracker(GgWindowEventCallback cb, void* user_data);
+void gg_stop_window_tracker(void);
+GgResult gg_activate_window(intptr_t hwnd);
+GgResult gg_close_window(intptr_t hwnd);
+GgResult gg_extract_icon_png(
+    const char* aumid_or_empty,
+    const char* exe_path_or_empty,
+    int32_t size_px,
+    const char* cache_dir_utf8,
+    char* out_png_path_utf8,
+    uint32_t out_path_cap);
+
+// M2: Dock shell integration
+typedef struct GgTaskbarPin {
+  char id[64];
+  char label[260];
+  char exe_path[520];
+  char aumid[260];
+  char args[520];
+} GgTaskbarPin;
+
+typedef struct GgBackgroundApp {
+  uint32_t pid;
+  char exe_path[520];
+  char name[260];
+} GgBackgroundApp;
+
+uint8_t gg_classify_icon_bgra_full_bleed(const uint8_t* bgra, int32_t width, int32_t height);
+GgResult gg_extract_icon_png_with_meta(
+    const char* aumid_or_empty,
+    const char* exe_path_or_empty,
+    int32_t size_px,
+    const char* cache_dir_utf8,
+    char* out_png_path_utf8,
+    uint32_t out_path_cap,
+    uint8_t* out_is_full_bleed);
+
+GgResult gg_enumerate_taskbar_pins(GgTaskbarPin** out_pins, uint32_t* out_count);
+void gg_free_taskbar_pins(GgTaskbarPin* ptr);
+
+GgResult gg_enumerate_background_apps(GgBackgroundApp** out_apps, uint32_t* out_count);
+void gg_free_background_apps(GgBackgroundApp* ptr);
+
+GgResult gg_launch_target(
+    const char* kind_utf8,
+    const char* exe_or_empty,
+    const char* aumid_or_empty,
+    const char* args_or_empty,
+    const char* open_file_or_empty);
+
+GgResult gg_hide_app_windows(const intptr_t* hwnds, uint32_t count);
+GgResult gg_terminate_pids(const uint32_t* pids, uint32_t count, uint8_t force);
+GgResult gg_show_in_explorer(const char* path_utf8);
+
+GgResult gg_get_open_at_login(const char* app_id_utf8, uint8_t* out_enabled);
+GgResult gg_set_open_at_login(
+    const char* app_id_utf8,
+    const char* exe_or_empty,
+    const char* aumid_or_empty,
+    const char* args_or_empty,
+    uint8_t enabled);
+
+GgResult gg_get_shell_autostart(const char* value_name_utf8, uint8_t* out_enabled);
+GgResult gg_set_shell_autostart(
+    const char* value_name_utf8,
+    const char* exe_utf8,
+    const char* args_utf8,
+    uint8_t enabled);
+
+GgResult gg_position_window(
+    intptr_t hwnd,
+    int32_t left,
+    int32_t top,
+    int32_t width,
+    int32_t height,
+    uint8_t show,
+    uint8_t topmost);
+GgResult gg_get_cursor_and_modifiers(int32_t* out_x, int32_t* out_y, uint8_t* out_alt_down);
+
+// M3: Menu bar, status telemetry, system actions & settings
+typedef struct GgSystemStatus {
+  uint8_t has_battery;
+  uint8_t on_ac_power;
+  uint8_t is_charging;
+  uint8_t battery_percent;
+  int32_t battery_seconds_remaining;
+  uint8_t network_kind;  // 0 = offline, 1 = wifi, 2 = ethernet
+  uint8_t wifi_signal;
+  char network_name[128];
+  char ipv4[64];
+  float volume_level;
+  uint8_t volume_muted;
+  char audio_devices_json[1024];
+  char username[128];
+  uint8_t os_prefers_24h;
+} GgSystemStatus;
+
+typedef struct GgRecentItem {
+  char label[260];
+  char path[520];
+  uint8_t is_app;
+  int64_t modified_ms;
+} GgRecentItem;
+
+GgResult gg_sample_monitor_top_luminance(
+    uint32_t monitor_index,
+    int32_t strip_height_px,
+    double* out_luminance);
+GgResult gg_set_menu_outside_click_watch(
+    uint8_t enabled,
+    const intptr_t* exclude_hwnds,
+    uint32_t exclude_count,
+    GgMenuOutsideClickCallback cb,
+    void* user_data);
+GgResult gg_query_system_status(GgSystemStatus* out_status);
+GgResult gg_set_master_volume(float level, uint8_t muted);
+GgResult gg_send_shortcut_to_hwnd(
+    intptr_t hwnd,
+    uint8_t ctrl,
+    uint8_t alt,
+    uint8_t shift,
+    uint8_t win,
+    uint16_t vk_code);
+GgResult gg_window_command(intptr_t hwnd, uint32_t cmd);
+GgResult gg_enumerate_recent_items(GgRecentItem** out_items, uint32_t* out_count);
+void gg_free_recent_items(GgRecentItem* ptr);
+GgResult gg_open_system_action(const char* action_utf8, const char* arg_utf8);
+
+#ifdef __cplusplus
+}
+#endif

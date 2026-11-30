@@ -1,0 +1,1065 @@
+use crate::commands::{
+    capture_popover_backdrop_json, get_or_create_popover_window, hwnd_from_webview,
+    read_monitors_internal, set_menu_keyboard_hook_mode_internal, write_json_atomic,
+    MonitorSnapshotDto,
+};
+use crate::error::{AppError, AppResult};
+use crate::ffi;
+use crate::state::AppState;
+use serde::{Deserialize, Serialize};
+use std::path::Path;
+use std::sync::OnceLock;
+use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindowBuilder};
+
+const MENUBAR_APPBAR_BASE_ID: u32 = 100;
+
+fn default_true() -> bool {
+    true
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ShellSettingsDto {
+    pub version: u32,
+    pub liquid_glass: f64,
+    pub theme_preference: String,
+    pub reduce_transparency: bool,
+    pub reduce_motion: bool,
+    pub show_menu_bar_background: bool,
+    pub menu_bar_autohide: String,
+    pub show_clock_seconds: bool,
+    pub clock_use_24h: bool,
+    pub show_clock_date: bool,
+    pub show_day_of_week: bool,
+    pub show_wifi: bool,
+    pub show_battery: bool,
+    pub show_battery_percent: bool,
+    pub show_sound: bool,
+    #[serde(default = "default_true")]
+    pub show_spotlight: bool,
+    #[serde(default = "default_true")]
+    pub show_control_center: bool,
+    pub wallpaper_id: String,
+}
+
+impl Default for ShellSettingsDto {
+    fn default() -> Self {
+        Self {
+            version: 1,
+            liquid_glass: 0.5,
+            theme_preference: "auto".to_string(),
+            reduce_transparency: false,
+            reduce_motion: false,
+            show_menu_bar_background: false,
+            menu_bar_autohide: "fullscreen".to_string(),
+            show_clock_seconds: false,
+            clock_use_24h: false,
+            show_clock_date: true,
+            show_day_of_week: true,
+            show_wifi: true,
+            show_battery: true,
+            show_battery_percent: false,
+            show_sound: true,
+            show_spotlight: true,
+            show_control_center: true,
+            wallpaper_id: "golden-gate-sunlit".to_string(),
+        }
+    }
+}
+
+pub fn normalize_shell_settings(mut cfg: ShellSettingsDto) -> ShellSettingsDto {
+    cfg.version = 1;
+    cfg.liquid_glass = if cfg.liquid_glass.is_finite() {
+        cfg.liquid_glass.clamp(0.0, 1.0)
+    } else {
+        0.5
+    };
+    cfg.theme_preference = match cfg.theme_preference.as_str() {
+        "auto" | "light" | "dark" => cfg.theme_preference,
+        _ => "auto".to_string(),
+    };
+    cfg.menu_bar_autohide = match cfg.menu_bar_autohide.as_str() {
+        "never" | "desktop" | "fullscreen" | "always" => cfg.menu_bar_autohide,
+        _ => "fullscreen".to_string(),
+    };
+    if cfg.wallpaper_id.trim().is_empty() {
+        cfg.wallpaper_id = "golden-gate-sunlit".to_string();
+    }
+    cfg
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct AudioDeviceDto {
+    pub id: String,
+    pub name: String,
+    pub is_default: bool,
+    pub is_muted: bool,
+    pub volume: f32,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SystemStatusDto {
+    pub has_battery: bool,
+    pub on_ac_power: bool,
+    pub is_charging: bool,
+    pub battery_percent: u8,
+    pub battery_seconds_remaining: Option<i32>,
+    pub network_kind: String,
+    pub wifi_signal: u8,
+    pub network_name: String,
+    pub ipv4: String,
+    pub volume_level: f32,
+    pub volume_muted: bool,
+    pub audio_devices: Vec<AudioDeviceDto>,
+    pub username: String,
+    pub os_prefers_24h: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RecentItemDto {
+    pub label: String,
+    pub path: String,
+    pub is_app: bool,
+    pub modified_ms: i64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OutsideClickPayload {
+    pub screen_x: i32,
+    pub screen_y: i32,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ShellPopoverHostRect {
+    pub left: i32,
+    pub top: i32,
+    pub width: i32,
+    pub height: i32,
+    pub scale: f64,
+}
+
+fn read_or_seed_shell_settings(settings_path: &Path) -> ShellSettingsDto {
+    if settings_path.exists() {
+        if let Ok(raw) = std::fs::read(settings_path) {
+            let raw_slice = raw.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(&raw);
+            if let Ok(parsed) = serde_json::from_slice::<ShellSettingsDto>(raw_slice) {
+                return normalize_shell_settings(parsed);
+            }
+        }
+    }
+
+    let mut defaults = ShellSettingsDto::default();
+    if let Ok(status) = query_system_status() {
+        defaults.clock_use_24h = status.os_prefers_24h;
+    }
+    let normalized = normalize_shell_settings(defaults);
+    let _ = write_json_atomic(settings_path, &normalized);
+    normalized
+}
+
+#[tauri::command]
+pub fn get_shell_settings(state: tauri::State<'_, AppState>) -> ShellSettingsDto {
+    let settings_path = state.app_data_dir.join("settings.json");
+    read_or_seed_shell_settings(&settings_path)
+}
+
+#[tauri::command]
+pub fn save_shell_settings(
+    app: AppHandle,
+    state: tauri::State<'_, AppState>,
+    settings: ShellSettingsDto,
+) -> AppResult<ShellSettingsDto> {
+    let normalized = normalize_shell_settings(settings);
+    let settings_path = state.app_data_dir.join("settings.json");
+    write_json_atomic(&settings_path, &normalized)?;
+    let _ = app.emit("ggshell://shell-settings-changed", normalized.clone());
+    Ok(normalized)
+}
+
+#[tauri::command]
+pub fn sample_monitor_top_luminance(monitor_index: u32, strip_height_px: i32) -> AppResult<f64> {
+    let clamped = strip_height_px.clamp(4, 120);
+    let mut lum: f64 = 0.25;
+    // SAFETY: Valid output pointer; native validates `monitor_index`.
+    let res = unsafe { ffi::gg_sample_monitor_top_luminance(monitor_index, clamped, &mut lum) };
+    ffi::check_result(res)?;
+    Ok(lum.clamp(0.0, 1.0))
+}
+
+#[tauri::command]
+pub fn query_system_status() -> AppResult<SystemStatusDto> {
+    // SAFETY: Plain C-compatible struct initialized to zero before filling.
+    let mut raw: ffi::GgSystemStatus = unsafe { std::mem::zeroed() };
+    // SAFETY: Valid mutable pointer to `GgSystemStatus`.
+    let res = unsafe { ffi::gg_query_system_status(&mut raw) };
+    ffi::check_result(res)?;
+
+    let net_kind = match raw.network_kind {
+        1 => "wifi",
+        2 => "ethernet",
+        _ => "offline",
+    }
+    .to_string();
+
+    let devices_json = ffi::cstr_array_to_string(&raw.audio_devices_json);
+    let audio_devices: Vec<AudioDeviceDto> =
+        serde_json::from_str(&devices_json).unwrap_or_default();
+
+    let remaining = if raw.battery_seconds_remaining >= 0 {
+        Some(raw.battery_seconds_remaining)
+    } else {
+        None
+    };
+
+    Ok(SystemStatusDto {
+        has_battery: raw.has_battery != 0,
+        on_ac_power: raw.on_ac_power != 0,
+        is_charging: raw.is_charging != 0,
+        battery_percent: raw.battery_percent.min(100),
+        battery_seconds_remaining: remaining,
+        network_kind: net_kind,
+        wifi_signal: raw.wifi_signal.min(100),
+        network_name: ffi::cstr_array_to_string(&raw.network_name),
+        ipv4: ffi::cstr_array_to_string(&raw.ipv4),
+        volume_level: raw.volume_level.clamp(0.0, 1.0),
+        volume_muted: raw.volume_muted != 0,
+        audio_devices,
+        username: ffi::cstr_array_to_string(&raw.username),
+        os_prefers_24h: raw.os_prefers_24h != 0,
+    })
+}
+
+#[tauri::command]
+pub fn set_master_volume(level: f32, muted: bool) -> AppResult<()> {
+    let clamped = if level.is_finite() {
+        level.clamp(0.0, 1.0)
+    } else {
+        0.5
+    };
+    // SAFETY: COM endpoint volume call inside native shellcore.
+    let res = unsafe { ffi::gg_set_master_volume(clamped, u8::from(muted)) };
+    ffi::check_result(res)
+}
+
+#[tauri::command]
+pub fn enumerate_recent_items() -> AppResult<Vec<RecentItemDto>> {
+    let mut ptr: *mut ffi::GgRecentItem = std::ptr::null_mut();
+    let mut count: u32 = 0;
+    // SAFETY: Out pointers valid; array freed below via `gg_free_recent_items`.
+    let res = unsafe { ffi::gg_enumerate_recent_items(&mut ptr, &mut count) };
+    ffi::check_result(res)?;
+
+    let mut out = Vec::with_capacity(count as usize);
+    if !ptr.is_null() && count > 0 {
+        // SAFETY: `ptr` holds `count` entries allocated by `shellcore`.
+        let slice = unsafe { std::slice::from_raw_parts(ptr, count as usize) };
+        for item in slice {
+            out.push(RecentItemDto {
+                label: ffi::cstr_array_to_string(&item.label),
+                path: ffi::cstr_array_to_string(&item.path),
+                is_app: item.is_app != 0,
+                modified_ms: item.modified_ms,
+            });
+        }
+        // SAFETY: Matches allocation from `gg_enumerate_recent_items`.
+        unsafe { ffi::gg_free_recent_items(ptr) };
+    }
+    Ok(out)
+}
+
+#[tauri::command]
+pub fn send_app_shortcut(
+    target_hwnd: isize,
+    ctrl: bool,
+    alt: bool,
+    shift: bool,
+    win: bool,
+    vk_code: u16,
+) -> AppResult<()> {
+    // SAFETY: Native validates target HWND and filters injected hook input.
+    let res = unsafe {
+        ffi::gg_send_shortcut_to_hwnd(
+            target_hwnd,
+            u8::from(ctrl),
+            u8::from(alt),
+            u8::from(shift),
+            u8::from(win),
+            vk_code,
+        )
+    };
+    ffi::check_result(res)
+}
+
+#[tauri::command]
+pub fn execute_window_command(hwnd: isize, command: String) -> AppResult<()> {
+    let code: u32 = match command.as_str() {
+        "minimize" => 0,
+        "zoom" => 1,
+        "bring-all" => 2,
+        "show-all" => 3,
+        other => {
+            return Err(AppError::Invalid(format!(
+                "unsupported window command: {other}"
+            )))
+        }
+    };
+    // SAFETY: Native validates target HWND (not required for `show-all`).
+    let res = unsafe { ffi::gg_window_command(hwnd, code) };
+    ffi::check_result(res)
+}
+
+#[tauri::command]
+pub fn open_system_action(action: String, arg: Option<String>) -> AppResult<()> {
+    let allowed = matches!(
+        action.as_str(),
+        "about-pc"
+            | "system-settings"
+            | "store"
+            | "network-settings"
+            | "power-settings"
+            | "sound-settings"
+            | "bluetooth-settings"
+            | "display-settings"
+            | "open-folder"
+            | "open-path"
+            | "lock"
+            | "sleep"
+            | "logoff"
+            | "restart"
+            | "shutdown"
+    );
+    if !allowed {
+        return Err(AppError::Invalid(format!(
+            "unsupported system action: {action}"
+        )));
+    }
+    if action == "open-folder" {
+        let valid_folder = matches!(
+            arg.as_deref(),
+            Some(
+                "home"
+                    | "desktop"
+                    | "documents"
+                    | "downloads"
+                    | "applications"
+                    | "computer"
+                    | "network"
+                    | "trash"
+            )
+        );
+        if !valid_folder {
+            return Err(AppError::Invalid(format!(
+                "unsupported folder key: {:?}",
+                arg
+            )));
+        }
+    }
+    let c_action = ffi::to_cstring(&action)?;
+    let arg_str = arg.unwrap_or_default();
+    let c_arg = ffi::to_cstring(&arg_str)?;
+    let arg_ptr = if arg_str.is_empty() {
+        std::ptr::null()
+    } else {
+        c_arg.as_ptr()
+    };
+    // SAFETY: Valid NUL-terminated UTF-8 pointers against allowlisted action names.
+    let res = unsafe { ffi::gg_open_system_action(c_action.as_ptr(), arg_ptr) };
+    ffi::check_result(res)
+}
+
+#[tauri::command]
+pub fn set_menubar_appbar(
+    state: tauri::State<'_, AppState>,
+    monitor_index: usize,
+    thickness_px: i32,
+    enabled: bool,
+) -> AppResult<Vec<MonitorSnapshotDto>> {
+    let appbar_id = MENUBAR_APPBAR_BASE_ID + (monitor_index as u32);
+    if enabled {
+        let mons = read_monitors_internal()?;
+        let mon = mons
+            .get(monitor_index)
+            .ok_or_else(|| AppError::Invalid(format!("invalid monitor index: {monitor_index}")))?;
+        let mon_h = (mon.bottom - mon.top).max(64);
+        let clamped = thickness_px.clamp(16, (mon_h / 6).max(24));
+
+        let mut out_l = 0;
+        let mut out_t = 0;
+        let mut out_r = 0;
+        let mut out_b = 0;
+        // SAFETY: `edge = 1` (`ABE_TOP`), valid out pointers, monitor-bounded rect.
+        let res = unsafe {
+            ffi::gg_appbar_set(
+                appbar_id,
+                1,
+                mon.left,
+                mon.top,
+                mon.right,
+                mon.top + clamped,
+                &mut out_l,
+                &mut out_t,
+                &mut out_r,
+                &mut out_b,
+            )
+        };
+        ffi::check_result(res)?;
+        if let Ok(mut guard) = state.menubar_appbar_monitors.lock() {
+            guard.insert(monitor_index);
+        }
+    } else {
+        let should_remove = state
+            .menubar_appbar_monitors
+            .lock()
+            .ok()
+            .is_some_and(|mut g| g.remove(&monitor_index));
+        if should_remove {
+            // SAFETY: Removes previously registered top AppBar ID.
+            let res = unsafe { ffi::gg_appbar_remove(appbar_id) };
+            ffi::check_result(res)?;
+        }
+    }
+    read_monitors_internal()
+}
+
+pub fn ensure_menubar_overlay_windows_internal(
+    app: &AppHandle,
+    visible: bool,
+    bar_height_logical: f64,
+) -> AppResult<Vec<usize>> {
+    let mons = read_monitors_internal()?;
+    let mut active_indices = Vec::new();
+    let clamped_h = bar_height_logical.clamp(24.0, 48.0);
+
+    for mon in &mons {
+        let label = format!("menubar-{}", mon.index);
+        if !visible {
+            if let Some(win) = app.get_webview_window(&label) {
+                let hwnd = hwnd_from_webview(&win)?;
+                // SAFETY: Valid window handle hidden without destroying webview.
+                let _ = unsafe { ffi::gg_position_window(hwnd, mon.left, mon.top, 64, 4, 0, 0) };
+            }
+            continue;
+        }
+
+        let win = match app.get_webview_window(&label) {
+            Some(existing) => existing,
+            None => {
+                let url = format!("index.html?window=menubar&monitor={}", mon.index);
+                let built = WebviewWindowBuilder::new(app, &label, WebviewUrl::App(url.into()))
+                    .title(format!("GGShell Menu Bar ({})", mon.index))
+                    .inner_size(800.0, clamped_h)
+                    .transparent(true)
+                    .decorations(false)
+                    .skip_taskbar(true)
+                    .always_on_top(true)
+                    .focused(false)
+                    .focusable(false)
+                    .shadow(false)
+                    .visible(false)
+                    .build()?;
+
+                let hwnd = hwnd_from_webview(&built)?;
+                // SAFETY: Non-activating tool window prevents focus stealing.
+                let res = unsafe { ffi::gg_make_window_non_activating(hwnd, 1) };
+                ffi::check_result(res)?;
+                built
+            }
+        };
+
+        let scale = (mon.dpi_x.max(96) as f64) / 96.0;
+        let width = (mon.right - mon.left).max(64);
+        let height = (clamped_h * scale).round() as i32;
+        let hwnd = hwnd_from_webview(&win)?;
+        // SAFETY: Positioned non-activating across the top edge of `mon`.
+        let res = unsafe { ffi::gg_position_window(hwnd, mon.left, mon.top, width, height, 1, 1) };
+        ffi::check_result(res)?;
+        active_indices.push(mon.index);
+    }
+
+    Ok(active_indices)
+}
+
+#[tauri::command]
+pub async fn ensure_menubar_overlay_windows(
+    app: AppHandle,
+    visible: bool,
+    bar_height_logical: Option<f64>,
+) -> AppResult<Vec<usize>> {
+    ensure_menubar_overlay_windows_internal(&app, visible, bar_height_logical.unwrap_or(28.0))
+}
+
+unsafe extern "C" fn on_native_outside_click(
+    screen_x: i32,
+    screen_y: i32,
+    user_data: *mut std::ffi::c_void,
+) {
+    if user_data.is_null() {
+        return;
+    }
+    let handle = &*(user_data as *const AppHandle);
+    let _ = handle.emit(
+        "ggshell://menu-outside-click",
+        OutsideClickPayload { screen_x, screen_y },
+    );
+}
+
+static OUTSIDE_CLICK_APP_HANDLE: OnceLock<Box<AppHandle>> = OnceLock::new();
+
+fn update_outside_click_watch(app: &AppHandle, enabled: bool) -> AppResult<()> {
+    if !enabled {
+        // SAFETY: Disables native outside-click watch cleanly.
+        let res = unsafe {
+            ffi::gg_set_menu_outside_click_watch(0, std::ptr::null(), 0, None, std::ptr::null_mut())
+        };
+        return ffi::check_result(res);
+    }
+
+    let boxed = OUTSIDE_CLICK_APP_HANDLE.get_or_init(|| Box::new(app.clone()));
+    let ud = (&**boxed as *const AppHandle) as *mut std::ffi::c_void;
+
+    let mut exclude_hwnds = Vec::new();
+    for (label, win) in app.webview_windows() {
+        if label == "popover" || label == "dock" || label.starts_with("menubar-") {
+            if let Ok(hwnd) = hwnd_from_webview(&win) {
+                exclude_hwnds.push(hwnd);
+            }
+        }
+    }
+
+    let count = u32::try_from(exclude_hwnds.len()).unwrap_or(0);
+    let ptr = if count == 0 {
+        std::ptr::null()
+    } else {
+        exclude_hwnds.as_ptr()
+    };
+
+    // SAFETY: `ud` points to `'static` leaked `Box<AppHandle>`, `ptr` valid for `count` items.
+    let res = unsafe {
+        ffi::gg_set_menu_outside_click_watch(1, ptr, count, Some(on_native_outside_click), ud)
+    };
+    ffi::check_result(res)
+}
+
+#[tauri::command]
+pub fn set_menu_interaction_watch(
+    app: AppHandle,
+    state: tauri::State<'_, AppState>,
+    enabled: bool,
+    swallow_all_typing: bool,
+) -> AppResult<()> {
+    let swallow_mode = if swallow_all_typing { 2 } else { 1 };
+    set_menu_keyboard_hook_mode_internal(&app, &state, enabled, swallow_mode)?;
+    update_outside_click_watch(&app, enabled)
+}
+
+pub fn compute_shell_popover_host_rect(
+    kind: &str,
+    anchor_x: i32,
+    anchor_bottom: i32,
+    anchor_right: i32,
+    mon: &MonitorSnapshotDto,
+) -> ShellPopoverHostRect {
+    let scale = (mon.dpi_x.max(96) as f64) / 96.0;
+    let mon_w = (mon.right - mon.left).max(160);
+    let mon_h = (mon.bottom - mon.top).max(160);
+
+    let (logical_w, logical_h, raw_left, raw_top) = if kind == "menubar-menu" {
+        let w = 840.0;
+        let h = 680.0;
+        let left_offset = (280.0 * scale).round() as i32;
+        (w, h, anchor_x - left_offset, anchor_bottom)
+    } else if kind == "spotlight" {
+        let pad_x = 28.0;
+        let pad_bottom = 48.0;
+        let padded_w = 560.0 + pad_x * 2.0;
+        let padded_h = 440.0 + pad_bottom;
+        let host_w_est = ((padded_w * scale).round() as i32).min(mon_w).max(64);
+        (
+            padded_w,
+            padded_h,
+            mon.left + (mon_w - host_w_est) / 2,
+            anchor_bottom + (12.0 * scale).round() as i32,
+        )
+    } else {
+        let (w, h) = match kind {
+            "calendar" => (336.0, 404.0),
+            "network" => (328.0, 290.0),
+            "battery" => (320.0, 250.0),
+            "sound" => (336.0, 320.0),
+            "control-center" => (324.0, 396.0),
+            _ => (340.0, 340.0),
+        };
+        let pad_x = 28.0;
+        let pad_bottom = 48.0;
+        let padded_w = w + pad_x * 2.0;
+        let padded_h = h + pad_bottom;
+        let px_padded_w = (padded_w * scale).round() as i32;
+        (
+            padded_w,
+            padded_h,
+            anchor_right - px_padded_w + (pad_x * scale).round() as i32,
+            anchor_bottom,
+        )
+    };
+
+    let host_w = ((logical_w * scale).round() as i32).min(mon_w).max(64);
+    let host_h = ((logical_h * scale).round() as i32).min(mon_h).max(64);
+
+    let max_left = mon.left + (mon_w - host_w).max(0);
+    let max_top = mon.top + (mon_h - host_h).max(0);
+    let left = raw_left.clamp(mon.left, max_left);
+    let top = raw_top.clamp(mon.top, max_top);
+
+    ShellPopoverHostRect {
+        left,
+        top,
+        width: host_w,
+        height: host_h,
+        scale,
+    }
+}
+
+#[tauri::command]
+pub async fn open_shell_popover(
+    app: AppHandle,
+    state: tauri::State<'_, AppState>,
+    mut payload: serde_json::Value,
+) -> AppResult<ShellPopoverHostRect> {
+    let kind = payload
+        .get("kind")
+        .and_then(|v| v.as_str())
+        .unwrap_or("menubar-menu")
+        .to_string();
+    let anchor_x = payload
+        .get("anchorScreenX")
+        .and_then(|v| v.as_f64())
+        .unwrap_or(24.0)
+        .round() as i32;
+    let anchor_right = payload
+        .get("anchorScreenRight")
+        .and_then(|v| v.as_f64())
+        .unwrap_or(anchor_x as f64 + 120.0)
+        .round() as i32;
+    let anchor_bottom = payload
+        .get("anchorScreenBottom")
+        .and_then(|v| v.as_f64())
+        .unwrap_or(24.0)
+        .round() as i32;
+
+    let mons = read_monitors_internal()?;
+    let requested_mon = payload
+        .get("monitorIndex")
+        .and_then(|v| v.as_u64())
+        .and_then(|idx| mons.iter().find(|m| m.index == idx as usize));
+    let target_mon = requested_mon
+        .or_else(|| {
+            mons.iter().find(|m| {
+                anchor_x >= m.left
+                    && anchor_x <= m.right
+                    && anchor_bottom >= m.top
+                    && anchor_bottom <= m.bottom
+            })
+        })
+        .or_else(|| mons.iter().find(|m| m.is_primary))
+        .or_else(|| mons.first())
+        .ok_or_else(|| AppError::Invalid("no monitor available for shell popover".into()))?;
+
+    let host_rect =
+        compute_shell_popover_host_rect(&kind, anchor_x, anchor_bottom, anchor_right, target_mon);
+    let win = get_or_create_popover_window(&app)?;
+    let backdrop = capture_popover_backdrop_json(
+        &win,
+        host_rect.left,
+        host_rect.top,
+        host_rect.width,
+        host_rect.height,
+    );
+
+    if let Some(obj) = payload.as_object_mut() {
+        obj.insert(
+            "_hostRect".to_string(),
+            serde_json::to_value(host_rect).unwrap_or(serde_json::Value::Null),
+        );
+        if let Some(snap) = backdrop {
+            obj.insert("_backdrop".to_string(), snap);
+        } else {
+            obj.remove("_backdrop");
+        }
+    }
+
+    if let Ok(mut dock_guard) = state.pending_dock_menu.lock() {
+        *dock_guard = None;
+    }
+    if let Ok(mut guard) = state.pending_shell_popover.lock() {
+        *guard = Some(payload.clone());
+    }
+
+    let hwnd = hwnd_from_webview(&win)?;
+    // SAFETY: Positioned non-activating and topmost over Menu Bar / active windows.
+    let res = unsafe {
+        ffi::gg_position_window(
+            hwnd,
+            host_rect.left,
+            host_rect.top,
+            host_rect.width,
+            host_rect.height,
+            1,
+            1,
+        )
+    };
+    ffi::check_result(res)?;
+
+    let _ = app.emit("ggshell://shell-popover", payload);
+    Ok(host_rect)
+}
+
+#[tauri::command]
+pub fn get_pending_shell_popover(state: tauri::State<'_, AppState>) -> Option<serde_json::Value> {
+    state
+        .pending_shell_popover
+        .lock()
+        .ok()
+        .and_then(|guard| guard.clone())
+}
+
+#[tauri::command]
+pub fn close_shell_popover(app: AppHandle, state: tauri::State<'_, AppState>) -> AppResult<()> {
+    if let Ok(mut guard) = state.pending_shell_popover.lock() {
+        *guard = None;
+    }
+    if let Ok(mut dock_guard) = state.pending_dock_menu.lock() {
+        *dock_guard = None;
+    }
+    let _ = set_menu_keyboard_hook_mode_internal(&app, &state, false, 0);
+    let _ = update_outside_click_watch(&app, false);
+    if let Some(win) = app.get_webview_window("popover") {
+        let hwnd = hwnd_from_webview(&win)?;
+        // SAFETY: Hide non-activating popover cleanly.
+        let _ = unsafe { ffi::gg_position_window(hwnd, 0, 0, 1, 1, 0, 0) };
+    }
+    let _ = app.emit("ggshell://shell-popover-closed", ());
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn open_settings_window(app: AppHandle, pane: Option<String>) -> AppResult<()> {
+    let target_pane = match pane.as_deref() {
+        Some("dock") => "dock",
+        Some("menubar") => "menubar",
+        Some("customization") => "customization",
+        _ => "appearance",
+    };
+
+    if let Some(win) = app.get_webview_window("settings") {
+        let _ = win.show();
+        let _ = win.unminimize();
+        let _ = win.set_focus();
+        let _ = app.emit("ggshell://settings-pane", target_pane);
+        return Ok(());
+    }
+
+    let url = format!("index.html?window=settings&pane={target_pane}");
+    let win = WebviewWindowBuilder::new(&app, "settings", WebviewUrl::App(url.into()))
+        .title("System Settings")
+        .inner_size(940.0, 680.0)
+        .min_inner_size(780.0, 520.0)
+        .transparent(true)
+        .decorations(false)
+        .shadow(true)
+        .center()
+        .visible(true)
+        .build()?;
+    let _ = win.set_focus();
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn open_force_quit_window(app: AppHandle) -> AppResult<()> {
+    if let Some(win) = app.get_webview_window("force-quit") {
+        let _ = win.show();
+        let _ = win.unminimize();
+        let _ = win.set_focus();
+        return Ok(());
+    }
+
+    let win = WebviewWindowBuilder::new(
+        &app,
+        "force-quit",
+        WebviewUrl::App("index.html?window=force-quit".into()),
+    )
+    .title("Force Quit Applications")
+    .inner_size(420.0, 390.0)
+    .resizable(false)
+    .transparent(true)
+    .decorations(false)
+    .always_on_top(true)
+    .shadow(true)
+    .center()
+    .visible(true)
+    .build()?;
+    let _ = win.set_focus();
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn open_power_dialog_window(
+    app: AppHandle,
+    state: tauri::State<'_, AppState>,
+    kind: String,
+    username: Option<String>,
+) -> AppResult<()> {
+    let valid_kind = match kind.as_str() {
+        "restart" | "shutdown" | "logoff" => kind,
+        other => {
+            return Err(AppError::Invalid(format!(
+                "invalid power dialog kind: {other}"
+            )))
+        }
+    };
+    let payload = serde_json::json!({
+        "kind": valid_kind,
+        "username": username.unwrap_or_else(|| "User".to_string()),
+    });
+    if let Ok(mut guard) = state.pending_power_dialog.lock() {
+        *guard = Some(payload.clone());
+    }
+
+    if let Some(win) = app.get_webview_window("power-dialog") {
+        let _ = win.show();
+        let _ = win.unminimize();
+        let _ = win.set_focus();
+        let _ = app.emit("ggshell://power-dialog", payload);
+        return Ok(());
+    }
+
+    let win = WebviewWindowBuilder::new(
+        &app,
+        "power-dialog",
+        WebviewUrl::App("index.html?window=power-dialog".into()),
+    )
+    .title("GGShell Power Confirmation")
+    .inner_size(450.0, 210.0)
+    .resizable(false)
+    .transparent(true)
+    .decorations(false)
+    .always_on_top(true)
+    .shadow(true)
+    .center()
+    .visible(true)
+    .build()?;
+    let _ = win.set_focus();
+    Ok(())
+}
+
+#[tauri::command]
+pub fn get_pending_power_dialog(state: tauri::State<'_, AppState>) -> Option<serde_json::Value> {
+    state
+        .pending_power_dialog
+        .lock()
+        .ok()
+        .and_then(|guard| guard.clone())
+}
+
+#[tauri::command]
+pub fn close_aux_window(
+    app: AppHandle,
+    state: tauri::State<'_, AppState>,
+    label: String,
+) -> AppResult<()> {
+    let allowed = matches!(label.as_str(), "settings" | "force-quit" | "power-dialog");
+    if !allowed {
+        return Err(AppError::Invalid(format!(
+            "refusing to close non-aux window: {label}"
+        )));
+    }
+    if label == "power-dialog" {
+        if let Ok(mut guard) = state.pending_power_dialog.lock() {
+            *guard = None;
+        }
+    }
+    if let Some(win) = app.get_webview_window(&label) {
+        let _ = win.close();
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub fn minimize_aux_window(app: AppHandle, label: String) -> AppResult<()> {
+    let allowed = matches!(label.as_str(), "settings" | "force-quit" | "power-dialog");
+    if !allowed {
+        return Err(AppError::Invalid(format!(
+            "refusing to minimize non-aux window: {label}"
+        )));
+    }
+    if let Some(win) = app.get_webview_window(&label) {
+        let _ = win.minimize();
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub fn quit_ggshell(app: AppHandle, state: tauri::State<'_, AppState>) -> AppResult<()> {
+    let _ = set_menu_keyboard_hook_mode_internal(&app, &state, false, 0);
+    let _ = update_outside_click_watch(&app, false);
+    // SAFETY: Release AppBars and native hooks explicitly before restoring taskbar and exiting cleanly with code 0.
+    unsafe {
+        ffi::gg_stop_window_tracker();
+        ffi::gg_appbar_remove_all();
+    }
+    let flag_file = state.app_data_dir.join("taskbar_hidden.flag");
+    ffi::restore_taskbar_safe(&flag_file);
+    app.exit(0);
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_monitor(dpi_x: u32) -> MonitorSnapshotDto {
+        MonitorSnapshotDto {
+            index: 0,
+            device_path: "DISPLAY1".into(),
+            left: 0,
+            top: 0,
+            right: 1920,
+            bottom: 1080,
+            work_left: 0,
+            work_top: 0,
+            work_right: 1920,
+            work_bottom: 1080,
+            dpi_x,
+            dpi_y: dpi_x,
+            is_primary: true,
+            wallpaper_position: 4,
+            bg_color_rgb: 0,
+        }
+    }
+
+    #[test]
+    fn shell_settings_normalizes_bounds_and_roundtrips_atomically() {
+        let dirty = ShellSettingsDto {
+            version: 99,
+            liquid_glass: 2.5,
+            theme_preference: "neon".into(),
+            menu_bar_autohide: "sometimes".into(),
+            wallpaper_id: "   ".into(),
+            ..ShellSettingsDto::default()
+        };
+        let norm = normalize_shell_settings(dirty);
+        assert_eq!(norm.version, 1);
+        assert_eq!(norm.liquid_glass, 1.0);
+        assert_eq!(norm.theme_preference, "auto");
+        assert_eq!(norm.menu_bar_autohide, "fullscreen");
+        assert_eq!(norm.wallpaper_id, "golden-gate-sunlit");
+
+        let dir =
+            std::env::temp_dir().join(format!("ggshell-settings-test-{}", std::process::id()));
+        let path = dir.join("settings.json");
+        write_json_atomic(&path, &norm).expect("atomic settings write succeeds");
+        let loaded = read_or_seed_shell_settings(&path);
+        assert_eq!(loaded, norm);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn compute_shell_popover_host_rect_clamps_to_monitor_edges_and_scales_dpi() {
+        let mon100 = sample_monitor(96);
+        let r_apple = compute_shell_popover_host_rect("menubar-menu", 8, 24, 38, &mon100);
+        assert_eq!(r_apple.left, 0);
+        assert_eq!(r_apple.top, 24);
+        assert!(r_apple.left + r_apple.width <= mon100.right);
+
+        let r_right = compute_shell_popover_host_rect("battery", 1880, 24, 1916, &mon100);
+        assert!(r_right.left >= 0);
+        assert_eq!(r_right.top, 24);
+        assert!(r_right.left + r_right.width <= mon100.right);
+
+        let mon200 = sample_monitor(192);
+        let r_200 = compute_shell_popover_host_rect("calendar", 1700, 48, 1900, &mon200);
+        assert_eq!(r_200.scale, 2.0);
+        assert_eq!(r_200.top, 48);
+        assert!(r_200.width > r_right.width);
+
+        let mon_sec_150 = MonitorSnapshotDto {
+            index: 1,
+            left: 1920,
+            top: 120,
+            right: 4480,
+            bottom: 1560,
+            work_left: 1920,
+            work_top: 120,
+            work_right: 4480,
+            work_bottom: 1560,
+            is_primary: false,
+            ..sample_monitor(144)
+        };
+        let r_sec = compute_shell_popover_host_rect("sound", 4460, 156, 4480, &mon_sec_150);
+        assert_eq!(r_sec.scale, 1.5);
+        assert!(r_sec.left >= mon_sec_150.left);
+        assert!(r_sec.left + r_sec.width <= mon_sec_150.right);
+        assert!(r_sec.top >= mon_sec_150.top);
+        assert!(r_sec.top + r_sec.height <= mon_sec_150.bottom);
+
+        let r_cc = compute_shell_popover_host_rect("control-center", 1800, 24, 1840, &mon100);
+        assert!(r_cc.left >= mon100.left);
+        assert!(r_cc.left + r_cc.width <= mon100.right);
+        assert_eq!(r_cc.top, 24);
+
+        let r_spot = compute_shell_popover_host_rect("spotlight", 1760, 24, 1790, &mon100);
+        assert_eq!(r_spot.left, (mon100.right - r_spot.width) / 2);
+        assert_eq!(r_spot.top, 36);
+        assert!(r_spot.left + r_spot.width <= mon100.right);
+    }
+
+    #[test]
+    fn legacy_settings_json_preserves_values_and_defaults_new_flags_true() {
+        let legacy_json = r#"{
+          "version": 1,
+          "liquidGlass": 0.0,
+          "themePreference": "light",
+          "reduceTransparency": false,
+          "reduceMotion": false,
+          "showMenuBarBackground": false,
+          "menuBarAutohide": "never",
+          "showClockSeconds": false,
+          "clockUse24h": true,
+          "showClockDate": true,
+          "showDayOfWeek": true,
+          "showWifi": true,
+          "showBattery": true,
+          "showBatteryPercent": false,
+          "showSound": true,
+          "wallpaperId": "golden-gate-sunlit"
+        }"#;
+        let parsed: ShellSettingsDto =
+            serde_json::from_str(legacy_json).expect("legacy settings json parses cleanly");
+        assert_eq!(parsed.liquid_glass, 0.0);
+        assert_eq!(parsed.theme_preference, "light");
+        assert_eq!(parsed.menu_bar_autohide, "never");
+        assert!(parsed.show_spotlight);
+        assert!(parsed.show_control_center);
+    }
+
+    #[test]
+    fn native_win32_menubar_queries_work_safely() {
+        let status = query_system_status().expect("system status query succeeds");
+        assert!(!status.username.is_empty());
+        assert!(status.battery_percent <= 100);
+        assert!(matches!(
+            status.network_kind.as_str(),
+            "offline" | "wifi" | "ethernet"
+        ));
+
+        let lum = sample_monitor_top_luminance(0, 24).expect("top luminance query succeeds");
+        assert!((0.0..=1.0).contains(&lum));
+
+        let recent = enumerate_recent_items().expect("recent items query succeeds");
+        assert!(recent.len() <= 10);
+    }
+}

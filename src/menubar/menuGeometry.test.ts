@@ -1,0 +1,275 @@
+import { describe, expect, it } from "vitest";
+import type { SystemStatusSnapshot, TrackedWindow } from "../shared/ipc/types";
+import { formatShortcutGlyphs, resolveAdaptiveMenuBarTone } from "../design/menubar.tokens";
+import {
+  buildMenuBarMenus,
+  computeSubmenuFrame,
+  filterHelpSearchEntries,
+  findTypeAheadIndex,
+  formatMenuBarClock,
+  formatMenuBarClockParts,
+  isPointInSubmenuCorridor,
+  nextMenuNavIndex,
+  resolveFrontmostAppDisplayName,
+  resolveMenuBarAutohideState,
+} from "./menuGeometry";
+
+const MOCK_STATUS: SystemStatusSnapshot = {
+  hasBattery: true,
+  onAcPower: true,
+  isCharging: false,
+  batteryPercent: 84,
+  batterySecondsRemaining: 12000,
+  networkKind: "wifi",
+  wifiSignal: 90,
+  networkName: "Home-5G",
+  ipv4: "192.168.1.10",
+  volumeLevel: 0.65,
+  volumeMuted: false,
+  audioDevices: [],
+  username: "Alex",
+  osPrefers24h: false,
+};
+
+const FRONT_WIN: TrackedWindow = {
+  hwnd: 101,
+  pid: 202,
+  title: "main.tsx — Megushell",
+  exePath: "C:\\Program Files\\Microsoft VS Code\\Code.exe",
+  aumid: "",
+  isMinimized: false,
+  isForeground: true,
+  isFlashing: false,
+  isUwp: false,
+  iconDataUrl: null,
+  iconFullBleed: true,
+};
+
+const SECOND_WIN: TrackedWindow = {
+  hwnd: 102,
+  pid: 203,
+  title: "PowerShell",
+  exePath: "C:\\Program Files\\WindowsApps\\WindowsTerminal.exe",
+  aumid: "",
+  isMinimized: true,
+  isForeground: false,
+  isFlashing: false,
+  isUwp: true,
+  iconDataUrl: null,
+  iconFullBleed: true,
+};
+
+const MOCK_WINDOWS: TrackedWindow[] = [FRONT_WIN, SECOND_WIN];
+
+describe("menuGeometry & builders", () => {
+  it("recognizes points inside the diagonal submenu aim-corridor triangle", () => {
+    const subRect = { left: 260, top: 80, width: 220, height: 180 };
+    const anchor = { x: 180, y: 120 };
+
+    expect(isPointInSubmenuCorridor({ x: 220, y: 140 }, anchor, subRect, "right")).toBe(true);
+    expect(isPointInSubmenuCorridor({ x: 220, y: 310 }, anchor, subRect, "right")).toBe(false);
+    expect(isPointInSubmenuCorridor({ x: 150, y: 120 }, anchor, subRect, "right")).toBe(false);
+  });
+
+  it("flips cascading submenu left when hitting the right monitor boundary", () => {
+    const bounds = { left: 0, top: 24, right: 1280, bottom: 800 };
+    const rightPlace = computeSubmenuFrame(
+      { left: 100, top: 30, width: 220, height: 300 },
+      120,
+      200,
+      140,
+      bounds
+    );
+    expect(rightPlace.openedSide).toBe("right");
+    expect(rightPlace.left).toBe(316);
+
+    const flipPlace = computeSubmenuFrame(
+      { left: 1040, top: 30, width: 220, height: 300 },
+      120,
+      200,
+      140,
+      bounds
+    );
+    expect(flipPlace.openedSide).toBe("left");
+    expect(flipPlace.left).toBe(844);
+  });
+
+  it("skips disabled items and separators during keyboard menu navigation and supports type-ahead", () => {
+    const menus = buildMenuBarMenus({
+      frontWindow: FRONT_WIN,
+      allWindows: MOCK_WINDOWS,
+      recentItems: [],
+      status: MOCK_STATUS,
+      themePreference: "auto",
+    });
+    const fileItems = menus.find((m) => m.key === "file")?.items ?? [];
+
+    const first = nextMenuNavIndex(fileItems, -1, 1);
+    expect(first).toBe(0);
+    const afterOpen = nextMenuNavIndex(fileItems, 2, 1);
+    expect(afterOpen).toBe(4);
+    expect(fileItems[afterOpen]?.kind).toBe("item");
+
+    const printIdx = findTypeAheadIndex(fileItems, "pri");
+    expect(fileItems[printIdx]?.id).toBe("file-print");
+  });
+
+  it("searches across nested and top-level menu commands for Help Search", () => {
+    const menus = buildMenuBarMenus({
+      frontWindow: FRONT_WIN,
+      allWindows: MOCK_WINDOWS,
+      recentItems: [],
+      status: MOCK_STATUS,
+      themePreference: "dark",
+    });
+    const matches = filterHelpSearchEntries(menus, "dark");
+    expect(matches.some((m) => m.id === "view-theme-dark")).toBe(true);
+    expect(matches[0]?.breadcrumb).toContain("View › Appearance");
+
+    const altBuild = buildMenuBarMenus({
+      frontWindow: FRONT_WIN,
+      allWindows: MOCK_WINDOWS,
+      recentItems: [],
+      status: MOCK_STATUS,
+      themePreference: "auto",
+    });
+    const quitRow = altBuild.find((m) => m.key === "app")?.items.find((i) => i.id === "app-quit");
+    expect(quitRow?.altLabel).toContain("Force Quit Visual Studio Code");
+
+    const appleItems = altBuild.find((m) => m.key === "apple")?.items ?? [];
+    expect(appleItems.some((i) => i.id === "apple-store" || i.label?.includes("Store"))).toBe(false);
+    const quitShellRow = appleItems.find((i) => i.id === "apple-quit-ggshell");
+    expect(quitShellRow?.label).toBe("Quit GGShell");
+    expect(quitShellRow?.action).toEqual({ type: "quit-shell" });
+  });
+
+  it("evaluates all 4 autohide modes and disables reveal on D3D exclusive games", () => {
+    expect(
+      resolveMenuBarAutohideState({
+        mode: "fullscreen",
+        isFullscreen: false,
+        isD3dExclusive: false,
+        isHoveredTopEdge: false,
+        isMenuOpen: false,
+      })
+    ).toEqual({ visible: true, allowEdgeReveal: false, reserveTopAppBar: true });
+
+    expect(
+      resolveMenuBarAutohideState({
+        mode: "fullscreen",
+        isFullscreen: true,
+        isD3dExclusive: false,
+        isHoveredTopEdge: true,
+        isMenuOpen: false,
+      })
+    ).toEqual({ visible: true, allowEdgeReveal: true, reserveTopAppBar: false });
+
+    expect(
+      resolveMenuBarAutohideState({
+        mode: "never",
+        isFullscreen: true,
+        isD3dExclusive: true,
+        isHoveredTopEdge: true,
+        isMenuOpen: false,
+      })
+    ).toEqual({ visible: false, allowEdgeReveal: false, reserveTopAppBar: false });
+
+    expect(
+      resolveMenuBarAutohideState({
+        mode: "desktop",
+        isFullscreen: false,
+        isD3dExclusive: false,
+        isHoveredTopEdge: false,
+        isMenuOpen: false,
+      })
+    ).toEqual({ visible: false, allowEdgeReveal: true, reserveTopAppBar: false });
+  });
+
+  it("formats frontmost app name and clock options deterministically", () => {
+    expect(resolveFrontmostAppDisplayName(FRONT_WIN)).toBe("Visual Studio Code");
+    expect(resolveFrontmostAppDisplayName(null)).toBe("Finder");
+
+    const sampleDate = new Date(2026, 2, 21, 21, 5, 9);
+    const str24 = formatMenuBarClock(sampleDate, {
+      showDayOfWeek: true,
+      showClockDate: true,
+      clockUse24h: true,
+      showClockSeconds: true,
+    });
+    expect(str24).toContain("21:05:09");
+    expect(str24).toContain("Mar 21");
+
+    const timeOnly12 = formatMenuBarClock(sampleDate, {
+      showDayOfWeek: false,
+      showClockDate: false,
+      clockUse24h: false,
+      showClockSeconds: false,
+    });
+    expect(timeOnly12).toMatch(/9:05\s*PM/i);
+
+    const parts = formatMenuBarClockParts(sampleDate, {
+      showDayOfWeek: true,
+      showClockDate: true,
+      clockUse24h: true,
+      showClockSeconds: false,
+    });
+    expect(parts.datePart).toContain("Mar 21");
+    expect(parts.timePart).toBe("21:05");
+  });
+
+  it("includes Finder Go menu only when Finder/Desktop is frontmost", () => {
+    const finderMenus = buildMenuBarMenus({
+      frontWindow: null,
+      allWindows: MOCK_WINDOWS,
+      recentItems: [],
+      status: MOCK_STATUS,
+      themePreference: "auto",
+    });
+    expect(finderMenus.map((m) => m.key)).toEqual([
+      "apple",
+      "app",
+      "file",
+      "edit",
+      "view",
+      "go",
+      "window",
+      "help",
+    ]);
+    const goMenu = finderMenus.find((m) => m.key === "go");
+    const desktopRow = goMenu?.items.find((i) => i.id === "go-desktop");
+    expect(desktopRow?.action).toEqual({
+      type: "system-action",
+      action: "open-folder",
+      arg: "desktop",
+    });
+
+    const codeMenus = buildMenuBarMenus({
+      frontWindow: FRONT_WIN,
+      allWindows: MOCK_WINDOWS,
+      recentItems: [],
+      status: MOCK_STATUS,
+      themePreference: "auto",
+    });
+    expect(codeMenus.some((m) => m.key === "go")).toBe(false);
+  });
+
+  it("maintains legible contrast across light/dark luminances and clamps submenus on 1024x768 monitors", () => {
+    expect(resolveAdaptiveMenuBarTone(0.05, false, "light").inkMode).toBe("light-ink");
+    expect(resolveAdaptiveMenuBarTone(0.92, false, "dark").inkMode).toBe("dark-ink");
+    expect(resolveAdaptiveMenuBarTone(0.85, true, "dark").inkMode).toBe("light-ink");
+    expect(resolveAdaptiveMenuBarTone(0.15, true, "light").inkMode).toBe("dark-ink");
+    expect(formatShortcutGlyphs({ win: true, key: "Q" })).toBe("⌘Q");
+
+    const compactBounds = { left: 0, top: 25, right: 1024, bottom: 768 };
+    const tallSub = computeSubmenuFrame(
+      { left: 810, top: 620, width: 210, height: 140 },
+      640,
+      200,
+      260,
+      compactBounds
+    );
+    expect(tallSub.openedSide).toBe("left");
+    expect(tallSub.left).toBeGreaterThanOrEqual(compactBounds.left);
+    expect(tallSub.top + 260).toBeLessThanOrEqual(compactBounds.bottom);
+  });
+});

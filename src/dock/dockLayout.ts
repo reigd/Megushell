@@ -1,0 +1,470 @@
+import type {
+  BackgroundAppProcess,
+  DockContextMenuPayload,
+  DockPersistedConfig,
+  DockPinRecord,
+  DockPosition,
+  DockRecentRecord,
+  TrackedWindow,
+} from "../shared/ipc/types";
+import type { DockClickAction, DockRenderEntry, DockSlotItem } from "./dockTypes";
+
+export const FINDER_SLOT_ID = "__finder__";
+export const TRASH_SLOT_ID = "__trash__";
+
+export function normalizePathKey(value: string): string {
+  return value.trim().replace(/^"+|"+$/g, "").replace(/\//g, "\\").toLowerCase();
+}
+
+export function normalizeAumidKey(value: string): string {
+  return value.trim().toLowerCase();
+}
+
+export function isExplorerExecutable(exePath: string, args = ""): boolean {
+  if (args.trim().length > 0) return false;
+  const norm = normalizePathKey(exePath);
+  return norm === "c:\\windows\\explorer.exe" || norm.endsWith("\\explorer.exe");
+}
+
+export function isExplorerWindow(win: TrackedWindow): boolean {
+  const exe = normalizePathKey(win.exePath);
+  const aumid = normalizeAumidKey(win.aumid);
+  if (aumid === "microsoft.windows.explorer") return true;
+  if (exe.endsWith("\\explorer.exe") && win.title.trim().length > 0) return true;
+  return false;
+}
+
+export function canonicalAppKey(exePath: string, aumid: string): string {
+  const normAumid = normalizeAumidKey(aumid);
+  if (normAumid) return `aumid:${normAumid}`;
+  const normExe = normalizePathKey(exePath);
+  if (normExe) return `exe:${normExe}`;
+  return "";
+}
+
+export function matchesPinIdentity(
+  pin: Pick<DockPinRecord, "exePath" | "aumid" | "args">,
+  exePath: string,
+  aumid: string
+): boolean {
+  const pinAumid = normalizeAumidKey(pin.aumid);
+  const candAumid = normalizeAumidKey(aumid);
+  if (pinAumid && candAumid && pinAumid === candAumid) return true;
+
+  const pinExe = normalizePathKey(pin.exePath);
+  const candExe = normalizePathKey(exePath);
+  if (pinExe && candExe && pinExe === candExe) return true;
+
+  return false;
+}
+
+export function deriveAppNameFromPath(exePath: string, aumid: string, fallbackTitle: string): string {
+  if (exePath.trim().length > 0) {
+    const file = exePath.replace(/\//g, "\\").split("\\").pop() ?? "";
+    const stripped = file.replace(/\.(exe|lnk)$/i, "").trim();
+    if (stripped.length > 0) {
+      return stripped.charAt(0).toUpperCase() + stripped.slice(1);
+    }
+  }
+  if (aumid.trim().length > 0) {
+    const pkg = aumid.split("_")[0] ?? aumid;
+    const shortPkg = pkg.split(".").pop() ?? pkg;
+    if (shortPkg.length > 0) return shortPkg;
+  }
+  const cleanTitle = fallbackTitle.split("—")[0]?.split("-")[0]?.trim() ?? fallbackTitle.trim();
+  return cleanTitle || "Application";
+}
+
+function collectPids(windows: TrackedWindow[], bg: BackgroundAppProcess[]): number[] {
+  const set = new Set<number>();
+  for (const w of windows) {
+    if (w.pid > 0) set.add(w.pid);
+  }
+  for (const b of bg) {
+    if (b.pid > 0) set.add(b.pid);
+  }
+  return Array.from(set);
+}
+
+export interface BuildDockInput {
+  config: DockPersistedConfig;
+  windows: TrackedWindow[];
+  backgroundProcesses: BackgroundAppProcess[];
+  iconCache?: Map<string, { iconDataUrl: string | null; iconFullBleed: boolean }>;
+}
+
+export function buildDockEntries({
+  config,
+  windows,
+  backgroundProcesses,
+  iconCache,
+}: BuildDockInput): DockRenderEntry[] {
+  const usedWindowHwnds = new Set<number>();
+  const usedBgPids = new Set<number>();
+
+  // 1. Finder slot (Windows Explorer)
+  const explorerWindows = windows.filter((w) => isExplorerWindow(w));
+  for (const w of explorerWindows) usedWindowHwnds.add(w.hwnd);
+  const explorerBg = backgroundProcesses.filter((b) => isExplorerExecutable(b.exePath));
+  for (const b of explorerBg) usedBgPids.add(b.pid);
+
+  const finderSlot: DockSlotItem = {
+    slotId: FINDER_SLOT_ID,
+    kind: "finder",
+    section: "finder",
+    label: "Finder",
+    exePath: "C:\\Windows\\explorer.exe",
+    aumid: "Microsoft.Windows.Explorer",
+    args: "",
+    iconKey: "finder",
+    iconDataUrl: null,
+    iconFullBleed: true,
+    isPinned: true,
+    isRecent: false,
+    indicator: explorerWindows.length > 0 ? "running" : "none",
+    isForeground: explorerWindows.some((w) => w.isForeground && !w.isMinimized),
+    isFlashing: explorerWindows.some((w) => w.isFlashing),
+    windows: explorerWindows,
+    pids: explorerWindows.map((w) => w.pid).filter((pid) => pid > 0),
+  };
+
+  // 2. Pinned apps (filtered so bare Explorer never duplicates Finder)
+  const pinnedSlots: DockSlotItem[] = [];
+  for (const pin of config.pinnedApps) {
+    if (isExplorerExecutable(pin.exePath, pin.args) || normalizeAumidKey(pin.aumid) === "microsoft.windows.explorer") {
+      continue;
+    }
+
+    const matchedWindows = windows.filter(
+      (w) => !usedWindowHwnds.has(w.hwnd) && matchesPinIdentity(pin, w.exePath, w.aumid)
+    );
+    for (const w of matchedWindows) usedWindowHwnds.add(w.hwnd);
+
+    const matchedBg = backgroundProcesses.filter(
+      (b) => !usedBgPids.has(b.pid) && matchesPinIdentity(pin, b.exePath, "")
+    );
+    for (const b of matchedBg) usedBgPids.add(b.pid);
+
+    const key = canonicalAppKey(pin.exePath, pin.aumid);
+    const cachedIcon = key ? iconCache?.get(key) : undefined;
+    const firstWinWithIcon = matchedWindows.find((w) => w.iconDataUrl);
+
+    const iconDataUrl = pin.iconDataUrl ?? cachedIcon?.iconDataUrl ?? firstWinWithIcon?.iconDataUrl ?? null;
+    const iconFullBleed =
+      firstWinWithIcon?.iconFullBleed ?? cachedIcon?.iconFullBleed ?? pin.iconFullBleed;
+
+    const indicator =
+      matchedWindows.length > 0 ? "running" : matchedBg.length > 0 ? "background" : "none";
+
+    pinnedSlots.push({
+      slotId: `pin:${pin.id}`,
+      kind: "app",
+      section: "pinned",
+      label: pin.label,
+      exePath: pin.exePath,
+      aumid: pin.aumid,
+      args: pin.args,
+      iconKey: pin.iconKey,
+      iconDataUrl,
+      iconFullBleed,
+      isPinned: true,
+      isRecent: false,
+      indicator,
+      isForeground: matchedWindows.some((w) => w.isForeground && !w.isMinimized),
+      isFlashing: matchedWindows.some((w) => w.isFlashing),
+      windows: matchedWindows,
+      pids: collectPids(matchedWindows, matchedBg),
+    });
+  }
+
+  // 3. Running unpinned apps + up to 3 Recents (when enabled)
+  const unpinnedGroups = new Map<
+    string,
+    {
+      key: string;
+      exePath: string;
+      aumid: string;
+      label: string;
+      windows: TrackedWindow[];
+      bg: BackgroundAppProcess[];
+    }
+  >();
+
+  for (const w of windows) {
+    if (usedWindowHwnds.has(w.hwnd)) continue;
+    const key = canonicalAppKey(w.exePath, w.aumid) || `hwnd:${w.hwnd}`;
+    let group = unpinnedGroups.get(key);
+    if (!group) {
+      group = {
+        key,
+        exePath: w.exePath,
+        aumid: w.aumid,
+        label: deriveAppNameFromPath(w.exePath, w.aumid, w.title),
+        windows: [],
+        bg: [],
+      };
+      unpinnedGroups.set(key, group);
+    }
+    group.windows.push(w);
+    usedWindowHwnds.add(w.hwnd);
+  }
+
+  // Attach matching background processes to unpinned running groups or recent apps
+  for (const group of unpinnedGroups.values()) {
+    for (const b of backgroundProcesses) {
+      if (usedBgPids.has(b.pid)) continue;
+      if (normalizePathKey(b.exePath) === normalizePathKey(group.exePath)) {
+        group.bg.push(b);
+        usedBgPids.add(b.pid);
+      }
+    }
+  }
+
+  const runningSlots: DockSlotItem[] = Array.from(unpinnedGroups.values()).map((g) => {
+    const cached = iconCache?.get(g.key);
+    const firstWithIcon = g.windows.find((w) => w.iconDataUrl);
+    return {
+      slotId: `run:${g.key}`,
+      kind: "app",
+      section: "running",
+      label: g.label,
+      exePath: g.exePath,
+      aumid: g.aumid,
+      args: "",
+      iconDataUrl: firstWithIcon?.iconDataUrl ?? cached?.iconDataUrl ?? null,
+      iconFullBleed: firstWithIcon?.iconFullBleed ?? cached?.iconFullBleed ?? false,
+      isPinned: false,
+      isRecent: false,
+      indicator: "running",
+      isForeground: g.windows.some((w) => w.isForeground && !w.isMinimized),
+      isFlashing: g.windows.some((w) => w.isFlashing),
+      windows: g.windows,
+      pids: collectPids(g.windows, g.bg),
+    };
+  });
+
+  // Up to 3 recently used unpinned apps
+  if (config.settings.showSuggestedAndRecentApps) {
+    const sortedRecents = [...config.recentApps]
+      .sort((a, b) => b.lastUsedMs - a.lastUsedMs)
+      .slice(0, 3);
+
+    for (const recent of sortedRecents) {
+      if (
+        isExplorerExecutable(recent.exePath, recent.args) ||
+        normalizeAumidKey(recent.aumid) === "microsoft.windows.explorer"
+      ) {
+        continue;
+      }
+      const alreadyPinned = pinnedSlots.some((p) => matchesPinIdentity(p, recent.exePath, recent.aumid));
+      const alreadyRunning = runningSlots.some((r) => matchesPinIdentity(r, recent.exePath, recent.aumid));
+      if (alreadyPinned || alreadyRunning) continue;
+
+      const matchedBg = backgroundProcesses.filter(
+        (b) => !usedBgPids.has(b.pid) && matchesPinIdentity(recent, b.exePath, "")
+      );
+      for (const b of matchedBg) usedBgPids.add(b.pid);
+
+      const key = canonicalAppKey(recent.exePath, recent.aumid);
+      const cached = key ? iconCache?.get(key) : undefined;
+      runningSlots.push({
+        slotId: `recent:${recent.id}`,
+        kind: "app",
+        section: "running",
+        label: recent.label,
+        exePath: recent.exePath,
+        aumid: recent.aumid,
+        args: recent.args,
+        iconKey: recent.iconKey,
+        iconDataUrl: recent.iconDataUrl ?? cached?.iconDataUrl ?? null,
+        iconFullBleed: cached?.iconFullBleed ?? recent.iconFullBleed,
+        isPinned: false,
+        isRecent: true,
+        indicator: matchedBg.length > 0 ? "background" : "none",
+        isForeground: false,
+        isFlashing: false,
+        windows: [],
+        pids: matchedBg.map((b) => b.pid),
+      });
+    }
+  }
+
+  // 4. Trash slot (Recycle Bin)
+  const trashSlot: DockSlotItem = {
+    slotId: TRASH_SLOT_ID,
+    kind: "trash",
+    section: "trash",
+    label: "Trash",
+    exePath: "shell:RecycleBinFolder",
+    aumid: "",
+    args: "",
+    iconKey: "trash",
+    iconDataUrl: null,
+    iconFullBleed: true,
+    isPinned: true,
+    isRecent: false,
+    indicator: "none",
+    isForeground: false,
+    isFlashing: false,
+    windows: [],
+    pids: [],
+  };
+
+  const entries: DockRenderEntry[] = [{ type: "item", item: finderSlot }];
+  for (const item of pinnedSlots) {
+    entries.push({ type: "item", item });
+  }
+  if (runningSlots.length > 0) {
+    entries.push({ type: "separator", id: "sep-left" });
+    for (const item of runningSlots) {
+      entries.push({ type: "item", item });
+    }
+  }
+  entries.push({ type: "separator", id: "sep-right" });
+  entries.push({ type: "item", item: trashSlot });
+
+  return entries;
+}
+
+/**
+ * macOS Dock click rule:
+ * - Never minimize the frontmost active app on click.
+ * - Restore minimized windows or activate non-foreground window if running.
+ * - Launch or surface a window when not running or running only in background.
+ */
+export function decideDockClickAction(item: DockSlotItem): DockClickAction {
+  if (item.kind === "trash") {
+    return { type: "launch" };
+  }
+  if (item.windows.length === 0) {
+    return { type: "launch" };
+  }
+  if (item.windows.some((w) => w.isForeground && !w.isMinimized)) {
+    return { type: "noop" };
+  }
+  const visible = item.windows.find((w) => !w.isMinimized);
+  if (visible) {
+    return { type: "activate", hwnd: visible.hwnd };
+  }
+  const firstMin = item.windows[0];
+  return firstMin ? { type: "activate", hwnd: firstMin.hwnd } : { type: "launch" };
+}
+
+export function isDragClearOfDock(
+  pointerX: number,
+  pointerY: number,
+  capsuleRect: { left: number; top: number; right: number; bottom: number },
+  position: DockPosition,
+  iconSize: number
+): boolean {
+  const threshold = Math.max(44, Math.round(iconSize * 0.78));
+  if (position === "bottom") {
+    return capsuleRect.top - pointerY >= threshold;
+  }
+  if (position === "left") {
+    return pointerX - capsuleRect.right >= threshold;
+  }
+  return capsuleRect.left - pointerX >= threshold;
+}
+
+export function reorderPinnedList(
+  pinnedApps: DockPinRecord[],
+  fromIndex: number,
+  toIndex: number
+): DockPinRecord[] {
+  if (fromIndex < 0 || fromIndex >= pinnedApps.length) return pinnedApps;
+  const clampedTarget = Math.max(0, Math.min(pinnedApps.length - 1, toIndex));
+  if (fromIndex === clampedTarget) return pinnedApps;
+  const copy = [...pinnedApps];
+  const [moved] = copy.splice(fromIndex, 1);
+  if (!moved) return pinnedApps;
+  copy.splice(clampedTarget, 0, moved);
+  return copy;
+}
+
+export function recordRecentApp(
+  recentApps: DockRecentRecord[],
+  entry: Omit<DockRecentRecord, "lastUsedMs">,
+  nowMs: number
+): DockRecentRecord[] {
+  const filtered = recentApps.filter(
+    (r) => !matchesPinIdentity(r, entry.exePath, entry.aumid)
+  );
+  const next: DockRecentRecord[] = [{ ...entry, lastUsedMs: nowMs }, ...filtered];
+  return next.slice(0, 3);
+}
+
+export interface DockTransformLayout {
+  itemShifts: Map<string, number>;
+  separatorShifts: Map<string, number>;
+  totalDelta: number;
+  backingScale: number;
+}
+
+/**
+ * Computes pure-GPU transform shifts (translate3d + backing scale3d) for Dock
+ * magnification without mutating DOM slot width/height on hot animation frames.
+ */
+export function computeDockMagnificationShifts(
+  entries: readonly DockRenderEntry[],
+  baseSize: number,
+  restSpanPx: number,
+  itemSizes: ReadonlyMap<string, number>
+): DockTransformLayout {
+  let totalDelta = 0;
+  for (const entry of entries) {
+    if (entry.type !== "item") continue;
+    const sz = itemSizes.get(entry.item.slotId) ?? baseSize;
+    totalDelta += Math.max(0, sz - baseSize);
+  }
+
+  const itemShifts = new Map<string, number>();
+  const separatorShifts = new Map<string, number>();
+  const halfTotal = totalDelta * 0.5;
+  let accDelta = 0;
+
+  for (const entry of entries) {
+    if (entry.type === "separator") {
+      separatorShifts.set(entry.id, accDelta - halfTotal);
+    } else {
+      const sz = itemSizes.get(entry.item.slotId) ?? baseSize;
+      const d = Math.max(0, sz - baseSize);
+      itemShifts.set(entry.item.slotId, accDelta + d * 0.5 - halfTotal);
+      accDelta += d;
+    }
+  }
+
+  const backingScale = restSpanPx > 0 ? (restSpanPx + totalDelta) / restSpanPx : 1;
+  return { itemShifts, separatorShifts, totalDelta, backingScale };
+}
+
+export function buildContextMenuPayload(
+  item: DockSlotItem,
+  openAtLogin: boolean,
+  anchorScreenX: number,
+  anchorScreenY: number,
+  position: DockPosition
+): DockContextMenuPayload {
+  return {
+    slotId: item.slotId,
+    appLabel: item.label,
+    kind: item.kind,
+    exePath: item.exePath,
+    aumid: item.aumid,
+    args: item.args,
+    isPinned: item.isPinned,
+    isRunning: item.windows.length > 0,
+    isBackgroundOnly: item.indicator === "background",
+    pids: item.pids,
+    windows: item.windows.map((w) => ({
+      hwnd: w.hwnd,
+      title: w.title || item.label,
+      isForeground: w.isForeground,
+      isMinimized: w.isMinimized,
+    })),
+    openAtLogin,
+    anchorScreenX,
+    anchorScreenY,
+    position,
+  };
+}

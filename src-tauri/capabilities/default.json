@@ -1,0 +1,26 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "Capabilities for GGShell M0 diagnostic and spike windows",
+  "windows": [
+    "main",
+    "overlay-spike",
+    "dock",
+    "popover",
+    "menubar-*",
+    "menubar-0",
+    "menubar-1",
+    "menubar-2",
+    "menubar-3",
+    "settings",
+    "force-quit",
+    "power-dialog"
+  ],
+  "permissions": [
+    "core:default",
+    "core:window:allow-start-dragging",
+    "core:window:allow-close",
+    "core:window:allow-minimize",
+    "core:window:allow-set-focus"
+  ]
+}

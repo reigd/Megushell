@@ -1,0 +1,566 @@
+#include <gtest/gtest.h>
+#include <windows.h>
+#include <shellcore.h>
+
+#include <atomic>
+#include <chrono>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <string>
+#include <thread>
+#include <vector>
+
+namespace {
+
+struct AppBarGuard {
+  uint32_t id;
+  ~AppBarGuard() { gg_appbar_remove(id); }
+};
+
+struct HookGuard {
+  ~HookGuard() { gg_set_menu_keyboard_hook(0, 0, nullptr, nullptr); }
+};
+
+std::filesystem::path exe_dir() {
+  wchar_t buf[MAX_PATH * 2]{};
+  DWORD n = GetModuleFileNameW(nullptr, buf, static_cast<DWORD>(std::size(buf)));
+  return std::filesystem::path(std::wstring_view(buf, n)).parent_path();
+}
+
+std::filesystem::path gg_test_path_from_utf8(const char* utf8) {
+  std::string_view sv(utf8);
+  std::u8string_view u8(reinterpret_cast<const char8_t*>(sv.data()), sv.size());
+  return std::filesystem::path(u8);
+}
+
+class ShellCoreEnv : public ::testing::Environment {
+ public:
+  void SetUp() override { gg_core_init(); }
+  void TearDown() override { gg_core_shutdown(); }
+};
+
+::testing::Environment* const g_env = ::testing::AddGlobalTestEnvironment(new ShellCoreEnv());
+
+}  // namespace
+
+TEST(ShellCoreS1, QueriesAppearanceMonitorsAndGpuBlurPng) {
+  ASSERT_EQ(gg_core_init().code, 0);
+
+  GgSystemAppearance app{};
+  ASSERT_EQ(gg_get_system_appearance(&app).code, 0);
+  EXPECT_EQ(app.accent_hex[0], '#');
+  EXPECT_EQ(std::strlen(app.accent_hex), 7u);
+
+  GgMonitorInfo* mons = nullptr;
+  uint32_t mon_count = 0;
+  ASSERT_EQ(gg_get_monitors(&mons, &mon_count).code, 0);
+  ASSERT_GE(mon_count, 1u);
+  EXPECT_GT(mons[0].right - mons[0].left, 0);
+  EXPECT_GE(mons[0].dpi_x, 96u);
+  gg_free_monitors(mons);
+
+  uint8_t* png = nullptr;
+  uint32_t len = 0;
+  int32_t w = 0;
+  int32_t h = 0;
+  double elapsed_ms = 0.0;
+  GgResult r = gg_capture_blurred_wallpaper_png(0, 22.0f, &png, &len, &w, &h, &elapsed_ms);
+  ASSERT_EQ(r.code, 0) << r.message;
+  ASSERT_NE(png, nullptr);
+  ASSERT_GT(len, 64u);
+  EXPECT_EQ(png[0], 0x89);
+  EXPECT_EQ(png[1], 'P');
+  EXPECT_EQ(png[2], 'N');
+  EXPECT_EQ(png[3], 'G');
+  EXPECT_GT(w, 64);
+  EXPECT_GT(h, 64);
+  gg_free_buffer(png);
+}
+
+TEST(ShellCoreS2, NonActivatingAndSetWindowRgnBench) {
+  WNDCLASSEXW wc{};
+  wc.cbSize = sizeof(wc);
+  wc.lpfnWndProc = DefWindowProcW;
+  wc.hInstance = GetModuleHandleW(nullptr);
+  wc.lpszClassName = L"GGTestOverlayWnd";
+  RegisterClassExW(&wc);
+
+  HWND hwnd = CreateWindowExW(
+      WS_EX_TOPMOST, L"GGTestOverlayWnd", L"OverlayTest", WS_POPUP, 100, 100, 480, 140, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
+  ASSERT_NE(hwnd, nullptr);
+
+  ASSERT_EQ(gg_make_window_non_activating(reinterpret_cast<intptr_t>(hwnd), 1).code, 0);
+  const LONG_PTR ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+  EXPECT_TRUE((ex & WS_EX_NOACTIVATE) != 0);
+  EXPECT_TRUE((ex & WS_EX_TOOLWINDOW) != 0);
+
+  LRESULT ma = SendMessageW(hwnd, WM_MOUSEACTIVATE, 0, MAKELPARAM(HTCLIENT, WM_LBUTTONDOWN));
+  EXPECT_EQ(ma, MA_NOACTIVATE);
+
+  const auto t0 = std::chrono::steady_clock::now();
+  for (int i = 0; i < 250; ++i) {
+    GgRegionRect rects[2] = {
+        {20 + (i % 10), 40, 400, 64, 20},
+        {80, 8, 96, 24, 8},
+    };
+    ASSERT_EQ(gg_set_window_click_through_rects(reinterpret_cast<intptr_t>(hwnd), rects, 2).code, 0);
+  }
+  const auto t1 = std::chrono::steady_clock::now();
+  const double total_ms = std::chrono::duration<double, std::milli>(t1 - t0).count();
+  EXPECT_LT(total_ms, 500.0);
+
+  // Logical click-through never attaches a GDI SetWindowRgn so outer shadows remain unclipped.
+  RECT rgn_box{};
+  EXPECT_EQ(GetWindowRgnBox(hwnd, &rgn_box), ERROR);
+
+  int32_t b_left = 0, b_top = 0, b_right = 0, b_bottom = 0;
+  uint8_t is_pt = 0;
+  ASSERT_EQ(gg_get_window_click_through_bounds(
+                reinterpret_cast<intptr_t>(hwnd), &b_left, &b_top, &b_right, &b_bottom, &is_pt).code,
+            0);
+  EXPECT_EQ(b_left, 29);
+  EXPECT_EQ(b_top, 8);
+  EXPECT_EQ(b_right, 429);
+  EXPECT_EQ(b_bottom, 104);
+
+  EXPECT_EQ(gg_clear_window_region(reinterpret_cast<intptr_t>(hwnd)).code, 0);
+  DestroyWindow(hwnd);
+}
+
+TEST(ShellCoreS1, ScreenRectCaptureReturnsValidPngOrGracefulError) {
+  uint8_t* png = nullptr;
+  uint32_t len = 0;
+  int32_t w = 0, h = 0;
+  double lum = -1.0, ms = 0.0;
+  GgResult r = gg_capture_blurred_screen_rect_png(0, 0, 320, 240, 0.0f, &png, &len, &w, &h, &lum, &ms);
+  if (r.code == 0) {
+    ASSERT_NE(png, nullptr);
+    ASSERT_GT(len, 64u);
+    EXPECT_EQ(png[0], 0x89);
+    EXPECT_EQ(png[1], 'P');
+    EXPECT_EQ(png[2], 'N');
+    EXPECT_EQ(png[3], 'G');
+    EXPECT_GE(lum, 0.0);
+    EXPECT_LE(lum, 1.0);
+    gg_free_buffer(png);
+  } else {
+    EXPECT_EQ(png, nullptr);
+    EXPECT_EQ(len, 0u);
+  }
+}
+
+TEST(ShellCoreS3, LowLevelMenuKeyboardHookTogglesCleanly) {
+  HookGuard guard;
+  std::atomic<int> seen{0};
+  auto cb = +[](uint32_t, uint32_t, uint8_t, uint8_t, uint8_t, uint8_t, uint8_t, const char*, void* ud) {
+    reinterpret_cast<std::atomic<int>*>(ud)->fetch_add(1, std::memory_order_relaxed);
+  };
+
+  const intptr_t fg_before = gg_get_foreground_hwnd();
+  GgResult r1 = gg_set_menu_keyboard_hook(1, 1, cb, &seen);
+  ASSERT_EQ(r1.code, 0) << r1.message;
+  EXPECT_EQ(gg_get_foreground_hwnd(), fg_before);
+
+  GgResult r2 = gg_set_menu_keyboard_hook(0, 0, nullptr, nullptr);
+  ASSERT_EQ(r2.code, 0) << r2.message;
+}
+
+TEST(ShellCoreS4, AppBarReservesAndRestoresWorkArea) {
+  GgMonitorInfo* mons = nullptr;
+  uint32_t count = 0;
+  ASSERT_EQ(gg_get_monitors(&mons, &count).code, 0);
+  ASSERT_GE(count, 1u);
+
+  const GgMonitorInfo primary = mons[0];
+  const int32_t orig_work_top = primary.work_top;
+  const int32_t orig_work_bottom = primary.work_bottom;
+  gg_free_monitors(mons);
+
+  {
+    AppBarGuard guard{9901};
+    int32_t out_l = 0, out_t = 0, out_r = 0, out_b = 0;
+    GgResult res = gg_appbar_set(
+        9901,
+        1,  // top
+        primary.left,
+        orig_work_top,
+        primary.right,
+        orig_work_top + 28,
+        &out_l,
+        &out_t,
+        &out_r,
+        &out_b);
+    ASSERT_EQ(res.code, 0) << res.message;
+
+    AppBarGuard bottom_guard{9902};
+    GgResult res2 = gg_appbar_set(
+        9902,
+        3,  // bottom
+        primary.left,
+        orig_work_bottom - 40,
+        primary.right,
+        orig_work_bottom,
+        &out_l,
+        &out_t,
+        &out_r,
+        &out_b);
+    ASSERT_EQ(res2.code, 0) << res2.message;
+
+    Sleep(260);
+
+    GgMonitorInfo* after = nullptr;
+    uint32_t after_cnt = 0;
+    ASSERT_EQ(gg_get_monitors(&after, &after_cnt).code, 0);
+    EXPECT_GE(after[0].work_top, orig_work_top + 28);
+    EXPECT_LE(after[0].work_bottom, orig_work_bottom - 40);
+    gg_free_monitors(after);
+  }
+
+  GgMonitorInfo* restored = nullptr;
+  uint32_t restored_cnt = 0;
+  ASSERT_EQ(gg_get_monitors(&restored, &restored_cnt).code, 0);
+  EXPECT_EQ(restored[0].work_top, orig_work_top);
+  EXPECT_EQ(restored[0].work_bottom, orig_work_bottom);
+  gg_free_monitors(restored);
+}
+
+TEST(ShellCoreS5, GuardianLaunchesFallbackAfterThreeCrashes) {
+  const auto dir = exe_dir();
+  const auto guardian_exe = dir / L"guardian.exe";
+  const auto dummy_exe = dir / L"crash_dummy.exe";
+  const auto marker = dir / L"guardian_fallback_marker.txt";
+
+  ASSERT_TRUE(std::filesystem::exists(guardian_exe));
+  ASSERT_TRUE(std::filesystem::exists(dummy_exe));
+  std::error_code ec;
+  std::filesystem::remove(marker, ec);
+
+  std::wstring cmd = L"\"" + guardian_exe.wstring() + L"\" --no-taskbar-touch --max-crashes 3 --window-sec 60 --target \"" +
+                     dummy_exe.wstring() + L"\" --target-args \"--crash\" --fallback \"" + dummy_exe.wstring() + L"\"";
+  std::vector<wchar_t> cmd_mut(cmd.begin(), cmd.end());
+  cmd_mut.push_back(L'\0');
+
+  STARTUPINFOW si{};
+  si.cb = sizeof(si);
+  PROCESS_INFORMATION pi{};
+  ASSERT_TRUE(CreateProcessW(nullptr, cmd_mut.data(), nullptr, nullptr, FALSE, 0, nullptr, nullptr, &si, &pi));
+  ASSERT_EQ(WaitForSingleObject(pi.hProcess, 10000), WAIT_OBJECT_0);
+  DWORD exit_code = 0;
+  GetExitCodeProcess(pi.hProcess, &exit_code);
+  CloseHandle(pi.hThread);
+  CloseHandle(pi.hProcess);
+  EXPECT_EQ(exit_code, 2u);
+
+  // Allow detached fallback process a brief moment to write marker.
+  bool marker_found = false;
+  for (int i = 0; i < 40; ++i) {
+    if (std::filesystem::exists(marker)) {
+      marker_found = true;
+      break;
+    }
+    Sleep(50);
+  }
+  EXPECT_TRUE(marker_found);
+  std::filesystem::remove(marker, ec);
+}
+
+TEST(ShellCoreS6, EnumeratesWindowsAndExtracts256pxIconPng) {
+  const auto dummy_exe = exe_dir() / L"crash_dummy.exe";
+  ASSERT_TRUE(std::filesystem::exists(dummy_exe));
+
+  std::wstring cmd = L"\"" + dummy_exe.wstring() + L"\" --window-ms 1500";
+  std::vector<wchar_t> cmd_mut(cmd.begin(), cmd.end());
+  cmd_mut.push_back(L'\0');
+  STARTUPINFOW si{};
+  si.cb = sizeof(si);
+  PROCESS_INFORMATION pi{};
+  ASSERT_TRUE(CreateProcessW(nullptr, cmd_mut.data(), nullptr, nullptr, FALSE, 0, nullptr, nullptr, &si, &pi));
+  Sleep(250);
+
+  GgWindowInfo* wins = nullptr;
+  uint32_t count = 0;
+  ASSERT_EQ(gg_enumerate_windows(&wins, &count).code, 0);
+  bool found_dummy = false;
+  intptr_t dummy_hwnd = 0;
+  for (uint32_t i = 0; i < count; ++i) {
+    if (std::string_view(wins[i].title).find("GGShell Test Window") != std::string_view::npos) {
+      found_dummy = true;
+      dummy_hwnd = wins[i].hwnd;
+      break;
+    }
+  }
+  gg_free_windows(wins);
+  EXPECT_TRUE(found_dummy);
+  if (dummy_hwnd != 0) {
+    EXPECT_EQ(gg_close_window(dummy_hwnd).code, 0);
+  }
+  WaitForSingleObject(pi.hProcess, 2500);
+  CloseHandle(pi.hThread);
+  CloseHandle(pi.hProcess);
+
+  const auto cache_dir = std::filesystem::temp_directory_path() / L"ggshell_test_icons";
+  std::error_code ec;
+  std::filesystem::remove_all(cache_dir, ec);
+
+  const auto u8_dir = cache_dir.u8string();
+  const std::string dir_utf8(reinterpret_cast<const char*>(u8_dir.data()), u8_dir.size());
+  char out_png[512]{};
+  GgResult r = gg_extract_icon_png("", "C:\\Windows\\explorer.exe", 256, dir_utf8.c_str(), out_png, sizeof(out_png));
+  ASSERT_EQ(r.code, 0) << r.message;
+  const auto out_path = gg_test_path_from_utf8(out_png);
+  EXPECT_TRUE(std::filesystem::exists(out_path));
+
+  std::ifstream in(out_path, std::ios::binary);
+  char sig[4]{};
+  in.read(sig, 4);
+  EXPECT_EQ(static_cast<uint8_t>(sig[0]), 0x89);
+  EXPECT_EQ(sig[1], 'P');
+  EXPECT_EQ(sig[2], 'N');
+  EXPECT_EQ(sig[3], 'G');
+  in.close();
+
+  std::filesystem::remove_all(cache_dir, ec);
+}
+
+TEST(ShellCoreM2, IconFullBleedClassifierAndDockHelpersWorkSafely) {
+  // 1. Solid opaque square -> full-bleed (1)
+  std::vector<uint8_t> solid(64u * 64u * 4u, 255);
+  EXPECT_EQ(gg_classify_icon_bgra_full_bleed(solid.data(), 64, 64), 1);
+
+  // 2. Rounded squircle (transparent extreme 4px corners, solid center fill) -> full-bleed (1)
+  std::vector<uint8_t> squircle(64u * 64u * 4u, 255);
+  for (int y = 0; y < 64; ++y) {
+    for (int x = 0; x < 64; ++x) {
+      const bool outer_corner = (x < 4 || x >= 60) && (y < 4 || y >= 60);
+      if (outer_corner) {
+        squircle[(static_cast<size_t>(y) * 64u + static_cast<size_t>(x)) * 4u + 3u] = 0;
+      }
+    }
+  }
+  EXPECT_EQ(gg_classify_icon_bgra_full_bleed(squircle.data(), 64, 64), 1);
+
+  // 3. Irregular small silhouette (center circle r=14, borders transparent) -> non-full-bleed (0)
+  std::vector<uint8_t> silhouette(64u * 64u * 4u, 0);
+  for (int y = 0; y < 64; ++y) {
+    for (int x = 0; x < 64; ++x) {
+      const int dx = x - 32;
+      const int dy = y - 32;
+      if (dx * dx + dy * dy <= 14 * 14) {
+        const size_t idx = (static_cast<size_t>(y) * 64u + static_cast<size_t>(x)) * 4u;
+        silhouette[idx + 0] = 200;
+        silhouette[idx + 1] = 120;
+        silhouette[idx + 2] = 60;
+        silhouette[idx + 3] = 255;
+      }
+    }
+  }
+  EXPECT_EQ(gg_classify_icon_bgra_full_bleed(silhouette.data(), 64, 64), 0);
+
+  // 4. HKCU open-at-login roundtrip cleanup
+  const char* test_id = "ggshell-unit-test-pin-m2";
+  uint8_t enabled = 1;
+  ASSERT_EQ(gg_set_open_at_login(test_id, "C:\\Windows\\System32\\notepad.exe", "", "", 1).code, 0);
+  ASSERT_EQ(gg_get_open_at_login(test_id, &enabled).code, 0);
+  EXPECT_EQ(enabled, 1);
+  ASSERT_EQ(gg_set_open_at_login(test_id, "", "", "", 0).code, 0);
+  ASSERT_EQ(gg_get_open_at_login(test_id, &enabled).code, 0);
+  EXPECT_EQ(enabled, 0);
+
+  // 5. Taskbar pins & background app enumeration succeed without crashing
+  GgTaskbarPin* pins = nullptr;
+  uint32_t pin_count = 0;
+  ASSERT_EQ(gg_enumerate_taskbar_pins(&pins, &pin_count).code, 0);
+  gg_free_taskbar_pins(pins);
+
+  GgBackgroundApp* bg = nullptr;
+  uint32_t bg_count = 0;
+  ASSERT_EQ(gg_enumerate_background_apps(&bg, &bg_count).code, 0);
+  gg_free_background_apps(bg);
+}
+
+TEST(ShellCoreM3, SystemStatusLuminanceRecentAndOutsideClickWorkSafely) {
+  double lum = -1.0;
+  ASSERT_EQ(gg_sample_monitor_top_luminance(0, 24, &lum).code, 0);
+  EXPECT_GE(lum, 0.0);
+  EXPECT_LE(lum, 1.0);
+
+  GgSystemStatus status{};
+  ASSERT_EQ(gg_query_system_status(&status).code, 0);
+  EXPECT_GE(status.volume_level, 0.0f);
+  EXPECT_LE(status.volume_level, 1.0f);
+  EXPECT_NE(status.username[0], '\0');
+  EXPECT_EQ(status.audio_devices_json[0], '[');
+
+  GgRecentItem* recents = nullptr;
+  uint32_t recent_count = 0;
+  ASSERT_EQ(gg_enumerate_recent_items(&recents, &recent_count).code, 0);
+  gg_free_recent_items(recents);
+
+  // Outside click watch toggles on and off without crashing or hanging.
+  ASSERT_EQ(gg_set_menu_outside_click_watch(1, nullptr, 0, nullptr, nullptr).code, 0);
+  ASSERT_EQ(gg_set_menu_outside_click_watch(0, nullptr, 0, nullptr, nullptr).code, 0);
+
+  // Unknown system actions & invalid shortcut targets fail safely.
+  EXPECT_NE(gg_open_system_action("nonexistent-action", "").code, 0);
+  EXPECT_NE(gg_send_shortcut_to_hwnd(0, 1, 0, 0, 0, 0).code, 0);
+}
+
+TEST(ShellCoreM4, TextScaleAndWallpaperPngCacheWork) {
+  float text_scale = 0.0f;
+  ASSERT_EQ(gg_get_text_scale_factor(&text_scale).code, 0);
+  EXPECT_GE(text_scale, 1.0f);
+  EXPECT_LE(text_scale, 2.25f);
+
+  uint8_t* png1 = nullptr;
+  uint32_t len1 = 0;
+  int32_t w1 = 0;
+  int32_t h1 = 0;
+  double ms1 = 0.0;
+  ASSERT_EQ(gg_capture_blurred_wallpaper_png(0, 16.0f, &png1, &len1, &w1, &h1, &ms1).code, 0);
+  ASSERT_NE(png1, nullptr);
+
+  uint8_t* png2 = nullptr;
+  uint32_t len2 = 0;
+  int32_t w2 = 0;
+  int32_t h2 = 0;
+  double ms2 = 0.0;
+  ASSERT_EQ(gg_capture_blurred_wallpaper_png(0, 16.0f, &png2, &len2, &w2, &h2, &ms2).code, 0);
+  ASSERT_NE(png2, nullptr);
+  EXPECT_EQ(len1, len2);
+  EXPECT_EQ(w1, w2);
+  EXPECT_EQ(h1, h2);
+  EXPECT_EQ(std::memcmp(png1, png2, len1), 0);
+
+  ASSERT_EQ(gg_release_glass_gpu().code, 0);
+  uint8_t* png3 = nullptr;
+  uint32_t len3 = 0;
+  int32_t w3 = 0;
+  int32_t h3 = 0;
+  double ms3 = 0.0;
+  ASSERT_EQ(gg_capture_blurred_wallpaper_png(0, 16.0f, &png3, &len3, &w3, &h3, &ms3).code, 0);
+  ASSERT_NE(png3, nullptr);
+  EXPECT_EQ(len1, len3);
+  EXPECT_EQ(std::memcmp(png1, png3, len1), 0);
+  gg_free_buffer(png3);
+
+  gg_free_buffer(png1);
+  gg_free_buffer(png2);
+}
+
+TEST(ShellCoreM5, ShellAutostartAndGuardianCliWorkSafely) {
+  // 1. Named HKCU\Run autostart roundtrip with isolated test value name.
+  const char* val_name = "GGShell_M5UnitTest_Autostart";
+  uint8_t enabled = 1;
+  ASSERT_EQ(gg_set_shell_autostart(val_name, "C:\\Windows\\System32\\notepad.exe", "--desktop", 0).code, 0);
+  ASSERT_EQ(gg_get_shell_autostart(val_name, &enabled).code, 0);
+  EXPECT_EQ(enabled, 0);
+
+  ASSERT_EQ(gg_set_shell_autostart(val_name, "C:\\Windows\\System32\\notepad.exe", "--desktop", 1).code, 0);
+  ASSERT_EQ(gg_get_shell_autostart(val_name, &enabled).code, 0);
+  EXPECT_EQ(enabled, 1);
+
+  ASSERT_EQ(gg_set_shell_autostart(val_name, "", "", 0).code, 0);
+  ASSERT_EQ(gg_get_shell_autostart(val_name, &enabled).code, 0);
+  EXPECT_EQ(enabled, 0);
+
+  // 2. guardian.exe --help and invalid numeric args return cleanly without crashing.
+  const auto dir = exe_dir();
+  const auto guardian_exe = dir / L"guardian.exe";
+  const auto dummy_exe = dir / L"crash_dummy.exe";
+  const auto marker = dir / L"guardian_fallback_marker.txt";
+  ASSERT_TRUE(std::filesystem::exists(guardian_exe));
+  ASSERT_TRUE(std::filesystem::exists(dummy_exe));
+
+  auto run_proc = [](const std::wstring& cmdline) -> DWORD {
+    std::vector<wchar_t> buf(cmdline.begin(), cmdline.end());
+    buf.push_back(L'\0');
+    STARTUPINFOW si{};
+    si.cb = sizeof(si);
+    PROCESS_INFORMATION pi{};
+    if (!CreateProcessW(nullptr, buf.data(), nullptr, nullptr, FALSE, 0, nullptr, nullptr, &si, &pi)) {
+      return 9999;
+    }
+    WaitForSingleObject(pi.hProcess, 8000);
+    DWORD code = 9999;
+    GetExitCodeProcess(pi.hProcess, &code);
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+    return code;
+  };
+
+  EXPECT_EQ(run_proc(L"\"" + guardian_exe.wstring() + L"\" --help"), 0u);
+
+  // Clean intentional target exit returns 0 even with malformed numeric flags.
+  std::error_code ec;
+  std::filesystem::remove(marker, ec);
+  EXPECT_EQ(
+      run_proc(
+          L"\"" + guardian_exe.wstring() +
+          L"\" --no-taskbar-touch --max-crashes notanumber --window-sec bad --target \"" +
+          dummy_exe.wstring() + L"\""),
+      0u);
+  std::filesystem::remove(marker, ec);
+
+  // 3. StartupApproved\Run disabled marker (0x03) overrides HKCU\Run and is cleared on re-enable.
+  const char* approved_val_name = "GGShell_M5UnitTest_StartupApproved";
+  const wchar_t* approved_val_w = L"GGShell_M5UnitTest_StartupApproved";
+  ASSERT_EQ(gg_set_shell_autostart(approved_val_name, "C:\\Windows\\System32\\notepad.exe", "--desktop", 1).code, 0);
+  ASSERT_EQ(gg_get_shell_autostart(approved_val_name, &enabled).code, 0);
+  EXPECT_EQ(enabled, 1);
+
+  HKEY h_approved = nullptr;
+  ASSERT_EQ(
+      RegCreateKeyExW(
+          HKEY_CURRENT_USER,
+          L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\StartupApproved\\Run",
+          0,
+          nullptr,
+          REG_OPTION_NON_VOLATILE,
+          KEY_SET_VALUE,
+          nullptr,
+          &h_approved,
+          nullptr),
+      ERROR_SUCCESS);
+  const BYTE disabled_blob[12] = {0x03, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
+  ASSERT_EQ(RegSetValueExW(h_approved, approved_val_w, 0, REG_BINARY, disabled_blob, sizeof(disabled_blob)), ERROR_SUCCESS);
+  RegCloseKey(h_approved);
+
+  ASSERT_EQ(gg_get_shell_autostart(approved_val_name, &enabled).code, 0);
+  EXPECT_EQ(enabled, 0);
+
+  ASSERT_EQ(gg_set_shell_autostart(approved_val_name, "C:\\Windows\\System32\\notepad.exe", "--desktop", 1).code, 0);
+  ASSERT_EQ(gg_get_shell_autostart(approved_val_name, &enabled).code, 0);
+  EXPECT_EQ(enabled, 1);
+
+  ASSERT_EQ(gg_set_shell_autostart(approved_val_name, "", "", 0).code, 0);
+  ASSERT_EQ(gg_get_shell_autostart(approved_val_name, &enabled).code, 0);
+  EXPECT_EQ(enabled, 0);
+}
+
+TEST(ShellCoreS5, TaskbarFlagLifecycleAndIdempotentRestoreWorkSafely) {
+  const auto tmp_dir = std::filesystem::temp_directory_path() / L"ggshell_taskbar_flag_test";
+  std::error_code ec;
+  std::filesystem::remove_all(tmp_dir, ec);
+  const auto flag_path = tmp_dir / L"taskbar_hidden.flag";
+  const auto u8_flag = flag_path.u8string();
+  const std::string flag_utf8(reinterpret_cast<const char*>(u8_flag.data()), u8_flag.size());
+
+  // Isolated desktop (no Shell_TrayWnd) or live desktop: flag is created atomically on hide
+  // and cleared cleanly on repeated restore calls.
+  ASSERT_EQ(gg_taskbar_set_hidden(1, flag_utf8.c_str()).code, 0);
+  EXPECT_TRUE(std::filesystem::exists(flag_path));
+
+  ASSERT_EQ(gg_taskbar_restore(flag_utf8.c_str()).code, 0);
+  EXPECT_FALSE(std::filesystem::exists(flag_path));
+  ASSERT_EQ(gg_taskbar_restore(flag_utf8.c_str()).code, 0);
+  EXPECT_FALSE(std::filesystem::exists(flag_path));
+
+  std::filesystem::remove_all(tmp_dir, ec);
+}
+
+TEST(ShellCoreM3, OpenFolderRejectsMissingOrDisallowedFolderKeys) {
+  EXPECT_NE(gg_open_system_action("open-folder", nullptr).code, 0);
+  EXPECT_NE(gg_open_system_action("open-folder", "").code, 0);
+  EXPECT_NE(gg_open_system_action("open-folder", "not-allowed").code, 0);
+}

@@ -1,0 +1,35 @@
+# Dependencies & build artifacts
+node_modules/
+.pnpm-store/
+dist/
+dist-ssr/
+
+# Rust / Tauri
+src-tauri/target/
+src-tauri/gen/
+src-tauri/binaries/
+
+# C++ / CMake
+native/build/
+native/out/
+build/
+*.obj
+*.pdb
+*.ilk
+*.exe
+*.dll
+*.lib
+*.exp
+
+# Local / test / temp outputs
+*.log
+*.tmp
+.vite/
+coverage/
+.env
+.env.*
+data/
+
+# User-provided Apple reference media (keep out of git)
+reference/*
+!reference/README.md

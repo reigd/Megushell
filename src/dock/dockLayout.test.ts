@@ -1,0 +1,292 @@
+import { describe, expect, it } from "vitest";
+import {
+  FINDER_SLOT_ID,
+  TRASH_SLOT_ID,
+  buildDockEntries,
+  computeDockMagnificationShifts,
+  decideDockClickAction,
+  isDragClearOfDock,
+  recordRecentApp,
+  reorderPinnedList,
+} from "./dockLayout";
+import type { DockPersistedConfig, TrackedWindow } from "../shared/ipc/types";
+
+function makeBaseConfig(): DockPersistedConfig {
+  return {
+    version: 1,
+    pinnedApps: [
+      {
+        id: "browser",
+        label: "Safari",
+        exePath: "C:\\Program Files\\GGBrowser\\browser.exe",
+        aumid: "",
+        args: "",
+        iconFullBleed: true,
+      },
+      {
+        id: "terminal",
+        label: "Terminal",
+        exePath: "C:\\Program Files\\WindowsApps\\WindowsTerminal.exe",
+        aumid: "Microsoft.WindowsTerminal_8wekyb3d8bbwe!App",
+        args: "",
+        iconFullBleed: true,
+      },
+      {
+        id: "music",
+        label: "Music",
+        exePath: "C:\\Program Files\\GGMusic\\music.exe",
+        aumid: "",
+        args: "",
+        iconFullBleed: true,
+      },
+    ],
+    recentApps: [
+      {
+        id: "r1",
+        label: "R1",
+        exePath: "C:\\Apps\\r1.exe",
+        aumid: "",
+        args: "",
+        iconFullBleed: true,
+        lastUsedMs: 100,
+      },
+      {
+        id: "r2",
+        label: "R2",
+        exePath: "C:\\Apps\\r2.exe",
+        aumid: "",
+        args: "",
+        iconFullBleed: true,
+        lastUsedMs: 200,
+      },
+      {
+        id: "r3",
+        label: "R3",
+        exePath: "C:\\Apps\\r3.exe",
+        aumid: "",
+        args: "",
+        iconFullBleed: true,
+        lastUsedMs: 300,
+      },
+      {
+        id: "r4",
+        label: "R4",
+        exePath: "C:\\Apps\\r4.exe",
+        aumid: "",
+        args: "",
+        iconFullBleed: true,
+        lastUsedMs: 400,
+      },
+    ],
+    settings: {
+      iconSize: 64,
+      magnificationEnabled: false,
+      magnifiedSize: 96,
+      position: "bottom",
+      minimizeEffect: "scale",
+      animateOpeningApplications: true,
+      autoHide: false,
+      showIndicators: true,
+      showSuggestedAndRecentApps: true,
+    },
+  };
+}
+
+function makeWindow(partial: Partial<TrackedWindow> & { hwnd: number }): TrackedWindow {
+  return {
+    pid: partial.hwnd + 1000,
+    title: "Window",
+    exePath: "C:\\Windows\\System32\\notepad.exe",
+    aumid: "",
+    isMinimized: false,
+    isForeground: false,
+    isFlashing: false,
+    isUwp: false,
+    iconDataUrl: null,
+    ...partial,
+  };
+}
+
+describe("Dock layout order & matching", () => {
+  it("orders Finder, Pinned | Running Unpinned & max 3 Recents | Trash", () => {
+    const config = makeBaseConfig();
+    const entries = buildDockEntries({
+      config,
+      windows: [
+        makeWindow({
+          hwnd: 1,
+          title: "File Explorer",
+          exePath: "C:\\Windows\\explorer.exe",
+          aumid: "Microsoft.Windows.Explorer",
+          isForeground: true,
+        }),
+        makeWindow({
+          hwnd: 2,
+          title: "Terminal",
+          exePath: "C:\\Program Files\\WindowsApps\\WindowsTerminal.exe",
+          aumid: "Microsoft.WindowsTerminal_8wekyb3d8bbwe!App",
+        }),
+        makeWindow({
+          hwnd: 3,
+          title: "Notepad 1",
+          exePath: "C:\\Windows\\System32\\notepad.exe",
+        }),
+        makeWindow({
+          hwnd: 4,
+          title: "Notepad 2",
+          exePath: "C:\\Windows\\System32\\notepad.exe",
+        }),
+      ],
+      backgroundProcesses: [
+        { pid: 9001, exePath: "C:\\Program Files\\GGMusic\\music.exe", name: "Music" },
+      ],
+    });
+
+    const ids = entries.map((e) => (e.type === "separator" ? e.id : e.item.slotId));
+    expect(ids).toEqual([
+      FINDER_SLOT_ID,
+      "pin:browser",
+      "pin:terminal",
+      "pin:music",
+      "sep-left",
+      "run:exe:c:\\windows\\system32\\notepad.exe",
+      "recent:r4",
+      "recent:r3",
+      "recent:r2",
+      "sep-right",
+      TRASH_SLOT_ID,
+    ]);
+
+    const musicEntry = entries.find((e) => e.type === "item" && e.item.slotId === "pin:music");
+    expect(musicEntry?.type === "item" && musicEntry.item.indicator).toBe("background");
+
+    const notepadEntry = entries.find(
+      (e) => e.type === "item" && e.item.slotId === "run:exe:c:\\windows\\system32\\notepad.exe"
+    );
+    expect(notepadEntry?.type === "item" && notepadEntry.item.windows.length).toBe(2);
+  });
+
+  it("hides recent apps and redundant separator when toggle disabled and no unpinned apps run", () => {
+    const config = makeBaseConfig();
+    config.settings.showSuggestedAndRecentApps = false;
+
+    const entries = buildDockEntries({
+      config,
+      windows: [],
+      backgroundProcesses: [],
+    });
+
+    expect(entries.some((e) => e.type === "separator" && e.id === "sep-left")).toBe(false);
+    expect(entries.some((e) => e.type === "separator" && e.id === "sep-right")).toBe(true);
+    expect(entries.some((e) => e.type === "item" && e.item.isRecent)).toBe(false);
+  });
+
+  it("never creates standalone bg: slots for unpinned background-only processes while keeping background indicators on pinned/recent apps", () => {
+    const config = makeBaseConfig();
+    const entries = buildDockEntries({
+      config,
+      windows: [],
+      backgroundProcesses: [
+        { pid: 9001, exePath: "C:\\Program Files\\GGMusic\\music.exe", name: "Music" },
+        { pid: 9002, exePath: "C:\\Apps\\r4.exe", name: "R4" },
+        { pid: 9003, exePath: "C:\\Program Files\\NVIDIA Corporation\\NvContainer\\nvcontainer.exe", name: "Nvcontainer" },
+        { pid: 9004, exePath: "C:\\Program Files\\nodejs\\node.exe", name: "Node" },
+        { pid: 9005, exePath: "C:\\Windows\\SystemApps\\CrossDeviceService.exe", name: "CrossDeviceService" },
+      ],
+    });
+
+    const itemSlots = entries
+      .filter((e): e is Extract<typeof e, { type: "item" }> => e.type === "item")
+      .map((e) => e.item);
+
+    expect(itemSlots.some((s) => s.slotId.startsWith("bg:"))).toBe(false);
+    expect(itemSlots.some((s) => s.label === "Nvcontainer" || s.label === "Node")).toBe(false);
+
+    const pinnedMusic = itemSlots.find((s) => s.slotId === "pin:music");
+    expect(pinnedMusic?.indicator).toBe("background");
+    expect(pinnedMusic?.pids).toEqual([9001]);
+
+    const recentR4 = itemSlots.find((s) => s.slotId === "recent:r4");
+    expect(recentR4?.indicator).toBe("background");
+    expect(recentR4?.pids).toEqual([9002]);
+  });
+});
+
+describe("Dock click rules & drag behavior", () => {
+  it("never minimizes a foreground app on click and activates minimized/inactive apps", () => {
+    const config = makeBaseConfig();
+    const entries = buildDockEntries({
+      config,
+      windows: [
+        makeWindow({
+          hwnd: 10,
+          exePath: "C:\\Program Files\\GGBrowser\\browser.exe",
+          isForeground: true,
+          isMinimized: false,
+        }),
+        makeWindow({
+          hwnd: 11,
+          exePath: "C:\\Program Files\\WindowsApps\\WindowsTerminal.exe",
+          aumid: "Microsoft.WindowsTerminal_8wekyb3d8bbwe!App",
+          isForeground: false,
+          isMinimized: true,
+        }),
+      ],
+      backgroundProcesses: [],
+    });
+
+    const browser = entries.find((e) => e.type === "item" && e.item.slotId === "pin:browser");
+    const terminal = entries.find((e) => e.type === "item" && e.item.slotId === "pin:terminal");
+    const music = entries.find((e) => e.type === "item" && e.item.slotId === "pin:music");
+
+    expect(browser?.type === "item" && decideDockClickAction(browser.item)).toEqual({ type: "noop" });
+    expect(terminal?.type === "item" && decideDockClickAction(terminal.item)).toEqual({
+      type: "activate",
+      hwnd: 11,
+    });
+    expect(music?.type === "item" && decideDockClickAction(music.item)).toEqual({ type: "launch" });
+  });
+
+  it("reorders pinned apps, caps recents at 3, and detects drag-out removal zone on bottom/left/right", () => {
+    const config = makeBaseConfig();
+    const reordered = reorderPinnedList(config.pinnedApps, 0, 2);
+    expect(reordered.map((p) => p.id)).toEqual(["terminal", "music", "browser"]);
+
+    const capped = recordRecentApp(
+      config.recentApps,
+      { id: "r5", label: "R5", exePath: "C:\\Apps\\r5.exe", aumid: "", args: "", iconFullBleed: true },
+      999
+    );
+    expect(capped.length).toBe(3);
+    expect(capped[0]?.id).toBe("r5");
+
+    const rect = { left: 400, top: 800, right: 900, bottom: 880 };
+    expect(isDragClearOfDock(600, 780, rect, "bottom", 64)).toBe(false);
+    expect(isDragClearOfDock(600, 740, rect, "bottom", 64)).toBe(true);
+    expect(isDragClearOfDock(960, 500, { left: 8, top: 200, right: 88, bottom: 700 }, "left", 64)).toBe(true);
+    expect(isDragClearOfDock(1300, 500, { left: 1380, top: 200, right: 1460, bottom: 700 }, "right", 64)).toBe(true);
+  });
+
+  it("computes symmetric transform-only magnification shifts with exact adjacent gaps", () => {
+    const config = makeBaseConfig();
+    const entries = buildDockEntries({ config, windows: [], backgroundProcesses: [] });
+    const items = entries.filter((e) => e.type === "item");
+    const sizes = new Map<string, number>();
+    for (const e of items) {
+      if (e.type === "item") sizes.set(e.item.slotId, 64);
+    }
+    const mid = items[1];
+    if (!mid || mid.type !== "item") throw new Error("expected middle item");
+    sizes.set(mid.item.slotId, 96); // +32px growth
+
+    const layout = computeDockMagnificationShifts(entries, 64, 500, sizes);
+    expect(layout.totalDelta).toBeCloseTo(32, 3);
+    expect(layout.backingScale).toBeCloseTo(532 / 500, 5);
+    const first = items[0];
+    const third = items[2];
+    if (first?.type !== "item" || third?.type !== "item") throw new Error("expected neighbors");
+    expect(layout.itemShifts.get(first.item.slotId)).toBeCloseTo(-16, 3);
+    expect(layout.itemShifts.get(mid.item.slotId)).toBeCloseTo(0, 3);
+    expect(layout.itemShifts.get(third.item.slotId)).toBeCloseTo(16, 3);
+  });
+});
