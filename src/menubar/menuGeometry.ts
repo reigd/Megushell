@@ -982,87 +982,136 @@ export function buildMenuBarMenus(params: BuildMenuBarParams): TopMenuDefinition
     ],
   };
 
-  const goMenu: TopMenuDefinition | null = isFinder
-    ? {
-        key: "go",
-        title: "Go",
-        items: [
-          {
-            id: "go-recents",
-            kind: "item",
-            label: "Recents",
-            shortcut: { shift: true, win: true, key: "F" },
-            action: { type: "system-action", action: "open-folder", arg: "recents" },
-          },
-          {
-            id: "go-documents",
-            kind: "item",
-            label: "Documents",
-            shortcut: { shift: true, win: true, key: "O" },
-            action: { type: "system-action", action: "open-folder", arg: "documents" },
-          },
-          {
-            id: "go-desktop",
-            kind: "item",
-            label: "Desktop",
-            shortcut: { shift: true, win: true, key: "D" },
-            action: { type: "system-action", action: "open-folder", arg: "desktop" },
-          },
-          {
-            id: "go-downloads",
-            kind: "item",
-            label: "Downloads",
-            shortcut: { alt: true, win: true, key: "L" },
-            action: { type: "system-action", action: "open-folder", arg: "downloads" },
-          },
-          {
-            id: "go-home",
-            kind: "item",
-            label: "Home",
-            shortcut: { shift: true, win: true, key: "H" },
-            action: { type: "system-action", action: "open-folder", arg: "home" },
-          },
-          { id: "go-sep-1", kind: "separator" },
-          {
-            id: "go-applications",
-            kind: "item",
-            label: "Applications",
-            shortcut: { shift: true, win: true, key: "A" },
-            action: { type: "system-action", action: "open-folder", arg: "applications" },
-          },
-          {
-            id: "go-utilities",
-            kind: "item",
-            label: "Utilities",
-            shortcut: { shift: true, win: true, key: "U" },
-            action: { type: "system-action", action: "open-folder", arg: "utilities" },
-          },
-          {
-            id: "go-computer",
-            kind: "item",
-            label: "Computer",
-            shortcut: { shift: true, win: true, key: "C" },
-            action: { type: "system-action", action: "open-folder", arg: "computer" },
-          },
-          {
-            id: "go-network",
-            kind: "item",
-            label: "Network",
-            shortcut: { shift: true, win: true, key: "K" },
-            action: { type: "system-action", action: "open-folder", arg: "network" },
-          },
-          { id: "go-sep-2", kind: "separator" },
-          {
-            id: "go-trash",
-            kind: "item",
-            label: "Recycle Bin",
-            action: { type: "system-action", action: "open-folder", arg: "trash" },
-          },
-        ],
-      }
-    : null;
+  const seenRecentDirs = new Set<string>();
+  const recentFolderEntries: Array<{ label: string; dir: string }> = [];
+  for (const item of recentItems) {
+    const dir = item.path.replace(/[\\/][^\\/]+$/, "");
+    if (!dir || dir === item.path) continue;
+    const norm = dir.toLowerCase();
+    if (seenRecentDirs.has(norm)) continue;
+    seenRecentDirs.add(norm);
+    const leaf = dir.split(/[\\/]/).filter(Boolean).pop() || dir;
+    recentFolderEntries.push({ label: leaf, dir });
+    if (recentFolderEntries.length >= 6) break;
+  }
 
-  return goMenu
-    ? [appleMenu, appMenu, fileMenu, editMenu, viewMenu, goMenu, windowMenu, helpMenu]
-    : [appleMenu, appMenu, fileMenu, editMenu, viewMenu, windowMenu, helpMenu];
+  const recentFolderItems: MenuItemNode[] =
+    recentFolderEntries.length > 0
+      ? recentFolderEntries.map((entry, idx) => ({
+          id: `go-recent-folder-${idx}`,
+          kind: "item" as const,
+          label: entry.label,
+          action: { type: "system-action" as const, action: "open-path" as const, arg: entry.dir },
+        }))
+      : [
+          {
+            id: "go-recent-folders-empty",
+            kind: "item",
+            label: "No Recent Folders",
+            disabled: true,
+          },
+        ];
+
+  const goMenu: TopMenuDefinition = {
+    key: "go",
+    title: "Go",
+    items: [
+      mappedShortcutItem("go-back", "Back", targetHwnd, { win: true, key: "[" }, { alt: true, vkCode: 0x25 }),
+      mappedShortcutItem("go-forward", "Forward", targetHwnd, { win: true, key: "]" }, { alt: true, vkCode: 0x27 }),
+      mappedShortcutItem(
+        "go-enclosing",
+        "Enclosing Folder",
+        targetHwnd,
+        { win: true, key: "↑" },
+        { alt: true, vkCode: 0x26 }
+      ),
+      { id: "go-sep-nav", kind: "separator" },
+      {
+        id: "go-recents",
+        kind: "item",
+        label: "Recents",
+        shortcut: { shift: true, win: true, key: "F" },
+        action: { type: "system-action", action: "open-folder", arg: "recents" },
+      },
+      {
+        id: "go-documents",
+        kind: "item",
+        label: "Documents",
+        shortcut: { shift: true, win: true, key: "O" },
+        action: { type: "system-action", action: "open-folder", arg: "documents" },
+      },
+      {
+        id: "go-desktop",
+        kind: "item",
+        label: "Desktop",
+        shortcut: { shift: true, win: true, key: "D" },
+        action: { type: "system-action", action: "open-folder", arg: "desktop" },
+      },
+      {
+        id: "go-downloads",
+        kind: "item",
+        label: "Downloads",
+        shortcut: { alt: true, win: true, key: "L" },
+        action: { type: "system-action", action: "open-folder", arg: "downloads" },
+      },
+      {
+        id: "go-home",
+        kind: "item",
+        label: "Home",
+        shortcut: { shift: true, win: true, key: "H" },
+        action: { type: "system-action", action: "open-folder", arg: "home" },
+      },
+      {
+        id: "go-computer",
+        kind: "item",
+        label: "Computer",
+        shortcut: { shift: true, win: true, key: "C" },
+        action: { type: "system-action", action: "open-folder", arg: "computer" },
+      },
+      {
+        id: "go-nearby-share",
+        kind: "item",
+        label: "Nearby Share",
+        shortcut: { shift: true, win: true, key: "R" },
+        action: { type: "system-action", action: "nearby-share" },
+      },
+      {
+        id: "go-network",
+        kind: "item",
+        label: "Network",
+        shortcut: { shift: true, win: true, key: "K" },
+        action: { type: "system-action", action: "open-folder", arg: "network" },
+      },
+      {
+        id: "go-applications",
+        kind: "item",
+        label: "Applications",
+        shortcut: { shift: true, win: true, key: "A" },
+        action: { type: "system-action", action: "open-folder", arg: "applications" },
+      },
+      {
+        id: "go-utilities",
+        kind: "item",
+        label: "Utilities",
+        shortcut: { shift: true, win: true, key: "U" },
+        action: { type: "system-action", action: "open-folder", arg: "utilities" },
+      },
+      { id: "go-sep-recent", kind: "separator" },
+      {
+        id: "go-recent-folders",
+        kind: "item",
+        label: "Recent Folders",
+        submenu: recentFolderItems,
+      },
+      { id: "go-sep-trash", kind: "separator" },
+      {
+        id: "go-trash",
+        kind: "item",
+        label: "Recycle Bin",
+        action: { type: "system-action", action: "open-folder", arg: "trash" },
+      },
+    ],
+  };
+
+  return [appleMenu, appMenu, fileMenu, editMenu, viewMenu, goMenu, windowMenu, helpMenu];
 }

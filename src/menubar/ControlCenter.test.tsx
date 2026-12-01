@@ -13,7 +13,9 @@ vi.hoisted(() => {
 
 import { useAppearanceStore } from "../design/appearanceStore";
 import type { SystemStatusSnapshot } from "../shared/ipc/types";
+import { MacMenuPanel } from "./MacMenuPanel";
 import { MenuBarStatusPopover } from "./MenuBarPopovers";
+import { buildMenuBarMenus } from "./menuGeometry";
 
 describe("ControlCenter floating Liquid Glass layout", () => {
   afterEach(() => {
@@ -222,9 +224,9 @@ describe("ControlCenter floating Liquid Glass layout", () => {
     expect(queryByRole("button", { name: "Clock & Menu Bar Settings..." })).toBeNull();
   });
 
-  it("renders floating Liquid Glass Spotlight tiles, evaluates calculator input, switches filter pills, and clears query", () => {
+  it("renders minimal floating Liquid Glass Spotlight search input without extra buttons and shows results only while typing", () => {
     const settings = useAppearanceStore.getState().toShellSettingsDto();
-    const { container, getByRole, getByText } = render(
+    const { container, getByRole, getByText, queryAllByRole, queryByRole } = render(
       <div className="gg-theme-light">
         <MenuBarStatusPopover
           kind="spotlight"
@@ -245,21 +247,21 @@ describe("ControlCenter floating Liquid Glass layout", () => {
     expect(container.querySelector(".gg-spot-floating-root")).toBeTruthy();
     expect(container.querySelector(".gg-glass-backdrop-host")).toBeNull();
 
-    const tiles = container.querySelectorAll('[data-cc-glass-tile="true"]');
-    expect(tiles.length).toBe(7);
-    tiles.forEach((tile) => {
-      expect(tile.querySelector(".gg-glass--dock")).toBeTruthy();
-    });
+    const initialTiles = container.querySelectorAll('[data-cc-glass-tile="true"]');
+    expect(initialTiles.length).toBe(1);
+    expect(initialTiles.item(0)?.querySelector(".gg-glass--dock")).toBeTruthy();
+    expect(queryAllByRole("tab").length).toBe(0);
+    expect(queryByRole("button", { name: "Clear search" })).toBeNull();
+    expect(queryByRole("listbox")).toBeNull();
 
     const input = getByRole("textbox", { name: "Spotlight Search" }) as HTMLInputElement;
     fireEvent.change(input, { target: { value: "1920 / 2" } });
+    expect(container.querySelectorAll('[data-cc-glass-tile="true"]').length).toBe(2);
     expect(getByText("= 960")).toBeTruthy();
 
-    fireEvent.click(getByRole("tab", { name: "Windows" }));
-    expect(getByRole("tab", { name: "Windows" }).getAttribute("aria-selected")).toBe("true");
-
-    fireEvent.click(getByRole("button", { name: "Clear search" }));
-    expect(input.value).toBe("");
+    fireEvent.change(input, { target: { value: "" } });
+    expect(container.querySelectorAll('[data-cc-glass-tile="true"]').length).toBe(1);
+    expect(queryByRole("listbox")).toBeNull();
   });
 
   it("renders floating Liquid Glass Network popover tile for Ethernet using Wi-Fi fan icon without IPv4 or bottom settings button", () => {
@@ -396,5 +398,48 @@ describe("ControlCenter floating Liquid Glass layout", () => {
     fireEvent.click(getByText("Ukrainian (UA)"));
     expect(onSelectInputSource).toHaveBeenCalledWith("0x04220422");
     expect(queryByRole("button", { name: "Keyboard Settings..." })).toBeNull();
+  });
+
+  it("renders top Menu Bar dropdown menus and cascading submenus using floating Liquid Glass tiles", () => {
+    const menus = buildMenuBarMenus({
+      frontWindow: null,
+      allWindows: [],
+      recentItems: [
+        { label: "Notes.md", path: "C:\\Users\\Alex\\Documents\\Notes.md", isApp: false, modifiedMs: 10 },
+      ],
+      status: sampleStatus(),
+      themePreference: "light",
+    });
+    const goMenu = menus.find((m) => m.key === "go");
+    expect(goMenu).toBeTruthy();
+
+    const { container, getByRole } = render(
+      <div className="gg-theme-light">
+        <MacMenuPanel
+          menu={goMenu!}
+          allMenus={menus}
+          slider={0.5}
+          theme="light"
+          reduceTransparency={false}
+          reduceMotion
+          altHeld={false}
+          onAction={vi.fn()}
+          onDismiss={vi.fn()}
+        />
+      </div>
+    );
+
+    expect(container.querySelector(".gg-glass-backdrop-host")).toBeNull();
+    const initialTiles = container.querySelectorAll('[data-cc-glass-tile="true"]');
+    expect(initialTiles.length).toBe(1);
+    expect(initialTiles.item(0)?.querySelector(".gg-menu-glass-tile.gg-glass--dock")).toBeTruthy();
+
+    fireEvent.click(getByRole("menuitem", { name: "Recent Folders" }));
+    const openSubTiles = container.querySelectorAll('[data-cc-glass-tile="true"]');
+    expect(openSubTiles.length).toBe(2);
+    openSubTiles.forEach((tile) => {
+      expect(tile.querySelector(".gg-menu-glass-tile.gg-glass--dock")).toBeTruthy();
+    });
+    expect(getByRole("menuitem", { name: "Documents" })).toBeTruthy();
   });
 });

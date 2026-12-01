@@ -14,7 +14,6 @@ import {
   Volume1,
   Volume2,
   VolumeX,
-  X,
 } from "lucide-react";
 import type { ResolvedTheme } from "../design/glass.tokens";
 import { MENUBAR_METRICS } from "../design/menubar.tokens";
@@ -56,7 +55,6 @@ import { LiquidGlassSurface, type LiquidGlassBackdropMode } from "../shared/ui/L
 import type { MenuActionDescriptor, TopMenuDefinition } from "./menuTypes";
 import {
   buildSpotlightResults,
-  type SpotlightFilterTab,
   type SpotlightResultItem,
 } from "./spotlightSearch";
 
@@ -111,13 +109,6 @@ export interface MenuBarStatusPopoverProps {
 }
 
 const WEEKDAYS = ["Su", "Mo", "Tu", "We", "Th", "Fr", "Sa"] as const;
-const SPOTLIGHT_TABS: Array<{ id: SpotlightFilterTab; label: string }> = [
-  { id: "all", label: "All" },
-  { id: "apps", label: "Apps" },
-  { id: "windows", label: "Windows" },
-  { id: "settings", label: "Settings" },
-  { id: "commands", label: "Commands" },
-];
 const SEGMENT_COUNT = 16;
 
 interface MacGlassSliderProps {
@@ -417,7 +408,6 @@ export function MenuBarStatusPopover({
   const [now, setNow] = useState(() => new Date());
   const [calMonthOffset, setCalMonthOffset] = useState(0);
   const [spotQuery, setSpotQuery] = useState("");
-  const [spotFilter, setSpotFilter] = useState<SpotlightFilterTab>("all");
   const [spotCursor, setSpotCursor] = useState(0);
   const [copiedCalcText, setCopiedCalcText] = useState<string | null>(null);
   const [pinnedApps, setPinnedApps] = useState<DockPinRecord[]>([]);
@@ -450,7 +440,6 @@ export function MenuBarStatusPopover({
   useEffect(() => {
     if (kind !== "spotlight") return;
     setSpotQuery("");
-    setSpotFilter("all");
     setSpotCursor(0);
     setCopiedCalcText(null);
     let alive = true;
@@ -468,18 +457,20 @@ export function MenuBarStatusPopover({
     };
   }, [bridge, kind]);
 
+  const hasSpotQuery = spotQuery.trim().length > 0;
+
   const spotResults = useMemo(() => {
-    if (kind !== "spotlight") return [];
+    if (kind !== "spotlight" || !hasSpotQuery) return [];
     return buildSpotlightResults({
       query: spotQuery,
       windows: trackedWindows,
       pinnedApps,
       recentItems,
       menus,
-      filterTab: spotFilter,
-      limit: spotQuery.trim() ? 9 : 7,
+      filterTab: "all",
+      limit: 9,
     });
-  }, [kind, menus, pinnedApps, recentItems, spotFilter, spotQuery, trackedWindows]);
+  }, [hasSpotQuery, kind, menus, pinnedApps, recentItems, spotQuery, trackedWindows]);
 
   const executeSpotlightItem = (item: SpotlightResultItem) => {
     if (item.action.type === "copy-text") {
@@ -657,7 +648,6 @@ export function MenuBarStatusPopover({
     ccSoundExpanded,
     inputSources.length,
     kind,
-    spotFilter,
     spotQuery,
     spotResults.length,
     status.audioDevices.length,
@@ -1311,93 +1301,48 @@ export function MenuBarStatusPopover({
                   }}
                 />
               )}
-              {spotQuery ? (
-                <button
-                  type="button"
-                  className="gg-spot-clear-btn"
-                  aria-label="Clear search"
-                  onClick={() => {
-                    setSpotQuery("");
-                    setSpotCursor(0);
-                    setCopiedCalcText(null);
-                    spotInputRef.current?.focus();
-                  }}
-                >
-                  <X size={13} strokeWidth={2.4} />
-                </button>
-              ) : (
-                <span className="gg-spot-kbd-hint" aria-hidden="true">
-                  ESC
-                </span>
-              )}
             </div>
           </ControlCenterGlassTile>
 
-          {/* Row 2: Floating Filter Pills */}
-          <div className="gg-spot-tabs-row" role="tablist" aria-label="Spotlight filter">
-            {SPOTLIGHT_TABS.map((tab) => (
-              <ControlCenterGlassTile
-                key={tab.id}
-                slider={slider}
-                theme={theme}
-                reduceTransparency={reduceTransparency}
-                glassBackdropMode={glassBackdropMode}
-                borderRadius={16}
-                slotClassName="gg-spot-tab-slot"
-              >
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={spotFilter === tab.id}
-                  className={`gg-spot-tab-pill ${spotFilter === tab.id ? "is-active" : ""}`.trim()}
-                  onClick={() => {
-                    setSpotFilter(tab.id);
-                    setSpotCursor(0);
-                  }}
-                >
-                  {tab.label}
-                </button>
-              </ControlCenterGlassTile>
-            ))}
-          </div>
-
-          {/* Tile 3: Floating Results Card */}
-          <ControlCenterGlassTile
-            slider={slider}
-            theme={theme}
-            reduceTransparency={reduceTransparency}
-            glassBackdropMode={glassBackdropMode}
-            borderRadius={26}
-            slotClassName="gg-spot-results-slot"
-          >
-            <div className="gg-spot-list" role="listbox" aria-label="Spotlight search results">
-              {spotResults.length === 0 ? (
-                <div className="gg-spot-empty">No results for “{spotQuery}”</div>
-              ) : (
-                spotResults.map((item, idx) => (
-                  <button
-                    key={item.id}
-                    type="button"
-                    role="option"
-                    aria-selected={spotCursor === idx}
-                    className={`gg-spot-row ${spotCursor === idx ? "is-active" : ""}`.trim()}
-                    onMouseEnter={() => setSpotCursor(idx)}
-                    onClick={() => executeSpotlightItem(item)}
-                  >
-                    <div className="gg-spot-copy">
-                      <span className="gg-spot-title">{item.title}</span>
-                      <span className="gg-spot-sub">
-                        {item.category === "Calculator" && copiedCalcText === item.title.replace(/^=\s*/, "")
-                          ? "Copied to clipboard"
-                          : item.subtitle}
-                      </span>
-                    </div>
-                    <span className="gg-spot-cat">{item.category}</span>
-                  </button>
-                ))
-              )}
-            </div>
-          </ControlCenterGlassTile>
+          {/* Tile 2: Floating Results Card (shown only while searching) */}
+          {hasSpotQuery && (
+            <ControlCenterGlassTile
+              slider={slider}
+              theme={theme}
+              reduceTransparency={reduceTransparency}
+              glassBackdropMode={glassBackdropMode}
+              borderRadius={26}
+              slotClassName="gg-spot-results-slot"
+            >
+              <div className="gg-spot-list" role="listbox" aria-label="Spotlight search results">
+                {spotResults.length === 0 ? (
+                  <div className="gg-spot-empty">No results for “{spotQuery}”</div>
+                ) : (
+                  spotResults.map((item, idx) => (
+                    <button
+                      key={item.id}
+                      type="button"
+                      role="option"
+                      aria-selected={spotCursor === idx}
+                      className={`gg-spot-row ${spotCursor === idx ? "is-active" : ""}`.trim()}
+                      onMouseEnter={() => setSpotCursor(idx)}
+                      onClick={() => executeSpotlightItem(item)}
+                    >
+                      <div className="gg-spot-copy">
+                        <span className="gg-spot-title">{item.title}</span>
+                        <span className="gg-spot-sub">
+                          {item.category === "Calculator" && copiedCalcText === item.title.replace(/^=\s*/, "")
+                            ? "Copied to clipboard"
+                            : item.subtitle}
+                        </span>
+                      </div>
+                      <span className="gg-spot-cat">{item.category}</span>
+                    </button>
+                  ))
+                )}
+              </div>
+            </ControlCenterGlassTile>
+          )}
         </div>
       </motion.div>
     );

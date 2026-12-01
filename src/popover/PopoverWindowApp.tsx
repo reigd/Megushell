@@ -52,7 +52,8 @@ const isFloatingGlassPopover = (kind?: ShellPopoverKind | null): boolean =>
   kind === "spotlight" ||
   kind === "network" ||
   kind === "sound" ||
-  kind === "input-source";
+  kind === "input-source" ||
+  kind === "menubar-menu";
 
 export function PopoverWindowApp() {
   const bridge = useMemo(() => getNativeBridge(), []);
@@ -567,6 +568,7 @@ export function PopoverWindowApp() {
 
     return (
       <div
+        className={effectiveTheme === "dark" ? "gg-theme-dark" : "gg-theme-light"}
         style={{
           width: "100vw",
           height: "100vh",
@@ -593,6 +595,7 @@ export function PopoverWindowApp() {
             reduceMotion={store.reduceMotion}
             altHeld={altHeld}
             backdrop={shellPayload._backdrop ?? null}
+            glassBackdropMode={bridge.isNative ? "native-transparent" : "dom-refraction"}
             anchorLeftCss={anchorLeftCss}
             anchorTopCss={anchorTopCss}
             boundsCss={{
@@ -604,16 +607,7 @@ export function PopoverWindowApp() {
             onAction={handleShellMenuAction}
             onDismiss={dismiss}
             onCycleTopMenu={handleCycleTopMenu}
-            onPanelRectsChange={(cssRects) => {
-              const nativeRects: RegionRect[] = cssRects.map((r) => ({
-                x: Math.floor(r.left * dpr),
-                y: Math.floor(r.top * dpr),
-                width: Math.ceil(r.width * dpr),
-                height: Math.ceil(r.height * dpr),
-                radius: Math.round(r.radius * dpr),
-              }));
-              pushClickThroughRects(nativeRects);
-            }}
+            onPanelRectsChange={handleCcFloatingRects}
           />
         </div>
       </div>

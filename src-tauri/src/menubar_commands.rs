@@ -1004,6 +1004,7 @@ pub async fn open_shell_popover(
         || kind == "network"
         || kind == "sound"
         || kind == "input-source"
+        || kind == "menubar-menu"
     {
         None
     } else {

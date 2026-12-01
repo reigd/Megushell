@@ -235,11 +235,13 @@ describe("menuGeometry & builders", () => {
     expect(noAmPm.timePart).toBe("9:05");
   });
 
-  it("includes Finder File/Go menus when Finder is frontmost and Window Move & Resize tiling submenu", () => {
+  it("includes Finder File and macOS 27 Go menus in full bar order and Window Move & Resize tiling submenu", () => {
     const finderMenus = buildMenuBarMenus({
       frontWindow: null,
       allWindows: MOCK_WINDOWS,
-      recentItems: [],
+      recentItems: [
+        { label: "Notes.md", path: "C:\\Users\\Alex\\Documents\\Notes.md", isApp: false, modifiedMs: 20 },
+      ],
       status: MOCK_STATUS,
       themePreference: "auto",
     });
@@ -258,8 +260,23 @@ describe("menuGeometry & builders", () => {
     expect(finderFile?.items.some((i) => i.id === "file-empty-trash")).toBe(true);
 
     const goMenu = finderMenus.find((m) => m.key === "go");
+    expect(goMenu?.items.find((i) => i.id === "go-back")?.disabled).toBe(true);
+    expect(goMenu?.items.find((i) => i.id === "go-forward")?.disabled).toBe(true);
+    expect(goMenu?.items.find((i) => i.id === "go-enclosing")?.disabled).toBe(true);
     expect(goMenu?.items.some((i) => i.id === "go-recents")).toBe(true);
+    expect(goMenu?.items.some((i) => i.id === "go-computer")).toBe(true);
+    expect(goMenu?.items.some((i) => i.id === "go-nearby-share")).toBe(true);
     expect(goMenu?.items.some((i) => i.id === "go-utilities")).toBe(true);
+    expect(goMenu?.items.some((i) => i.id === "go-trash")).toBe(true);
+    const recentFoldersSub = goMenu?.items.find((i) => i.id === "go-recent-folders")?.submenu ?? [];
+    expect(recentFoldersSub[0]).toMatchObject({
+      label: "Documents",
+      action: {
+        type: "system-action",
+        action: "open-path",
+        arg: "C:\\Users\\Alex\\Documents",
+      },
+    });
     const desktopRow = goMenu?.items.find((i) => i.id === "go-desktop");
     expect(desktopRow?.action).toEqual({
       type: "system-action",
@@ -274,7 +291,19 @@ describe("menuGeometry & builders", () => {
       status: MOCK_STATUS,
       themePreference: "auto",
     });
-    expect(codeMenus.some((m) => m.key === "go")).toBe(false);
+    expect(codeMenus.map((m) => m.key)).toEqual([
+      "apple",
+      "app",
+      "file",
+      "edit",
+      "view",
+      "go",
+      "window",
+      "help",
+    ]);
+    const codeGo = codeMenus.find((m) => m.key === "go");
+    expect(codeGo?.items.find((i) => i.id === "go-back")?.disabled).toBe(false);
+    expect(codeGo?.items.find((i) => i.id === "go-enclosing")?.disabled).toBe(false);
 
     const winMenu = codeMenus.find((m) => m.key === "window");
     const moveResize = winMenu?.items.find((i) => i.id === "win-move-resize");

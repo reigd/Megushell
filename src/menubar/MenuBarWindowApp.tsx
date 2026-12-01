@@ -260,7 +260,7 @@ export function MenuBarWindowApp() {
   }, [store.flashClockSeparators, store.reduceMotion, store.showClockSeconds]);
 
   const frontWindow = useMemo(
-    () => windows.find((w) => w.isForeground && !w.isMinimized) ?? windows.find((w) => !w.isMinimized) ?? null,
+    () => windows.find((w) => w.isForeground && !w.isMinimized) ?? null,
     [windows]
   );
 

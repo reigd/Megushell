@@ -1,11 +1,11 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { motion } from "motion/react";
 import { Check, ChevronRight, Search } from "lucide-react";
 import type { ResolvedTheme } from "../design/glass.tokens";
-import { MENUBAR_METRICS, formatShortcutGlyphs } from "../design/menubar.tokens";
+import { formatShortcutGlyphs } from "../design/menubar.tokens";
 import { MOTION_TIMINGS } from "../design/motion.tokens";
 import { getNativeBridge } from "../shared/ipc/bridge";
-import { GlassBackdropCard } from "../shared/ui/GlassBackdropCard";
+import { LiquidGlassSurface, type LiquidGlassBackdropMode } from "../shared/ui/LiquidGlassSurface";
 import type { ScreenBackdropSnapshot } from "../shared/ipc/types";
 import {
   computeSubmenuFrame,
@@ -26,6 +26,7 @@ export interface MacMenuPanelProps {
   reduceMotion: boolean;
   altHeld: boolean;
   backdrop?: ScreenBackdropSnapshot | null;
+  glassBackdropMode?: LiquidGlassBackdropMode;
   anchorLeftCss?: number;
   anchorTopCss?: number;
   boundsCss?: { left: number; top: number; right: number; bottom: number };
@@ -36,6 +37,7 @@ export interface MacMenuPanelProps {
 }
 
 const DEFAULT_BOUNDS = { left: 0, top: 0, right: 1280, bottom: 720 };
+const MENU_GLASS_RADIUS = 20;
 
 export function MacMenuPanel({
   menu,
@@ -45,7 +47,7 @@ export function MacMenuPanel({
   reduceTransparency,
   reduceMotion,
   altHeld,
-  backdrop = null,
+  glassBackdropMode = "dom-refraction",
   anchorLeftCss = 0,
   anchorTopCss = 0,
   boundsCss = DEFAULT_BOUNDS,
@@ -122,20 +124,24 @@ export function MacMenuPanel({
     );
   }, [anchorLeftCss, anchorTopCss, boundsCss, openSubTriggerTop, openSubmenuParent, panelWidth]);
 
-  // Report live primary + submenu rects so transparent overlay regions click through cleanly.
-  useEffect(() => {
-    if (!onPanelRectsChange) return;
+  // Report live primary + submenu rects so transparent overlay regions click through and native blur aligns cleanly.
+  const onPanelRectsRef = useRef(onPanelRectsChange);
+  onPanelRectsRef.current = onPanelRectsChange;
+
+  useLayoutEffect(() => {
+    const report = onPanelRectsRef.current;
+    if (!report) return;
     const measure = () => {
       const rects: Array<{ left: number; top: number; width: number; height: number; radius: number }> = [];
       if (primaryRef.current) {
         const r = primaryRef.current.getBoundingClientRect();
         if (r.width > 0 && r.height > 0) {
           rects.push({
-            left: Math.floor(r.left) - 2,
-            top: Math.floor(r.top) - 2,
-            width: Math.ceil(r.width) + 4,
-            height: Math.ceil(r.height) + 4,
-            radius: MENUBAR_METRICS.menuRadius,
+            left: r.left,
+            top: r.top,
+            width: r.width,
+            height: r.height,
+            radius: MENU_GLASS_RADIUS,
           });
         }
       }
@@ -143,19 +149,29 @@ export function MacMenuPanel({
         const sr = submenuRef.current.getBoundingClientRect();
         if (sr.width > 0 && sr.height > 0) {
           rects.push({
-            left: Math.floor(sr.left) - 2,
-            top: Math.floor(sr.top) - 2,
-            width: Math.ceil(sr.width) + 4,
-            height: Math.ceil(sr.height) + 4,
-            radius: MENUBAR_METRICS.menuRadius,
+            left: sr.left,
+            top: sr.top,
+            width: sr.width,
+            height: sr.height,
+            radius: MENU_GLASS_RADIUS,
           });
         }
       }
-      onPanelRectsChange(rects);
+      onPanelRectsRef.current?.(rects);
     };
+
+    measure();
     const raf = window.requestAnimationFrame(measure);
-    return () => window.cancelAnimationFrame(raf);
-  }, [helpMatches.length, helpQuery, menu.key, onPanelRectsChange, openSubmenuId, submenuFrame]);
+    const ro = typeof ResizeObserver !== "undefined" ? new ResizeObserver(measure) : null;
+    if (primaryRef.current) ro?.observe(primaryRef.current);
+    if (submenuRef.current) ro?.observe(submenuRef.current);
+    window.addEventListener("resize", measure);
+    return () => {
+      window.cancelAnimationFrame(raf);
+      ro?.disconnect();
+      window.removeEventListener("resize", measure);
+    };
+  }, [helpMatches.length, helpQuery, menu.key, openSubmenuId, submenuFrame]);
 
   const triggerActionWithBlink = useCallback(
     (itemId: string, action: MenuActionDescriptor) => {
@@ -431,6 +447,21 @@ export function MacMenuPanel({
       }
     : undefined;
 
+  const primaryMotionProps =
+    glassBackdropMode === "native-transparent"
+      ? {
+          initial: { opacity: 0 },
+          animate: { opacity: 1 },
+          exit: { opacity: 0, transition: { duration: MOTION_TIMINGS.menu.closeFadeDurationSec } },
+          transition: { duration: reduceMotion ? 0.05 : MOTION_TIMINGS.menu.openDurationSec, ease: "easeOut" as const },
+        }
+      : {
+          initial: reduceMotion ? { opacity: 0 } : { opacity: 0, scale: 0.985, y: -2 },
+          animate: { opacity: 1, scale: 1, y: 0 },
+          exit: { opacity: 0, transition: { duration: MOTION_TIMINGS.menu.closeFadeDurationSec } },
+          transition: { duration: MOTION_TIMINGS.menu.openDurationSec, ease: MOTION_TIMINGS.easings.macEaseOut },
+        };
+
   return (
     <div
       className="gg-menu-cascade-root"
@@ -439,20 +470,20 @@ export function MacMenuPanel({
       <motion.div
         ref={primaryRef}
         className="gg-menu-panel-slot"
-        initial={reduceMotion ? { opacity: 0 } : { opacity: 0, scale: 0.985, y: -2 }}
-        animate={{ opacity: 1, scale: 1, y: 0 }}
-        exit={{ opacity: 0, transition: { duration: MOTION_TIMINGS.menu.closeFadeDurationSec } }}
-        transition={{ duration: MOTION_TIMINGS.menu.openDurationSec, ease: MOTION_TIMINGS.easings.macEaseOut }}
+        data-cc-glass-tile="true"
+        data-cc-radius={MENU_GLASS_RADIUS}
+        {...primaryMotionProps}
       >
-        <GlassBackdropCard
+        <LiquidGlassSurface
           slider={slider}
           theme={theme}
           reduceTransparency={reduceTransparency}
-          kind="menu"
+          kind="dock"
+          backdropMode={glassBackdropMode}
           width={panelWidth}
-          borderRadius={MENUBAR_METRICS.menuRadius}
-          padding={MENUBAR_METRICS.menuPadding}
-          backdrop={backdrop}
+          borderRadius={MENU_GLASS_RADIUS}
+          padding={0}
+          className="gg-cc-glass-tile gg-menu-glass-tile"
         >
           <div className="gg-menu-list" role="menu" aria-label={menu.title}>
             {menu.items.map((item, idx) => {
@@ -561,7 +592,7 @@ export function MacMenuPanel({
               </>
             )}
           </div>
-        </GlassBackdropCard>
+        </LiquidGlassSurface>
       </motion.div>
 
       {openSubmenuParent?.submenu && submenuFrame && (
@@ -569,7 +600,13 @@ export function MacMenuPanel({
           ref={submenuRef}
           className="gg-menu-submenu-floating"
           style={submenuStyle}
-          initial={reduceMotion ? { opacity: 0 } : { opacity: 0, x: submenuFrame.openedSide === "right" ? -4 : 4 }}
+          data-cc-glass-tile="true"
+          data-cc-radius={MENU_GLASS_RADIUS}
+          initial={
+            reduceMotion || glassBackdropMode === "native-transparent"
+              ? { opacity: 0 }
+              : { opacity: 0, x: submenuFrame.openedSide === "right" ? -4 : 4 }
+          }
           animate={{ opacity: 1, x: 0 }}
           transition={{ duration: 0.1, ease: MOTION_TIMINGS.easings.macEaseOut }}
           onMouseEnter={() => {
@@ -579,15 +616,16 @@ export function MacMenuPanel({
             }
           }}
         >
-          <GlassBackdropCard
+          <LiquidGlassSurface
             slider={slider}
             theme={theme}
             reduceTransparency={reduceTransparency}
-            kind="menu"
+            kind="dock"
+            backdropMode={glassBackdropMode}
             width={236}
-            borderRadius={MENUBAR_METRICS.menuRadius}
-            padding={MENUBAR_METRICS.menuPadding}
-            backdrop={backdrop}
+            borderRadius={MENU_GLASS_RADIUS}
+            padding={0}
+            className="gg-cc-glass-tile gg-menu-glass-tile"
           >
             <div className="gg-menu-list" role="menu" aria-label={openSubmenuParent.label}>
               {openSubmenuParent.submenu.map((subItem, sIdx) => {
@@ -626,7 +664,7 @@ export function MacMenuPanel({
                 );
               })}
             </div>
-          </GlassBackdropCard>
+          </LiquidGlassSurface>
         </motion.div>
       )}
     </div>
