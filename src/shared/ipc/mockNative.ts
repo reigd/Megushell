@@ -20,6 +20,7 @@ import type {
   PowerDialogPayload,
   RecentItemEntry,
   RegionRect,
+  ResolvedDropApp,
   ResolvedIconPreview,
   SettingsPaneId,
   ShellPopoverHostRect,
@@ -670,6 +671,63 @@ export function createMockNativeBridge(): NativeBridge {
 
     async resolveIconPreview(_exePath: string, _aumid: string): Promise<ResolvedIconPreview> {
       return { iconDataUrl: null, iconFullBleed: true };
+    },
+
+    async inspectDropPaths(paths: string[]): Promise<ResolvedDropApp[]> {
+      return paths.slice(0, 16).map((sourcePath) => {
+        const clean = sourcePath.trim().replace(/^"+|"+$/g, "");
+        const file = clean.replace(/\//g, "\\").split("\\").pop() ?? "";
+        const lower = file.toLowerCase();
+        const isAppExt =
+          lower.endsWith(".exe") ||
+          lower.endsWith(".lnk") ||
+          lower.endsWith(".appref-ms") ||
+          lower.endsWith(".url");
+        const isExplorer =
+          lower === "explorer.exe" || lower === "file explorer.lnk" || lower === "explorer.lnk";
+        if (!file || !isAppExt || isExplorer) {
+          return {
+            sourcePath,
+            isPinnableApp: false,
+            id: "",
+            label: "",
+            exePath: "",
+            aumid: "",
+            args: "",
+            iconDataUrl: null,
+            iconFullBleed: false,
+          };
+        }
+        const rawStem = file.replace(/\.(exe|lnk|appref-ms|url)$/i, "").trim() || "Application";
+        const label =
+          lower.endsWith(".exe") && /^[a-z]/.test(rawStem)
+            ? rawStem.charAt(0).toUpperCase() + rawStem.slice(1)
+            : rawStem;
+        const norm = clean.replace(/\//g, "\\").toLowerCase();
+        const normalizedExe = lower.endsWith(".lnk")
+          ? `C:\\Program Files\\${label}\\${label}.exe`
+          : clean.replace(/\//g, "\\");
+        const stemLower = rawStem.toLowerCase();
+        let iconKey: string | undefined;
+        if (stemLower.includes("terminal")) iconKey = "terminal";
+        else if (stemLower.includes("music") || stemLower.includes("spotify")) iconKey = "music";
+        else if (stemLower.includes("note")) iconKey = "notes";
+        else if (stemLower.includes("setting")) iconKey = "settings";
+        else if (stemLower.includes("safari") || stemLower.includes("chrome") || stemLower.includes("browser"))
+          iconKey = "browser";
+        return {
+          sourcePath,
+          isPinnableApp: true,
+          id: `pin-${norm.replace(/[^a-z0-9]+/g, "-")}`,
+          label,
+          exePath: normalizedExe,
+          aumid: "",
+          args: "",
+          iconDataUrl: null,
+          iconFullBleed: true,
+          iconKey,
+        };
+      });
     },
 
     async getShellSettings(): Promise<ShellSettings> {

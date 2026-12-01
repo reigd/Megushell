@@ -123,13 +123,20 @@ struct UniqueHandle {
 
 void set_overlay_passthrough_watch(bool enabled);
 POINT clamp_point_to_monitors(POINT pt) noexcept;
-void notify_overlay_passthrough_sync(int32_t screen_x, int32_t screen_y, bool mouse_down);
-bool overlay_peek_needs_passthrough_sync(int32_t screen_x, int32_t screen_y, bool mouse_down) noexcept;
+// mouse_state: 0 = no button held / up, 1 = move with button held, 2 = button down edge
+void notify_overlay_passthrough_sync(
+    int32_t screen_x,
+    int32_t screen_y,
+    uint8_t mouse_state,
+    int32_t down_x,
+    int32_t down_y);
+bool overlay_peek_needs_passthrough_sync(int32_t screen_x, int32_t screen_y, uint8_t mouse_state) noexcept;
 bool is_point_in_overlay_region(HWND hwnd, POINT screen_pt, bool* out_tracked) noexcept;
 void clear_overlay_region(HWND hwnd) noexcept;
 void shutdown_overlay_passthrough() noexcept;
 void collect_overlay_hwnds(std::vector<HWND>& out_hwnds);
 
+void prewarm_backdrop_blur_runtime() noexcept;
 void notify_backdrop_scene_activity() noexcept;
 void notify_owner_window_positioned(HWND owner_hwnd, bool visible) noexcept;
 void destroy_window_backdrop_blur(HWND owner_hwnd) noexcept;

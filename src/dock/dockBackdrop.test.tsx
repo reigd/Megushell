@@ -507,7 +507,7 @@ describe("DockBar backdrop mode", () => {
     spyRect.mockRestore();
   });
 
-  it("coalesces rapid in-flight backdrop blur IPC updates and flushes the latest settled rect", async () => {
+  it("pipelines up to 3 in-flight blur IPC updates with zero lag and supersedes excess pending frames", async () => {
     const baseBridge = createMockNativeBridge();
     const pendingResolvers: Array<() => void> = [];
     const sentSpecs: Array<{ x: number; width: number }> = [];
@@ -547,7 +547,9 @@ describe("DockBar backdrop mode", () => {
     let step = 0;
     const rects = [
       { left: 260, top: 200, width: 390, height: 83, right: 650, bottom: 283 },
+      { left: 250, top: 200, width: 410, height: 83, right: 660, bottom: 283 },
       { left: 240, top: 200, width: 430, height: 83, right: 670, bottom: 283 },
+      { left: 232, top: 200, width: 446, height: 83, right: 678, bottom: 283 },
       { left: 225, top: 200, width: 460, height: 83, right: 685, bottom: 283 },
     ];
     const spyRect = vi
@@ -562,21 +564,25 @@ describe("DockBar backdrop mode", () => {
       await Promise.resolve();
     });
 
-    // Only 1 blur IPC call should be in flight at once while we dispatch rapid resizes
+    // Initial calibrated spec sent immediately (in-flight #1)
     expect(sentSpecs.length).toBe(1);
 
+    // 4 rapid resizes: #2 and #3 dispatch immediately (filling 3-deep pipeline); #4 is superseded by #5
     await act(async () => {
       step = 1;
       window.dispatchEvent(new Event("resize"));
       step = 2;
       window.dispatchEvent(new Event("resize"));
+      step = 3;
+      window.dispatchEvent(new Event("resize"));
+      step = 4;
+      window.dispatchEvent(new Event("resize"));
       await Promise.resolve();
     });
 
-    // Still only 1 in-flight call; intermediate frame 1 was dropped in favor of latest frame 2
-    expect(mockBridge.syncWindowBackdropBlur).toHaveBeenCalledTimes(1);
+    expect(mockBridge.syncWindowBackdropBlur).toHaveBeenCalledTimes(3);
 
-    // Resolve first IPC -> coalescer immediately dispatches only the latest frame (width=460)
+    // Resolve one in-flight IPC -> coalescer immediately dispatches frame #5 (width=460), skipping #4
     await act(async () => {
       pendingResolvers.shift()?.();
       await Promise.resolve();
@@ -585,10 +591,649 @@ describe("DockBar backdrop mode", () => {
 
     expect(sentSpecs).toEqual([
       { x: 260, width: 390 },
+      { x: 250, width: 410 },
+      { x: 240, width: 430 },
       { x: 225, width: 460 },
     ]);
 
     spyRect.mockRestore();
     spyBridge.mockRestore();
+  });
+
+  it("synchronously recalculates shifts and emits matching capsule blur rect when entries are added or removed mid-magnification", () => {
+    vi.useFakeTimers();
+    let nowMs = 1000;
+    const rafQueue: Array<{ id: number; cb: FrameRequestCallback }> = [];
+    let rafId = 1;
+    const spyPerf = vi.spyOn(performance, "now").mockImplementation(() => nowMs);
+    const spyRaf = vi.spyOn(window, "requestAnimationFrame").mockImplementation((cb) => {
+      const id = rafId++;
+      rafQueue.push({ id, cb });
+      return id;
+    });
+    const spyCaf = vi.spyOn(window, "cancelAnimationFrame").mockImplementation((id) => {
+      const idx = rafQueue.findIndex((q) => q.id === id);
+      if (idx >= 0) rafQueue.splice(idx, 1);
+    });
+    const flushFrames = (count: number, stepMs = 16) => {
+      for (let i = 0; i < count; i += 1) {
+        nowMs += stepMs;
+        const batch = rafQueue.splice(0, rafQueue.length);
+        for (const item of batch) item.cb(nowMs);
+      }
+    };
+
+    const restCapsules = {
+      three: { left: 100, top: 80, width: 260, height: 75, right: 360, bottom: 155 },
+      four: { left: 64, top: 80, width: 332, height: 75, right: 396, bottom: 155 },
+    };
+    let currentRest = restCapsules.three;
+    const spyRect = vi
+      .spyOn(HTMLElement.prototype, "getBoundingClientRect")
+      .mockImplementation(function (this: HTMLElement) {
+        if (this.classList.contains("gg-dock-glass-backing")) {
+          const leftExpand = parseFloat(this.style.left || "0") || 0;
+          const rightExpand = parseFloat(this.style.right || "0") || 0;
+          return {
+            left: currentRest.left + leftExpand,
+            top: currentRest.top,
+            width: currentRest.width - leftExpand - rightExpand,
+            height: currentRest.height,
+            right: currentRest.right - rightExpand,
+            bottom: currentRest.bottom,
+          } as DOMRect;
+        }
+        return currentRest as DOMRect;
+      });
+
+    const appA: DockRenderEntry = {
+      type: "item",
+      item: {
+        slotId: "pin:browser",
+        kind: "app",
+        section: "pinned",
+        label: "Safari",
+        exePath: "C:\\Program Files\\GGBrowser\\browser.exe",
+        aumid: "",
+        args: "",
+        iconKey: "browser",
+        iconDataUrl: null,
+        iconFullBleed: true,
+        isPinned: true,
+        isRecent: false,
+        indicator: "none",
+        isForeground: false,
+        isFlashing: false,
+        windows: [],
+        pids: [],
+      },
+    };
+    const appB: DockRenderEntry = {
+      type: "item",
+      item: {
+        ...appA.item,
+        slotId: "run:notes",
+        label: "Notes",
+        isPinned: false,
+      },
+    };
+
+    const onGlassCapsule = vi.fn();
+    const { container, rerender } = render(
+      <DockBar
+        entries={[BASE_ENTRIES[0]!, appA, BASE_ENTRIES[1]!, BASE_ENTRIES[2]!]}
+        settings={{ ...BASE_SETTINGS, iconSize: 64, magnificationEnabled: true, magnifiedSize: 104 }}
+        slider={0.5}
+        theme="dark"
+        reduceTransparency={false}
+        reduceMotion={false}
+        launchingSlotIds={new Set()}
+        flashingSlotIds={new Set()}
+        poofs={[]}
+        isFullscreenHidden={false}
+        isD3dExclusive={false}
+        activeMenu={null}
+        onDismissMenu={() => {}}
+        onClickSlot={() => {}}
+        onOpenContextMenu={() => {}}
+        onMenuAction={() => {}}
+        onDropFiles={() => {}}
+        onReorderPinned={() => {}}
+        onRemovePinned={() => {}}
+        onGlassCapsuleRectChange={onGlassCapsule}
+      />
+    );
+
+    const capsule = container.querySelector(".gg-dock-capsule") as HTMLElement;
+    act(() => {
+      fireEvent.pointerEnter(capsule, { clientX: 200, clientY: 112 });
+      flushFrames(20);
+    });
+
+    const backing = container.querySelector(".gg-dock-glass-backing") as HTMLElement;
+    const expandBefore = Math.abs(parseFloat(backing.style.left || "0"));
+    expect(expandBefore).toBeGreaterThan(10);
+
+    // Dynamically insert a new running app while magnified WITHOUT waiting for a rAF tick
+    currentRest = restCapsules.four;
+    onGlassCapsule.mockClear();
+    rerender(
+      <DockBar
+        entries={[BASE_ENTRIES[0]!, appA, appB, BASE_ENTRIES[1]!, BASE_ENTRIES[2]!]}
+        settings={{ ...BASE_SETTINGS, iconSize: 64, magnificationEnabled: true, magnifiedSize: 104 }}
+        slider={0.5}
+        theme="dark"
+        reduceTransparency={false}
+        reduceMotion={false}
+        launchingSlotIds={new Set()}
+        flashingSlotIds={new Set()}
+        poofs={[]}
+        isFullscreenHidden={false}
+        isD3dExclusive={false}
+        activeMenu={null}
+        onDismissMenu={() => {}}
+        onClickSlot={() => {}}
+        onOpenContextMenu={() => {}}
+        onMenuAction={() => {}}
+        onDropFiles={() => {}}
+        onReorderPinned={() => {}}
+        onRemovePinned={() => {}}
+        onGlassCapsuleRectChange={onGlassCapsule}
+      />
+    );
+
+    const immediateEmit = onGlassCapsule.mock.calls.at(-1)?.[0];
+    const backingRect = backing.getBoundingClientRect();
+    expect(immediateEmit).toEqual({
+      x: Math.round(backingRect.left),
+      y: Math.round(backingRect.top),
+      width: Math.round(backingRect.width),
+      height: Math.round(backingRect.height),
+      radius: 28,
+    });
+    // FLIP starts from the previous visual width with zero discontinuity, then smoothly expands
+    expect(immediateEmit.width).toBeGreaterThan(restCapsules.three.width);
+    expect(immediateEmit.width).toBeLessThan(restCapsules.four.width + 20);
+
+    act(() => {
+      flushFrames(30);
+    });
+    const settledEmit = onGlassCapsule.mock.calls.at(-1)?.[0];
+    const settledBackingRect = backing.getBoundingClientRect();
+    expect(settledEmit.width).toBeGreaterThan(restCapsules.four.width);
+    expect(settledEmit.width).toBe(Math.round(settledBackingRect.width));
+
+    spyRect.mockRestore();
+    spyCaf.mockRestore();
+    spyRaf.mockRestore();
+    spyPerf.mockRestore();
+    vi.useRealTimers();
+  });
+
+  it("smoothly reorders horizontally without lifting, shrinks/expands on drag-out/pin/unpin, and pins external apps without launching", async () => {
+    vi.useFakeTimers();
+    let nowMs = 1000;
+    const rafQueue: Array<{ id: number; cb: FrameRequestCallback }> = [];
+    let rafId = 1;
+    const spyPerf = vi.spyOn(performance, "now").mockImplementation(() => nowMs);
+    const spyRaf = vi.spyOn(window, "requestAnimationFrame").mockImplementation((cb) => {
+      const id = rafId++;
+      rafQueue.push({ id, cb });
+      return id;
+    });
+    const spyCaf = vi.spyOn(window, "cancelAnimationFrame").mockImplementation((id) => {
+      const idx = rafQueue.findIndex((q) => q.id === id);
+      if (idx >= 0) rafQueue.splice(idx, 1);
+    });
+    const flushFrames = (count: number, stepMs = 16) => {
+      for (let i = 0; i < count; i += 1) {
+        nowMs += stepMs;
+        const batch = rafQueue.splice(0, rafQueue.length);
+        for (const item of batch) item.cb(nowMs);
+      }
+    };
+
+    const restCapsules = {
+      four: { left: 100, top: 800, width: 320, height: 83, right: 420, bottom: 883 },
+      five: { left: 64, top: 800, width: 392, height: 83, right: 456, bottom: 883 },
+    };
+    let currentRest = restCapsules.four;
+    const spyRect = vi
+      .spyOn(HTMLElement.prototype, "getBoundingClientRect")
+      .mockImplementation(function (this: HTMLElement) {
+        if (this.classList.contains("gg-dock-glass-backing")) {
+          const leftExpand = parseFloat(this.style.left || "0") || 0;
+          const rightExpand = parseFloat(this.style.right || "0") || 0;
+          return {
+            left: currentRest.left + leftExpand,
+            top: currentRest.top,
+            width: currentRest.width - leftExpand - rightExpand,
+            height: currentRest.height,
+            right: currentRest.right - rightExpand,
+            bottom: currentRest.bottom,
+          } as DOMRect;
+        }
+        return currentRest as DOMRect;
+      });
+
+    let nativeDropHandler: ((ev: { phase: "enter" | "over" | "drop" | "leave"; x: number; y: number; paths: string[] }) => void) | null =
+      null;
+    const baseBridge = createMockNativeBridge();
+    const mockBridge = {
+      ...baseBridge,
+      isNative: true,
+      onNativeFileDrop: vi.fn(async (cb) => {
+        nativeDropHandler = cb;
+        return () => {
+          nativeDropHandler = null;
+        };
+      }),
+    };
+    const spyBridge = vi.spyOn(bridgeModule, "getNativeBridge").mockReturnValue(mockBridge);
+
+    const makePinned = (id: string, label: string): DockRenderEntry => ({
+      type: "item",
+      item: {
+        slotId: `pin:${id}`,
+        kind: "app",
+        section: "pinned",
+        label,
+        exePath: `C:\\Apps\\${id}.exe`,
+        aumid: "",
+        args: "",
+        iconKey: "browser",
+        iconDataUrl: null,
+        iconFullBleed: true,
+        isPinned: true,
+        isRecent: false,
+        indicator: "none",
+        isForeground: false,
+        isFlashing: false,
+        windows: [],
+        pids: [],
+      },
+    });
+
+    const app1 = makePinned("safari", "Safari");
+    const app2 = makePinned("notes", "Notes");
+    const app3 = makePinned("code", "VS Code");
+    const initialEntries: DockRenderEntry[] = [BASE_ENTRIES[0]!, app1, app2, BASE_ENTRIES[1]!, BASE_ENTRIES[2]!];
+
+    const onClickSlot = vi.fn();
+    const onReorderPinned = vi.fn();
+    const onRemovePinned = vi.fn();
+    const onPinExternalApps = vi.fn();
+    const onDropFiles = vi.fn();
+    const onGlassCapsule = vi.fn();
+
+    const { container, rerender } = render(
+      <DockBar
+        entries={initialEntries}
+        settings={{ ...BASE_SETTINGS, iconSize: 64, magnificationEnabled: false }}
+        slider={0.5}
+        theme="dark"
+        reduceTransparency={false}
+        reduceMotion={false}
+        launchingSlotIds={new Set()}
+        flashingSlotIds={new Set()}
+        poofs={[]}
+        isFullscreenHidden={false}
+        isD3dExclusive={false}
+        activeMenu={null}
+        onDismissMenu={() => {}}
+        onClickSlot={onClickSlot}
+        onOpenContextMenu={() => {}}
+        onMenuAction={() => {}}
+        onDropFiles={onDropFiles}
+        onReorderPinned={onReorderPinned}
+        onPinExternalApps={onPinExternalApps}
+        onRemovePinned={onRemovePinned}
+        onGlassCapsuleRectChange={onGlassCapsule}
+      />
+    );
+
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    const backing = container.querySelector(".gg-dock-glass-backing") as HTMLElement;
+    const safariBtn = container.querySelector('button[aria-label="Safari"]') as HTMLElement;
+    const notesSlot = container.querySelector('button[aria-label="Notes"]')?.parentElement as HTMLElement;
+
+    // 1. Horizontal reorder without lifting: Safari dragged right over Notes
+    act(() => {
+      fireEvent.pointerDown(safariBtn, { button: 0, pointerId: 1, clientX: 220, clientY: 842 });
+      fireEvent.pointerMove(window, { pointerId: 1, clientX: 295, clientY: 840 });
+      flushFrames(4);
+    });
+
+    expect(container.querySelector(".gg-dock-drag-gap")).toBeNull();
+    const safariTile = safariBtn.querySelector(".gg-dock-tile") as HTMLElement;
+    const safariYMatch = safariTile.style.transform.match(/translate3d\(-50%,\s*(-?[\d.]+)px/);
+    expect(Math.abs(Number(safariYMatch?.[1] ?? 99))).toBeLessThan(8);
+
+    const midNotesTx = Number(notesSlot.style.transform.match(/translate3d\((-?[\d.]+)px/)?.[1] ?? 0);
+    expect(midNotesTx).toBeLessThan(0);
+    expect(midNotesTx).toBeGreaterThan(-72); // Smooth spring mid-flight, not instant snap!
+
+    act(() => {
+      flushFrames(25);
+    });
+    const settledNotesTx = Number(notesSlot.style.transform.match(/translate3d\((-?[\d.]+)px/)?.[1] ?? 0);
+    expect(settledNotesTx).toBeCloseTo(-72, 1);
+
+    // Drag up past Remove threshold -> capsule smoothly shrinks
+    act(() => {
+      fireEvent.pointerMove(window, { pointerId: 1, clientX: 295, clientY: 720 });
+      flushFrames(8);
+    });
+    expect(container.querySelector(".gg-dock-remove-pill")?.textContent).toBe("Remove");
+    const shrunkWidth = backing.getBoundingClientRect().width;
+    expect(shrunkWidth).toBeLessThan(restCapsules.four.width);
+
+    // Pull back down inside Dock -> capsule smoothly expands back, then release to commit reorder (no launch!)
+    act(() => {
+      fireEvent.pointerMove(window, { pointerId: 1, clientX: 295, clientY: 842 });
+      flushFrames(25);
+      fireEvent.pointerUp(window, { pointerId: 1, clientX: 295, clientY: 842 });
+      fireEvent.click(safariBtn);
+      flushFrames(25);
+    });
+    expect(onReorderPinned).toHaveBeenCalledWith("pin:safari", 1);
+    expect(onClickSlot).not.toHaveBeenCalled();
+
+    // 2. External app drag-to-pin without launching
+    expect(nativeDropHandler).toBeTruthy();
+    await act(async () => {
+      nativeDropHandler?.({
+        phase: "enter",
+        x: 240,
+        y: 840,
+        paths: ["C:\\Desktop\\VS Code.lnk"],
+      });
+      await Promise.resolve();
+      await Promise.resolve();
+      flushFrames(25);
+    });
+    const expandedDuringExternal = backing.getBoundingClientRect().width;
+    expect(expandedDuringExternal).toBeGreaterThan(restCapsules.four.width + 60);
+
+    // Leave cancels cleanly and shrinks back
+    await act(async () => {
+      nativeDropHandler?.({ phase: "leave", x: 0, y: 0, paths: [] });
+      flushFrames(30);
+    });
+    expect(backing.getBoundingClientRect().width).toBeCloseTo(restCapsules.four.width, 0);
+
+    // Enter -> Over -> Drop pins app without launching or calling onDropFiles
+    await act(async () => {
+      nativeDropHandler?.({
+        phase: "enter",
+        x: 240,
+        y: 840,
+        paths: ["C:\\Desktop\\VS Code.lnk"],
+      });
+      await Promise.resolve();
+      await Promise.resolve();
+      flushFrames(20);
+      nativeDropHandler?.({
+        phase: "drop",
+        x: 240,
+        y: 840,
+        paths: ["C:\\Desktop\\VS Code.lnk"],
+      });
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(onPinExternalApps).toHaveBeenCalledTimes(1);
+    expect(onDropFiles).not.toHaveBeenCalled();
+    expect(onClickSlot).not.toHaveBeenCalled();
+
+    // 3. Context-menu unpin shrinks capsule smoothly across frames
+    currentRest = restCapsules.five;
+    rerender(
+      <DockBar
+        entries={[BASE_ENTRIES[0]!, app1, app2, app3, BASE_ENTRIES[1]!, BASE_ENTRIES[2]!]}
+        settings={{ ...BASE_SETTINGS, iconSize: 64, magnificationEnabled: false }}
+        slider={0.5}
+        theme="dark"
+        reduceTransparency={false}
+        reduceMotion={false}
+        launchingSlotIds={new Set()}
+        flashingSlotIds={new Set()}
+        poofs={[]}
+        isFullscreenHidden={false}
+        isD3dExclusive={false}
+        activeMenu={null}
+        onDismissMenu={() => {}}
+        onClickSlot={onClickSlot}
+        onOpenContextMenu={() => {}}
+        onMenuAction={() => {}}
+        onDropFiles={onDropFiles}
+        onReorderPinned={onReorderPinned}
+        onPinExternalApps={onPinExternalApps}
+        onRemovePinned={onRemovePinned}
+        onGlassCapsuleRectChange={onGlassCapsule}
+      />
+    );
+    act(() => {
+      flushFrames(30);
+    });
+    expect(backing.getBoundingClientRect().width).toBeCloseTo(restCapsules.five.width, 0);
+
+    currentRest = restCapsules.four;
+    rerender(
+      <DockBar
+        entries={initialEntries}
+        settings={{ ...BASE_SETTINGS, iconSize: 64, magnificationEnabled: false }}
+        slider={0.5}
+        theme="dark"
+        reduceTransparency={false}
+        reduceMotion={false}
+        launchingSlotIds={new Set()}
+        flashingSlotIds={new Set()}
+        poofs={[]}
+        isFullscreenHidden={false}
+        isD3dExclusive={false}
+        activeMenu={null}
+        onDismissMenu={() => {}}
+        onClickSlot={onClickSlot}
+        onOpenContextMenu={() => {}}
+        onMenuAction={() => {}}
+        onDropFiles={onDropFiles}
+        onReorderPinned={onReorderPinned}
+        onPinExternalApps={onPinExternalApps}
+        onRemovePinned={onRemovePinned}
+        onGlassCapsuleRectChange={onGlassCapsule}
+      />
+    );
+    const frame0ShrinkW = backing.getBoundingClientRect().width;
+    expect(frame0ShrinkW).toBeGreaterThan(restCapsules.four.width + 40);
+    act(() => {
+      flushFrames(30);
+    });
+    expect(backing.getBoundingClientRect().width).toBeCloseTo(restCapsules.four.width, 0);
+
+    spyBridge.mockRestore();
+    spyRect.mockRestore();
+    spyCaf.mockRestore();
+    spyRaf.mockRestore();
+    spyPerf.mockRestore();
+    vi.useRealTimers();
+  });
+
+  it("opens HTML5 sandbox drag gap smoothly on dragover, shrinks on dragleave, and pins dropped app without launching", async () => {
+    vi.useFakeTimers();
+    let nowMs = 2000;
+    const rafQueue: Array<{ id: number; cb: FrameRequestCallback }> = [];
+    let rafId = 1;
+    const spyPerf = vi.spyOn(performance, "now").mockImplementation(() => nowMs);
+    const spyRaf = vi.spyOn(window, "requestAnimationFrame").mockImplementation((cb) => {
+      const id = rafId++;
+      rafQueue.push({ id, cb });
+      return id;
+    });
+    const spyCaf = vi.spyOn(window, "cancelAnimationFrame").mockImplementation((id) => {
+      const idx = rafQueue.findIndex((q) => q.id === id);
+      if (idx >= 0) rafQueue.splice(idx, 1);
+    });
+    const flushFrames = (count: number, stepMs = 16) => {
+      for (let i = 0; i < count; i += 1) {
+        nowMs += stepMs;
+        const batch = rafQueue.splice(0, rafQueue.length);
+        for (const item of batch) item.cb(nowMs);
+      }
+    };
+
+    const restRect = { left: 100, top: 800, width: 320, height: 83, right: 420, bottom: 883 };
+    const spyRect = vi
+      .spyOn(HTMLElement.prototype, "getBoundingClientRect")
+      .mockImplementation(function (this: HTMLElement) {
+        if (this.classList.contains("gg-dock-glass-backing")) {
+          const leftExpand = parseFloat(this.style.left || "0") || 0;
+          const rightExpand = parseFloat(this.style.right || "0") || 0;
+          return {
+            left: restRect.left + leftExpand,
+            top: restRect.top,
+            width: restRect.width - leftExpand - rightExpand,
+            height: restRect.height,
+            right: restRect.right - rightExpand,
+            bottom: restRect.bottom,
+          } as DOMRect;
+        }
+        return restRect as DOMRect;
+      });
+
+    const mockBridge = createMockNativeBridge();
+    const spyBridge = vi.spyOn(bridgeModule, "getNativeBridge").mockReturnValue(mockBridge);
+
+    const makePinned = (id: string, label: string): DockRenderEntry => ({
+      type: "item",
+      item: {
+        slotId: `pin:${id}`,
+        kind: "app",
+        section: "pinned",
+        label,
+        exePath: `C:\\Apps\\${id}.exe`,
+        aumid: "",
+        args: "",
+        iconKey: "browser",
+        iconDataUrl: null,
+        iconFullBleed: true,
+        isPinned: true,
+        isRecent: false,
+        indicator: "none",
+        isForeground: false,
+        isFlashing: false,
+        windows: [],
+        pids: [],
+      },
+    });
+
+    const entries: DockRenderEntry[] = [
+      BASE_ENTRIES[0]!,
+      makePinned("safari", "Safari"),
+      makePinned("notes", "Notes"),
+      BASE_ENTRIES[1]!,
+      BASE_ENTRIES[2]!,
+    ];
+
+    const onClickSlot = vi.fn();
+    const onDropFiles = vi.fn();
+    const onPinExternalApps = vi.fn();
+
+    const { container } = render(
+      <DockBar
+        entries={entries}
+        settings={{ ...BASE_SETTINGS, iconSize: 64, magnificationEnabled: false }}
+        slider={0.5}
+        theme="dark"
+        reduceTransparency={false}
+        reduceMotion={false}
+        launchingSlotIds={new Set()}
+        flashingSlotIds={new Set()}
+        poofs={[]}
+        isFullscreenHidden={false}
+        isD3dExclusive={false}
+        activeMenu={null}
+        onDismissMenu={() => {}}
+        onClickSlot={onClickSlot}
+        onOpenContextMenu={() => {}}
+        onMenuAction={() => {}}
+        onDropFiles={onDropFiles}
+        onReorderPinned={() => {}}
+        onPinExternalApps={onPinExternalApps}
+        onRemovePinned={() => {}}
+      />
+    );
+
+    const capsule = container.querySelector(".gg-dock-capsule") as HTMLElement;
+    const backing = container.querySelector(".gg-dock-glass-backing") as HTMLElement;
+    const notesSlot = container.querySelector('button[aria-label="Notes"]')?.parentElement as HTMLElement;
+
+    const dispatchHtml5Drag = (
+      kind: "dragEnter" | "dragOver" | "dragLeave" | "drop",
+      clientX: number,
+      clientY: number,
+      dataTransfer: unknown,
+      relatedTarget?: EventTarget
+    ) => {
+      const ev = new MouseEvent(kind.toLowerCase(), {
+        bubbles: true,
+        cancelable: true,
+        clientX,
+        clientY,
+        relatedTarget,
+      });
+      Object.defineProperty(ev, "dataTransfer", {
+        value: dataTransfer,
+        configurable: true,
+      });
+      fireEvent(capsule, ev);
+    };
+
+    // 1. HTML5 dragenter + dragover opens gap smoothly without waiting for getData
+    act(() => {
+      dispatchHtml5Drag("dragEnter", 240, 840, { types: ["text/ggshell-app-path"], getData: () => "" });
+      dispatchHtml5Drag("dragOver", 240, 840, { types: ["text/ggshell-app-path"], getData: () => "" });
+      flushFrames(25);
+    });
+
+    expect(backing.getBoundingClientRect().width).toBeGreaterThan(restRect.width + 55);
+    const notesShift = Number(notesSlot.style.transform.match(/translate3d\((-?[\d.]+)px/)?.[1] ?? 0);
+    expect(notesShift).toBeGreaterThan(20);
+
+    // 2. HTML5 dragleave outside capsule smoothly shrinks back
+    act(() => {
+      dispatchHtml5Drag("dragLeave", 240, 600, { types: [] }, document.body);
+      flushFrames(30);
+    });
+
+    expect(backing.getBoundingClientRect().width).toBeCloseTo(restRect.width, 0);
+
+    // 3. HTML5 drop pins external app without launching or treating as file drop
+    await act(async () => {
+      dispatchHtml5Drag("dragEnter", 240, 840, { types: ["text/ggshell-app-path"], getData: () => "" });
+      dispatchHtml5Drag("dragOver", 240, 840, { types: ["text/ggshell-app-path"], getData: () => "" });
+      flushFrames(12);
+      dispatchHtml5Drag("drop", 240, 840, {
+        types: ["text/ggshell-app-path"],
+        getData: (mime: string) => (mime === "text/ggshell-app-path" ? "C:\\Desktop\\VS Code.lnk" : ""),
+      });
+      await Promise.resolve();
+      await Promise.resolve();
+      flushFrames(25);
+    });
+
+    expect(onPinExternalApps).toHaveBeenCalledTimes(1);
+    expect(onClickSlot).not.toHaveBeenCalled();
+    expect(onDropFiles).not.toHaveBeenCalled();
+
+    spyBridge.mockRestore();
+    spyRect.mockRestore();
+    spyCaf.mockRestore();
+    spyRaf.mockRestore();
+    spyPerf.mockRestore();
+    vi.useRealTimers();
   });
 });

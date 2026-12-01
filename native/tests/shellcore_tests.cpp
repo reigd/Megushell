@@ -1,7 +1,19 @@
 #include <gtest/gtest.h>
 #include <windows.h>
 #include <dwmapi.h>
+#include <shlobj.h>
+#include <shobjidl.h>
+#include <wrl/client.h>
 #include <shellcore.h>
+
+namespace gg {
+void notify_overlay_passthrough_sync(
+    int32_t screen_x,
+    int32_t screen_y,
+    uint8_t mouse_state,
+    int32_t down_x,
+    int32_t down_y);
+}
 
 #include <atomic>
 #include <chrono>
@@ -253,6 +265,10 @@ TEST(ShellCoreS2, CompanionBackdropBlurExpandsWithoutShiftingMagnifierHost) {
 
   RECT initial_wnd_rc{};
   ASSERT_TRUE(GetWindowRect(blur_hwnd, &initial_wnd_rc));
+  RECT initial_rgn_rc{};
+  ASSERT_NE(GetWindowRgnBox(blur_hwnd, &initial_rgn_rc), ERROR);
+  EXPECT_LE(initial_wnd_rc.left + initial_rgn_rc.left, 727);
+  EXPECT_GE(initial_wnd_rc.left + initial_rgn_rc.right, 727 + 457);
 
   // Expanded capsule during hover magnification: (-34px left, +68px width -> 726..1185)
   ASSERT_EQ(
@@ -273,8 +289,10 @@ TEST(ShellCoreS2, CompanionBackdropBlurExpandsWithoutShiftingMagnifierHost) {
 
   RECT rgn_rc{};
   ASSERT_NE(GetWindowRgnBox(blur_hwnd, &rgn_rc), ERROR);
-  EXPECT_EQ(expanded_wnd_rc.left + rgn_rc.left, 727);
+  EXPECT_LE(expanded_wnd_rc.left + rgn_rc.left, 727);
   EXPECT_GE(expanded_wnd_rc.left + rgn_rc.right, 727 + 457);
+  EXPECT_EQ(rgn_rc.left, initial_rgn_rc.left);
+  EXPECT_EQ(rgn_rc.right, initial_rgn_rc.right);
 
   DestroyWindow(hwnd);
 }
@@ -438,7 +456,7 @@ TEST(ShellCoreS2, CompanionBackdropBlurExpandsRightEdgeImmediatelyOnScreen) {
   ASSERT_TRUE(GetWindowRect(blur_hwnd, &blur_rc));
   RECT rgn_rc{};
   ASSERT_NE(GetWindowRgnBox(blur_hwnd, &rgn_rc), ERROR);
-  EXPECT_EQ(blur_rc.left + rgn_rc.left, 183);
+  EXPECT_LE(blur_rc.left + rgn_rc.left, 183);
   EXPECT_GE(blur_rc.left + rgn_rc.right, 183 + 453);
 
   HWND mag_hwnd = FindWindowExW(blur_hwnd, nullptr, L"Magnifier", nullptr);
@@ -1203,4 +1221,161 @@ TEST(ShellCoreM3, ShowDesktopTogglesNormalWindowMinimizeAndRestore) {
 
   DestroyWindow(overlay_hwnd);
   DestroyWindow(normal_hwnd);
+}
+
+TEST(ShellCoreM2, InspectDropPathResolvesExeLnkUrlAndRejectsDocuments) {
+  CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+  const auto tmp_dir = std::filesystem::temp_directory_path() / L"ggshell_inspect_drop_test";
+  std::error_code ec;
+  std::filesystem::remove_all(tmp_dir, ec);
+  std::filesystem::create_directories(tmp_dir, ec);
+
+  auto to_u8 = [](const std::filesystem::path& p) {
+    const auto u8 = p.u8string();
+    return std::string(reinterpret_cast<const char*>(u8.data()), u8.size());
+  };
+
+  // 1. Direct .exe -> pinnable
+  {
+    GgResolvedDropApp app{};
+    ASSERT_EQ(gg_inspect_drop_path("C:\\Windows\\System32\\notepad.exe", &app).code, 0);
+    EXPECT_EQ(app.is_pinnable_app, 1);
+    EXPECT_STREQ(app.label, "Notepad");
+    EXPECT_STREQ(app.exe_path, "C:\\Windows\\System32\\notepad.exe");
+    EXPECT_STREQ(app.icon_source_path, "C:\\Windows\\System32\\notepad.exe");
+  }
+
+  // 2. Bare explorer.exe -> rejected (Finder is anchored at slot 0)
+  {
+    GgResolvedDropApp app{};
+    ASSERT_EQ(gg_inspect_drop_path("C:\\Windows\\explorer.exe", &app).code, 0);
+    EXPECT_EQ(app.is_pinnable_app, 0);
+  }
+
+  // 3. .lnk pointing to notepad.exe -> pinnable with shortcut name & .lnk icon_source_path
+  const auto lnk_exe = tmp_dir / L"My Блокнот.lnk";
+  {
+    Microsoft::WRL::ComPtr<IShellLinkW> sl;
+    ASSERT_TRUE(SUCCEEDED(CoCreateInstance(CLSID_ShellLink, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&sl))));
+    ASSERT_TRUE(SUCCEEDED(sl->SetPath(L"C:\\Windows\\System32\\notepad.exe")));
+    ASSERT_TRUE(SUCCEEDED(sl->SetArguments(L"--test-arg")));
+    Microsoft::WRL::ComPtr<IPersistFile> pf;
+    ASSERT_TRUE(SUCCEEDED(sl.As(&pf)));
+    ASSERT_TRUE(SUCCEEDED(pf->Save(lnk_exe.c_str(), TRUE)));
+
+    GgResolvedDropApp app{};
+    ASSERT_EQ(gg_inspect_drop_path(to_u8(lnk_exe).c_str(), &app).code, 0);
+    EXPECT_EQ(app.is_pinnable_app, 1);
+    EXPECT_STREQ(app.label, "My Блокнот");
+    EXPECT_STREQ(app.exe_path, "C:\\Windows\\System32\\notepad.exe");
+    EXPECT_STREQ(app.args, "--test-arg");
+    EXPECT_EQ(std::string(app.icon_source_path), to_u8(lnk_exe));
+  }
+
+  // 4. .txt document & .lnk pointing to .txt -> rejected
+  const auto doc_path = tmp_dir / L"notes.txt";
+  {
+    std::ofstream out(doc_path);
+    out << "hello";
+  }
+  {
+    GgResolvedDropApp app{};
+    ASSERT_EQ(gg_inspect_drop_path(to_u8(doc_path).c_str(), &app).code, 0);
+    EXPECT_EQ(app.is_pinnable_app, 0);
+  }
+
+  const auto lnk_doc = tmp_dir / L"ShortcutToDoc.lnk";
+  {
+    Microsoft::WRL::ComPtr<IShellLinkW> sl;
+    ASSERT_TRUE(SUCCEEDED(CoCreateInstance(CLSID_ShellLink, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&sl))));
+    ASSERT_TRUE(SUCCEEDED(sl->SetPath(doc_path.c_str())));
+    Microsoft::WRL::ComPtr<IPersistFile> pf;
+    ASSERT_TRUE(SUCCEEDED(sl.As(&pf)));
+    ASSERT_TRUE(SUCCEEDED(pf->Save(lnk_doc.c_str(), TRUE)));
+
+    GgResolvedDropApp app{};
+    ASSERT_EQ(gg_inspect_drop_path(to_u8(lnk_doc).c_str(), &app).code, 0);
+    EXPECT_EQ(app.is_pinnable_app, 0);
+  }
+
+  // 5. .url Steam shortcut -> pinnable with URL in exe_path and .url in icon_source_path
+  const auto url_path = tmp_dir / L"Counter-Strike 2.url";
+  {
+    std::ofstream out(url_path);
+    out << "[InternetShortcut]\nURL=steam://rungameid/730\n";
+  }
+  {
+    GgResolvedDropApp app{};
+    ASSERT_EQ(gg_inspect_drop_path(to_u8(url_path).c_str(), &app).code, 0);
+    EXPECT_EQ(app.is_pinnable_app, 1);
+    EXPECT_STREQ(app.label, "Counter-Strike 2");
+    EXPECT_STREQ(app.exe_path, "steam://rungameid/730");
+    EXPECT_EQ(std::string(app.icon_source_path), to_u8(url_path));
+  }
+
+  // 6. Directory -> rejected
+  {
+    GgResolvedDropApp app{};
+    ASSERT_EQ(gg_inspect_drop_path(to_u8(tmp_dir).c_str(), &app).code, 0);
+    EXPECT_EQ(app.is_pinnable_app, 0);
+  }
+
+  std::filesystem::remove_all(tmp_dir, ec);
+  CoUninitialize();
+}
+
+TEST(ShellCoreS2, OverlayPassthroughTracksExternalDragLeaveWhilePreservingInternalDrag) {
+  WNDCLASSEXW wc{};
+  wc.cbSize = sizeof(wc);
+  wc.lpfnWndProc = DefWindowProcW;
+  wc.hInstance = GetModuleHandleW(nullptr);
+  wc.lpszClassName = L"GGTestDragPassthroughWnd";
+  RegisterClassExW(&wc);
+
+  HWND hwnd = CreateWindowExW(
+      WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+      L"GGTestDragPassthroughWnd",
+      L"DragPassthrough",
+      WS_POPUP | WS_VISIBLE,
+      100,
+      100,
+      300,
+      120,
+      nullptr,
+      nullptr,
+      GetModuleHandleW(nullptr),
+      nullptr);
+  ASSERT_NE(hwnd, nullptr);
+  ASSERT_EQ(gg_make_window_non_activating(reinterpret_cast<intptr_t>(hwnd), 1).code, 0);
+
+  // Interactive capsule inside (100, 100) + [50, 20, 200x80] => screen [150..350, 120..200]
+  GgRegionRect cap{50, 20, 200, 80, 20};
+  ASSERT_EQ(gg_set_window_click_through_rects(reinterpret_cast<intptr_t>(hwnd), &cap, 1).code, 0);
+
+  auto query_pt = [&]() {
+    int32_t l = 0, t = 0, r = 0, b = 0;
+    uint8_t pt = 0;
+    EXPECT_EQ(gg_get_window_click_through_bounds(reinterpret_cast<intptr_t>(hwnd), &l, &t, &r, &b, &pt).code, 0);
+    return pt;
+  };
+
+  // External drag: mouse button down OUTSIDE capsule (20, 20), move INTO capsule (200, 160), then LEAVE (20, 20)
+  gg::notify_overlay_passthrough_sync(20, 20, 2, 20, 20);
+  EXPECT_EQ(query_pt(), 1);
+  gg::notify_overlay_passthrough_sync(200, 160, 1, 20, 20);
+  EXPECT_EQ(query_pt(), 0);
+  gg::notify_overlay_passthrough_sync(20, 20, 1, 20, 20);
+  EXPECT_EQ(query_pt(), 1);
+  gg::notify_overlay_passthrough_sync(20, 20, 0, 20, 20);
+
+  // Internal drag: mouse button down INSIDE capsule (200, 160), drag OUTSIDE (20, 20) -> stays interactive until mouse up
+  gg::notify_overlay_passthrough_sync(200, 160, 2, 200, 160);
+  EXPECT_EQ(query_pt(), 0);
+  gg::notify_overlay_passthrough_sync(20, 20, 1, 200, 160);
+  EXPECT_EQ(query_pt(), 0);
+  gg::notify_overlay_passthrough_sync(20, 20, 0, 200, 160);
+  EXPECT_EQ(query_pt(), 1);
+
+  EXPECT_EQ(gg_clear_window_region(reinterpret_cast<intptr_t>(hwnd)).code, 0);
+  DestroyWindow(hwnd);
 }

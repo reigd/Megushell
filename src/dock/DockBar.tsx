@@ -1,5 +1,4 @@
 import {
-  Fragment,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -22,8 +21,10 @@ import { getNativeBridge } from "../shared/ipc/bridge";
 import type {
   DockContextMenuPayload,
   DockMenuActionEvent,
+  DockPosition,
   DockSettingsState,
   RegionRect,
+  ResolvedDropApp,
 } from "../shared/ipc/types";
 import { LiquidGlassSurface } from "../shared/ui/LiquidGlassSurface";
 import {
@@ -33,9 +34,16 @@ import {
 } from "./dockAutoHide";
 import { DockContextMenu } from "./DockContextMenu";
 import {
+  TRASH_SLOT_ID,
+  canonicalAppKey,
+  computeDockDragShifts,
   computeDockMagnificationShifts,
   computeDockRestCenters,
+  computeDragTargetPinnedIndex,
+  computeDragVisualCrossOffset,
   isDragClearOfDock,
+  isLikelyPinnableAppPath,
+  matchesExactPinRecord,
   resolveDockMagnificationFocusOffset,
   resolveHoveredDockSlot,
   type DockTransformLayout,
@@ -65,6 +73,7 @@ export interface DockBarProps {
   onMenuAction: (action: DockMenuActionEvent) => void;
   onDropFiles: (item: DockSlotItem, paths: string[]) => void;
   onReorderPinned: (sourceSlotId: string, targetPinnedIndex: number) => void;
+  onPinExternalApps?: (apps: ResolvedDropApp[], targetPinnedIndex: number) => void;
   onRemovePinned: (item: DockSlotItem, poofX: number, poofY: number) => void;
   onClickThroughRectsChange?: (rects: RegionRect[]) => void;
   onGlassCapsuleRectChange?: (rect: RegionRect | null) => void;
@@ -82,18 +91,109 @@ interface SlotMotionState {
   gravity: number;
   hopping: boolean;
   nextHopAt: number;
+  layoutShift: number;
+  layoutShiftVel: number;
+  crossOffset: number;
+  crossOffsetVel: number;
+  extraScale: number;
+  extraScaleVel: number;
+  opacity: number;
+}
+
+interface SpringScalar {
+  value: number;
+  vel: number;
 }
 
 interface ActiveDragState {
+  pointerId: number;
   sourceSlotId: string;
   sourceItem: DockSlotItem;
   startX: number;
   startY: number;
   currentX: number;
   currentY: number;
+  grabMainOffset: number;
   active: boolean;
   targetPinnedIndex: number;
+  overPinnedZone: boolean;
   clearOfDock: boolean;
+}
+
+interface DiscreteDragUiState {
+  sourceSlotId: string;
+  clearOfDock: boolean;
+}
+
+interface ExternalDragState {
+  generation: number;
+  active: boolean;
+  phase: "checking" | "app-pin" | "file-open";
+  paths: string[];
+  inspectPromise: Promise<ResolvedDropApp[]> | null;
+  inspectionResolved: boolean;
+  resolvedNewApps: ResolvedDropApp[];
+  hasAnyPinnableApp: boolean;
+  pointerX: number;
+  pointerY: number;
+  overPinZone: boolean;
+  targetPinnedIndex: number;
+}
+
+interface PendingDropSettle {
+  matchKey: string | null;
+  appKey: string;
+  visualCenterOffset: number;
+  visualCrossOffset: number;
+  visualScale: number;
+}
+
+interface ExitingGhost {
+  key: string;
+  item: DockSlotItem;
+  centerOffset: number;
+}
+
+interface LayoutSnapshot {
+  entrySig: string;
+  baseSize: number;
+  visualLayoutSpan: number;
+  visualItemCenters: Map<string, number>;
+  visualItemCentersByAppKey: Map<string, number>;
+  visualSepCenters: Map<string, number>;
+  itemsById: Map<string, DockSlotItem>;
+}
+
+function stepSpring(
+  val: number,
+  vel: number,
+  target: number,
+  k: number,
+  c: number,
+  h: number,
+  steps: number,
+  eps: number
+): [number, number, boolean] {
+  let v = val;
+  let w = vel;
+  for (let s = 0; s < steps; s += 1) {
+    w = (w + h * k * (target - v)) / (1 + h * c + h * h * k);
+    v += w * h;
+  }
+  if (Math.abs(w) < eps && Math.abs(target - v) < eps) {
+    return [target, 0, false];
+  }
+  return [v, w, true];
+}
+
+function toCrossLift(dx: number, dy: number, position: DockPosition): number {
+  if (position === "bottom") return -dy;
+  if (position === "left") return dx;
+  return -dx;
+}
+
+function entryKey(entry: DockRenderEntry): string {
+  return entry.type === "separator" ? `sep:${entry.id}` : `item:${entry.item.slotId}`;
 }
 
 export function DockBar({
@@ -117,6 +217,7 @@ export function DockBar({
   onMenuAction,
   onDropFiles,
   onReorderPinned,
+  onPinExternalApps,
   onRemovePinned,
   onClickThroughRectsChange,
   onGlassCapsuleRectChange,
@@ -175,19 +276,9 @@ export function DockBar({
   const [hoveredSlotId, setHoveredSlotId] = useState<string | null>(null);
   const [dropTargetSlotId, setDropTargetSlotId] = useState<string | null>(null);
   const [autoHideVisible, setAutoHideVisible] = useState<boolean>(!settings.autoHide);
-  const [dragState, setDragState] = useState<ActiveDragState | null>(null);
-
-  const isDockHidden = resolveDockHiddenState({
-    autoHide: settings.autoHide,
-    isFullscreenHidden,
-    isD3dExclusive,
-    edgeRevealActive,
-    autoHideVisible,
-    isDragging: Boolean(dragState?.active),
-    hasActiveMenu: Boolean(activeMenu),
-    embedded,
-  });
-  const isHiddenMode = settings.autoHide || (isFullscreenHidden && !isD3dExclusive);
+  const [dragUi, setDragUi] = useState<DiscreteDragUiState | null>(null);
+  const [externalDragActive, setExternalDragActive] = useState<boolean>(false);
+  const [exitingGhosts, setExitingGhosts] = useState<ExitingGhost[]>([]);
 
   const shellRef = useRef<HTMLDivElement | null>(null);
   const capsuleRef = useRef<HTMLDivElement | null>(null);
@@ -216,13 +307,52 @@ export function DockBar({
     backingScale: 1,
   });
   const motionMapRef = useRef<Map<string, SlotMotionState>>(new Map());
+  const sepLayoutShiftsRef = useRef<Map<string, SpringScalar>>(new Map());
+  const capsuleSpanRef = useRef<SpringScalar>({ value: 0, vel: 0 });
+  const dragSourcePresenceRef = useRef<SpringScalar>({ value: 1, vel: 0 });
+  const externalGapOpenRef = useRef<SpringScalar>({ value: 0, vel: 0 });
+  const prevLayoutSnapshotRef = useRef<LayoutSnapshot | null>(null);
+  const pendingDropSettleRef = useRef<PendingDropSettle | null>(null);
+  const recentlyPoofedSlotIdsRef = useRef<Set<string>>(new Set());
+  const cameFromExternalDropKeysRef = useRef<Set<string>>(new Set());
+  const lastAppliedDragSpanDeltaRef = useRef<number>(0);
+  const html5DragDepthRef = useRef<number>(0);
+
   const rafRef = useRef<number>(0);
   const wakeRef = useRef<(() => void) | null>(null);
+  const syncTransformsNowRef = useRef<(() => void) | null>(null);
   const hideTimerRef = useRef<number | null>(null);
   const revealTimerRef = useRef<number | null>(null);
   const dragRef = useRef<ActiveDragState | null>(null);
-  dragRef.current = dragState;
+  const externalDragRef = useRef<ExternalDragState>({
+    generation: 0,
+    active: false,
+    phase: "file-open",
+    paths: [],
+    inspectPromise: null,
+    inspectionResolved: false,
+    resolvedNewApps: [],
+    hasAnyPinnableApp: false,
+    pointerX: 0,
+    pointerY: 0,
+    overPinZone: false,
+    targetPinnedIndex: 0,
+  });
   const suppressClickSlotRef = useRef<string | null>(null);
+
+  const isAnyDragActive = Boolean(dragUi) || externalDragActive;
+
+  const isDockHidden = resolveDockHiddenState({
+    autoHide: settings.autoHide,
+    isFullscreenHidden,
+    isD3dExclusive,
+    edgeRevealActive,
+    autoHideVisible,
+    isDragging: isAnyDragActive,
+    hasActiveMenu: Boolean(activeMenu),
+    embedded,
+  });
+  const isHiddenMode = settings.autoHide || (isFullscreenHidden && !isD3dExclusive);
 
   const setHoveredSlotSync = useCallback((nextId: string | null) => {
     if (hoveredSlotIdRef.current !== nextId) {
@@ -237,6 +367,7 @@ export function DockBar({
     vertical,
     baseSize,
     peakSize,
+    capsuleRadius,
     magnification: settings.magnificationEnabled,
     reduceMotion,
     animateOpening: settings.animateOpeningApplications,
@@ -252,6 +383,7 @@ export function DockBar({
     vertical,
     baseSize,
     peakSize,
+    capsuleRadius,
     magnification: settings.magnificationEnabled,
     reduceMotion,
     animateOpening: settings.animateOpeningApplications,
@@ -262,31 +394,30 @@ export function DockBar({
     flashingSlotIds,
   };
 
-  const syncHoverPillPosition = useCallback(
-    (slotId: string | null) => {
-      const pill = hoverPillRef.current;
-      if (!pill || !slotId) return;
-      const p = latestPropsRef.current;
-      const { restCenters } = computeDockRestCenters(p.entries, p.baseSize);
-      const restCenter = restCenters.get(slotId);
-      if (restCenter === undefined) return;
-      const shift = lastXformRef.current.itemShifts.get(slotId) ?? 0;
-      const liveCenterOffset = restCenter + shift;
-      const sz = lastFrameSizesRef.current.get(slotId) ?? p.baseSize;
-      const archLift = computeDockMagnificationArchLift(sz, p.baseSize);
-      const hopLift = motionMapRef.current.get(slotId)?.lift ?? 0;
-      const liveTopRise = Math.max(0, sz - p.baseSize) + archLift + hopLift;
+  const syncHoverPillPosition = useCallback((slotId: string | null) => {
+    const pill = hoverPillRef.current;
+    if (!pill || !slotId) return;
+    const p = latestPropsRef.current;
+    const { restCenters } = computeDockRestCenters(p.entries, p.baseSize);
+    const restCenter = restCenters.get(slotId);
+    if (restCenter === undefined) return;
+    const magShift = lastXformRef.current.itemShifts.get(slotId) ?? 0;
+    const st = motionMapRef.current.get(slotId);
+    const layoutShift = st?.layoutShift ?? 0;
+    const liveCenterOffset = restCenter + magShift + layoutShift;
+    const sz = lastFrameSizesRef.current.get(slotId) ?? p.baseSize;
+    const archLift = computeDockMagnificationArchLift(sz, p.baseSize);
+    const hopLift = st?.lift ?? 0;
+    const liveTopRise = Math.max(0, sz - p.baseSize) + archLift + hopLift;
 
-      if (p.position === "bottom") {
-        pill.style.transform = `translate3d(calc(-50% + ${liveCenterOffset.toFixed(2)}px), ${(-liveTopRise).toFixed(2)}px, 0)`;
-      } else if (p.position === "left") {
-        pill.style.transform = `translate3d(${liveTopRise.toFixed(2)}px, calc(-50% + ${liveCenterOffset.toFixed(2)}px), 0)`;
-      } else {
-        pill.style.transform = `translate3d(${(-liveTopRise).toFixed(2)}px, calc(-50% + ${liveCenterOffset.toFixed(2)}px), 0)`;
-      }
-    },
-    []
-  );
+    if (p.position === "bottom") {
+      pill.style.transform = `translate3d(calc(-50% + ${liveCenterOffset.toFixed(2)}px), ${(-liveTopRise).toFixed(2)}px, 0)`;
+    } else if (p.position === "left") {
+      pill.style.transform = `translate3d(${liveTopRise.toFixed(2)}px, calc(-50% + ${liveCenterOffset.toFixed(2)}px), 0)`;
+    } else {
+      pill.style.transform = `translate3d(${(-liveTopRise).toFixed(2)}px, calc(-50% + ${liveCenterOffset.toFixed(2)}px), 0)`;
+    }
+  }, []);
 
   const measureRestCapsuleRect = useCallback(() => {
     const cap = capsuleRef.current;
@@ -306,7 +437,7 @@ export function DockBar({
 
   // Emit interactive non-click-through rects and exact visual capsule rect to native Tauri shell
   const reportRegions = useCallback(
-    (magDeltaOverride?: number) => {
+    (deltaOverride?: number) => {
       if (!onClickThroughRectsChange && !onGlassCapsuleRectChange && !onDockRestRectChange) return;
       const cap = capsuleRef.current;
       if (!cap) {
@@ -319,11 +450,12 @@ export function DockBar({
       const r = restCapRectRef.current ?? measureRestCapsuleRect();
       if (!r) return;
       const dpr = window.devicePixelRatio || 1;
-      const halfDelta = Math.max(0, magDeltaOverride ?? totalDeltaRef.current) * 0.5;
+      const combinedDelta = deltaOverride ?? totalDeltaRef.current;
+      const halfDelta = combinedDelta * 0.5;
 
       if (onDockRestRectChange) {
-        const restW = r.width + (vertical ? 0 : halfDelta * 2);
-        const restH = r.height + (vertical ? halfDelta * 2 : 0);
+        const restW = Math.max(capsuleRadius * 2 + 4, r.width + (vertical ? 0 : halfDelta * 2));
+        const restH = Math.max(capsuleRadius * 2 + 4, r.height + (vertical ? halfDelta * 2 : 0));
         const restX = r.left - (vertical ? 0 : halfDelta);
         const restY = r.top - (vertical ? halfDelta : 0);
         onDockRestRectChange(
@@ -350,29 +482,33 @@ export function DockBar({
         } else {
           const backingRaw = backingRef.current?.getBoundingClientRect();
           const hasLiveBacking = Boolean(backingRaw && backingRaw.width > 0 && backingRaw.height > 0);
-          const liveRect = hasLiveBacking && backingRaw
-            ? {
-                left: backingRaw.left,
-                top: backingRaw.top,
-                width: backingRaw.width,
-                height: backingRaw.height,
-              }
-            : (() => {
-                const liveRaw = cap.getBoundingClientRect();
-                return {
-                  left: liveRaw.left - (vertical ? 0 : halfDelta),
-                  top: liveRaw.top - (vertical ? halfDelta : 0),
-                  width: liveRaw.width + (vertical ? 0 : halfDelta * 2),
-                  height: liveRaw.height + (vertical ? halfDelta * 2 : 0),
-                };
-              })();
+          const liveRect =
+            hasLiveBacking && backingRaw
+              ? {
+                  left: backingRaw.left,
+                  top: backingRaw.top,
+                  width: backingRaw.width,
+                  height: backingRaw.height,
+                }
+              : (() => {
+                  const liveRaw = cap.getBoundingClientRect();
+                  return {
+                    left: liveRaw.left - (vertical ? 0 : halfDelta),
+                    top: liveRaw.top - (vertical ? halfDelta : 0),
+                    width: liveRaw.width + (vertical ? 0 : halfDelta * 2),
+                    height: liveRaw.height + (vertical ? halfDelta * 2 : 0),
+                  };
+                })();
           const clamped = clampRectToViewport(liveRect, window.innerWidth, window.innerHeight);
           if (!clamped) {
             onGlassCapsuleRectChange(null);
           } else {
             const physW = Math.round(clamped.width * dpr);
             const physH = Math.round(clamped.height * dpr);
-            const physR = Math.min(Math.round(capsuleRadius * dpr), Math.floor(Math.min(physW, physH) / 2));
+            const physR = Math.min(
+              Math.round(capsuleRadius * dpr),
+              Math.floor(Math.min(physW, physH) / 2)
+            );
             onGlassCapsuleRectChange({
               x: Math.round(clamped.left * dpr),
               y: Math.round(clamped.top * dpr),
@@ -386,17 +522,17 @@ export function DockBar({
 
       if (onClickThroughRectsChange) {
         const rects: RegionRect[] = [];
-        // Include generous interactive headroom when hovering or magnifying so arch-lifted icon tips and labels stay clickable,
-        // and extend strictly across the capsule's main-axis span to the screen edge to bridge the 8px margin.
+        const positiveHalf = Math.max(0, halfDelta);
+        const clickHalfDelta = positiveHalf > 0.5 ? Math.ceil(positiveHalf / 16) * 16 : 0;
         const magHeadroom = settings.magnificationEnabled
           ? Math.ceil(peakSize - baseSize + computeDockMagnificationArchLift(peakSize, baseSize) + 48)
           : 36;
         if (position === "bottom") {
           const yCss = r.top - magHeadroom;
           rects.push({
-            x: Math.floor((r.left - halfDelta - 8) * dpr),
+            x: Math.floor((r.left - clickHalfDelta - 8) * dpr),
             y: Math.floor(yCss * dpr),
-            width: Math.ceil((r.width + halfDelta * 2 + 16) * dpr),
+            width: Math.ceil((r.width + clickHalfDelta * 2 + 16) * dpr),
             height: Math.ceil(Math.max(r.height + magHeadroom + 8, window.innerHeight - yCss) * dpr),
             radius: Math.round(capsuleRadius * dpr),
           });
@@ -404,18 +540,18 @@ export function DockBar({
           const rightCss = r.left + r.width + magHeadroom;
           rects.push({
             x: 0,
-            y: Math.floor((r.top - halfDelta - 8) * dpr),
+            y: Math.floor((r.top - clickHalfDelta - 8) * dpr),
             width: Math.ceil(Math.max(r.width + magHeadroom + 8, rightCss) * dpr),
-            height: Math.ceil((r.height + halfDelta * 2 + 16) * dpr),
+            height: Math.ceil((r.height + clickHalfDelta * 2 + 16) * dpr),
             radius: Math.round(capsuleRadius * dpr),
           });
         } else {
           const xCss = r.left - magHeadroom;
           rects.push({
             x: Math.floor(xCss * dpr),
-            y: Math.floor((r.top - halfDelta - 8) * dpr),
+            y: Math.floor((r.top - clickHalfDelta - 8) * dpr),
             width: Math.ceil(Math.max(r.width + magHeadroom + 8, window.innerWidth - xCss) * dpr),
-            height: Math.ceil((r.height + halfDelta * 2 + 16) * dpr),
+            height: Math.ceil((r.height + clickHalfDelta * 2 + 16) * dpr),
             radius: Math.round(capsuleRadius * dpr),
           });
         }
@@ -438,10 +574,188 @@ export function DockBar({
     ]
   );
 
+  // FLIP + entering/exiting slot transitions whenever `entries` changes
+  const entrySig = useMemo(() => entries.map(entryKey).join("|"), [entries]);
+
   useLayoutEffect(() => {
+    const prev = prevLayoutSnapshotRef.current;
+    const { restCenters, separatorRestCenters, restOuterSpan } = computeDockRestCenters(entries, baseSize);
+
+    if (prev && prev.baseSize === baseSize) {
+      const structuralChange =
+        prev.entrySig !== entrySig ||
+        Math.abs(lastAppliedDragSpanDeltaRef.current) > 0.1 ||
+        pendingDropSettleRef.current !== null;
+
+      if (structuralChange) {
+        if (reduceMotion) {
+          capsuleSpanRef.current = { value: 0, vel: 0 };
+          dragSourcePresenceRef.current = { value: 1, vel: 0 };
+          externalGapOpenRef.current = { value: 0, vel: 0 };
+          pendingDropSettleRef.current = null;
+          recentlyPoofedSlotIdsRef.current.clear();
+          cameFromExternalDropKeysRef.current.clear();
+          for (const e of entries) {
+            if (e.type === "separator") {
+              sepLayoutShiftsRef.current.set(e.id, { value: 0, vel: 0 });
+            } else {
+              const st = motionMapRef.current.get(e.item.slotId);
+              if (st) {
+                st.layoutShift = 0;
+                st.layoutShiftVel = 0;
+                st.crossOffset = 0;
+                st.crossOffsetVel = 0;
+                st.extraScale = 1;
+                st.extraScaleVel = 0;
+                st.opacity = 1;
+              }
+            }
+          }
+        } else {
+          // Transfer any open drag gap / drag collapse seamlessly into FLIP capsuleSpan & per-item shifts
+          dragSourcePresenceRef.current = { value: 1, vel: 0 };
+          externalGapOpenRef.current = { value: 0, vel: 0 };
+
+          const minDelta = -(restOuterSpan - capsuleRadius * 2 - 4);
+          const rawSpanDiff = prev.visualLayoutSpan - restOuterSpan;
+          capsuleSpanRef.current = {
+            value: Math.max(minDelta, Math.min(480, rawSpanDiff)),
+            vel: 0,
+          };
+
+          const matchedPrevSlotIds = new Set<string>();
+          const matchedPrevAppKeys = new Set<string>();
+          const pendingDrop = pendingDropSettleRef.current;
+          pendingDropSettleRef.current = null;
+
+          for (const e of entries) {
+            if (e.type === "separator") {
+              const newC = separatorRestCenters.get(e.id) ?? 0;
+              const prevC = prev.visualSepCenters.get(e.id);
+              sepLayoutShiftsRef.current.set(e.id, {
+                value: prevC !== undefined ? prevC - newC : 0,
+                vel: 0,
+              });
+              continue;
+            }
+
+            const item = e.item;
+            const newC = restCenters.get(item.slotId) ?? 0;
+            const appKey = canonicalAppKey(item.exePath, item.aumid);
+
+            let st = motionMapRef.current.get(item.slotId);
+            if (!st) {
+              st = {
+                size: baseSize,
+                velocity: 0,
+                lift: 0,
+                rise: 0,
+                launchVel: 0,
+                gravity: 0,
+                hopping: false,
+                nextHopAt: 0,
+                layoutShift: 0,
+                layoutShiftVel: 0,
+                crossOffset: 0,
+                crossOffsetVel: 0,
+                extraScale: 1,
+                extraScaleVel: 0,
+                opacity: 1,
+              };
+              motionMapRef.current.set(item.slotId, st);
+            }
+
+            const matchesPendingDrop =
+              pendingDrop &&
+              ((pendingDrop.matchKey && pendingDrop.matchKey === item.slotId) ||
+                (pendingDrop.appKey && pendingDrop.appKey === appKey));
+
+            if (matchesPendingDrop && pendingDrop) {
+              st.layoutShift = pendingDrop.visualCenterOffset - newC;
+              st.layoutShiftVel = 0;
+              st.crossOffset = pendingDrop.visualCrossOffset;
+              st.crossOffsetVel = 0;
+              st.extraScale = pendingDrop.visualScale;
+              st.extraScaleVel = 0;
+              st.opacity = 1;
+              matchedPrevSlotIds.add(item.slotId);
+              if (appKey) matchedPrevAppKeys.add(appKey);
+              continue;
+            }
+
+            const prevById = prev.visualItemCenters.get(item.slotId);
+            const prevByApp =
+              prevById === undefined && appKey ? prev.visualItemCentersByAppKey.get(appKey) : undefined;
+            const prevC = prevById ?? prevByApp;
+
+            if (prevC !== undefined) {
+              st.layoutShift = prevC - newC;
+              st.layoutShiftVel = 0;
+              st.opacity = 1;
+              matchedPrevSlotIds.add(item.slotId);
+              if (appKey) matchedPrevAppKeys.add(appKey);
+            } else {
+              // Newly added item
+              const fromExt =
+                (appKey && cameFromExternalDropKeysRef.current.has(appKey)) ||
+                cameFromExternalDropKeysRef.current.has(item.slotId);
+              st.layoutShift = 0;
+              st.layoutShiftVel = 0;
+              st.crossOffset = 0;
+              st.crossOffsetVel = 0;
+              st.extraScale = fromExt ? MOTION_TIMINGS.dockDrag.liftedScale : 0.38;
+              st.extraScaleVel = 0;
+              st.opacity = fromExt ? 1 : 0.04;
+            }
+          }
+
+          cameFromExternalDropKeysRef.current.clear();
+
+          // Spawn exiting ghosts for non-poofed removed items (e.g. context menu unpin)
+          const newlyExiting: ExitingGhost[] = [];
+          for (const [oldSlotId, oldItem] of prev.itemsById) {
+            const oldKey = canonicalAppKey(oldItem.exePath, oldItem.aumid);
+            if (matchedPrevSlotIds.has(oldSlotId)) continue;
+            if (oldKey && matchedPrevAppKeys.has(oldKey)) continue;
+            if (recentlyPoofedSlotIdsRef.current.has(oldSlotId)) {
+              recentlyPoofedSlotIdsRef.current.delete(oldSlotId);
+              continue;
+            }
+            const oldCenter = prev.visualItemCenters.get(oldSlotId);
+            if (oldCenter === undefined) continue;
+            newlyExiting.push({
+              key: `${oldSlotId}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+              item: oldItem,
+              centerOffset: oldCenter,
+            });
+          }
+          recentlyPoofedSlotIdsRef.current.clear();
+
+          if (newlyExiting.length > 0) {
+            setExitingGhosts((cur) => [...cur, ...newlyExiting]);
+            window.setTimeout(() => {
+              const expiredKeys = new Set(newlyExiting.map((g) => g.key));
+              setExitingGhosts((cur) => cur.filter((g) => !expiredKeys.has(g.key)));
+            }, MOTION_TIMINGS.dockDrag.slotExitDurationMs + 30);
+          }
+        }
+      }
+    }
+
     measureRestCapsuleRect();
-    reportRegions();
-  }, [measureRestCapsuleRect, reportRegions, entries, settings, hoveredSlotId, dragState?.active, stageBounds]);
+    syncTransformsNowRef.current?.();
+    reportRegions(totalDeltaRef.current);
+  }, [
+    baseSize,
+    capsuleRadius,
+    entries,
+    entrySig,
+    measureRestCapsuleRect,
+    reduceMotion,
+    reportRegions,
+    settings,
+    stageBounds,
+  ]);
 
   useLayoutEffect(() => {
     syncHoverPillPosition(hoveredSlotId);
@@ -477,7 +791,7 @@ export function DockBar({
     };
   }, [embedded, measureRestCapsuleRect, reportRegions]);
 
-  // Unified spring magnification + launch/attention hop animation loop
+  // Unified spring magnification, drag reorder, capsule resize & launch/attention hop loop
   useEffect(() => {
     let alive = true;
     let lastTime = performance.now();
@@ -494,10 +808,26 @@ export function DockBar({
           gravity: 0,
           hopping: false,
           nextHopAt: 0,
+          layoutShift: 0,
+          layoutShiftVel: 0,
+          crossOffset: 0,
+          crossOffsetVel: 0,
+          extraScale: 1,
+          extraScaleVel: 0,
+          opacity: 1,
         };
         motionMapRef.current.set(slotId, st);
       }
       return st;
+    };
+
+    const getSepSpring = (sepId: string): SpringScalar => {
+      let s = sepLayoutShiftsRef.current.get(sepId);
+      if (!s) {
+        s = { value: 0, vel: 0 };
+        sepLayoutShiftsRef.current.set(sepId, s);
+      }
+      return s;
     };
 
     const startHop = (st: SlotMotionState, heightPx: number, durationMs: number) => {
@@ -506,6 +836,154 @@ export function DockBar({
       st.launchVel = (st.gravity * durSec) / 2;
       st.rise = st.launchVel;
       st.hopping = true;
+    };
+
+    const applyDomTransforms = (
+      p: typeof latestPropsRef.current,
+      restCenters: ReadonlyMap<string, number>,
+      separatorRestCenters: ReadonlyMap<string, number>,
+      restOuterSpan: number,
+      frameSizes: ReadonlyMap<string, number>,
+      magXform: DockTransformLayout,
+      dragSpanDelta: number
+    ): number => {
+      const minDelta = -(restOuterSpan - p.capsuleRadius * 2 - 4);
+      const combinedDelta = Math.max(
+        minDelta,
+        magXform.totalDelta + dragSpanDelta + capsuleSpanRef.current.value
+      );
+      lastAppliedDragSpanDeltaRef.current = dragSpanDelta;
+
+      const visualItemCenters = new Map<string, number>();
+      const visualItemCentersByAppKey = new Map<string, number>();
+      const visualSepCenters = new Map<string, number>();
+      const itemsById = new Map<string, DockSlotItem>();
+
+      const itemEntries = p.entries.filter(
+        (e): e is { type: "item"; item: DockSlotItem } => e.type === "item"
+      );
+      let maxTopRise = 0;
+
+      for (const { item } of itemEntries) {
+        itemsById.set(item.slotId, item);
+        const st = getMotion(item.slotId, p.baseSize);
+        const restCenter = restCenters.get(item.slotId) ?? 0;
+        const layoutShift = st.layoutShift;
+        visualItemCenters.set(item.slotId, restCenter + layoutShift);
+        const appKey = canonicalAppKey(item.exePath, item.aumid);
+        if (appKey && !visualItemCentersByAppKey.has(appKey)) {
+          visualItemCentersByAppKey.set(appKey, restCenter + layoutShift);
+        }
+
+        const node = itemRefs.current.get(item.slotId);
+        if (!node) continue;
+
+        const safeSize = frameSizes.get(item.slotId) ?? p.baseSize;
+        const magShift = magXform.itemShifts.get(item.slotId) ?? 0;
+        const totalShift = magShift + layoutShift;
+        const scale = (safeSize / p.baseSize) * st.extraScale;
+        const archLift = computeDockMagnificationArchLift(safeSize, p.baseSize);
+        const totalCrossLift = archLift + st.lift + st.crossOffset;
+        const topRise = Math.max(0, safeSize * st.extraScale - p.baseSize) + Math.max(0, totalCrossLift);
+        if (topRise > maxTopRise) maxTopRise = topRise;
+
+        node.style.transform =
+          Math.abs(totalShift) < 0.02
+            ? ""
+            : p.vertical
+              ? `translate3d(0, ${totalShift.toFixed(2)}px, 0)`
+              : `translate3d(${totalShift.toFixed(2)}px, 0, 0)`;
+
+        const isBeingDragged = dragRef.current?.active && dragRef.current.sourceSlotId === item.slotId;
+        if (isBeingDragged && dragRef.current?.clearOfDock) {
+          node.style.opacity = "0.94";
+        } else {
+          node.style.opacity = st.opacity >= 0.995 ? "" : st.opacity.toFixed(3);
+        }
+
+        const tile = node.querySelector<HTMLElement>(".gg-dock-tile");
+        if (tile) {
+          if (p.position === "bottom") {
+            tile.style.transform = `translate3d(-50%, ${-totalCrossLift.toFixed(2)}px, 0) scale(${scale.toFixed(4)})`;
+          } else if (p.position === "left") {
+            tile.style.transform = `translate3d(${totalCrossLift.toFixed(2)}px, -50%, 0) scale(${scale.toFixed(4)})`;
+          } else {
+            tile.style.transform = `translate3d(${-totalCrossLift.toFixed(2)}px, -50%, 0) scale(${scale.toFixed(4)})`;
+          }
+        }
+      }
+
+      for (const e of p.entries) {
+        if (e.type !== "separator") continue;
+        const sepId = e.id;
+        const sepRest = separatorRestCenters.get(sepId) ?? 0;
+        const sepLayout = getSepSpring(sepId).value;
+        visualSepCenters.set(sepId, sepRest + sepLayout);
+
+        const sepNode = separatorRefs.current.get(sepId);
+        if (!sepNode) continue;
+        const magSepShift = magXform.separatorShifts.get(sepId) ?? 0;
+        const totalSepShift = magSepShift + sepLayout;
+        sepNode.style.transform =
+          Math.abs(totalSepShift) < 0.02
+            ? ""
+            : p.vertical
+              ? `translate3d(0, ${totalSepShift.toFixed(2)}px, 0)`
+              : `translate3d(${totalSepShift.toFixed(2)}px, 0, 0)`;
+      }
+
+      prevLayoutSnapshotRef.current = {
+        entrySig: p.entries.map(entryKey).join("|"),
+        baseSize: p.baseSize,
+        visualLayoutSpan: Math.max(p.capsuleRadius * 2 + 4, restOuterSpan + dragSpanDelta + capsuleSpanRef.current.value),
+        visualItemCenters,
+        visualItemCentersByAppKey,
+        visualSepCenters,
+        itemsById,
+      };
+
+      const backingNode = backingRef.current;
+      if (backingNode) {
+        if (Math.abs(combinedDelta) < 0.02) {
+          backingNode.style.left = "0px";
+          backingNode.style.right = "0px";
+          backingNode.style.top = "0px";
+          backingNode.style.bottom = "0px";
+          backingNode.style.transform = "";
+        } else if (p.vertical) {
+          const expand = `${(-combinedDelta * 0.5).toFixed(2)}px`;
+          backingNode.style.top = expand;
+          backingNode.style.bottom = expand;
+          backingNode.style.left = "0px";
+          backingNode.style.right = "0px";
+          backingNode.style.transform = "";
+        } else {
+          const expand = `${(-combinedDelta * 0.5).toFixed(2)}px`;
+          backingNode.style.left = expand;
+          backingNode.style.right = expand;
+          backingNode.style.top = "0px";
+          backingNode.style.bottom = "0px";
+          backingNode.style.transform = "";
+        }
+      }
+
+      const hitShieldNode = hitShieldRef.current;
+      if (hitShieldNode) {
+        const effectiveInside =
+          pointerPosRef.current.inside && !dragRef.current?.active && !externalDragRef.current.active;
+        if (effectiveInside && (combinedDelta > 0.05 || maxTopRise > 0.5)) {
+          const thicknessPx = p.baseSize + DOCK_METRICS.capsulePaddingY + 11;
+          const mainScale = restOuterSpan > 0 ? (restOuterSpan + combinedDelta + 12) / restOuterSpan : 1;
+          const crossScale = thicknessPx > 0 ? (thicknessPx + maxTopRise + 10) / thicknessPx : 1;
+          hitShieldNode.style.transform = p.vertical
+            ? `scale3d(${crossScale.toFixed(4)}, ${mainScale.toFixed(4)}, 1)`
+            : `scale3d(${mainScale.toFixed(4)}, ${crossScale.toFixed(4)}, 1)`;
+        } else {
+          hitShieldNode.style.transform = "";
+        }
+      }
+
+      return combinedDelta;
     };
 
     const tick = (now: number) => {
@@ -537,12 +1015,14 @@ export function DockBar({
       const itemEntries = p.entries.filter(
         (e): e is { type: "item"; item: DockSlotItem } => e.type === "item"
       );
-
-      // Compute uniform rest positions so wave curve never feeds back jitter into neighbor targets
       const { restCenters, separatorRestCenters, restOuterSpan } = computeDockRestCenters(
         p.entries,
         p.baseSize
       );
+
+      const curDrag = dragRef.current;
+      const curExt = externalDragRef.current;
+      const dragLock = Boolean(curDrag?.active) || curExt.active;
 
       const rawOffset = pointerMain - capCenter;
       const inwardCrossPastCapsulePx =
@@ -553,7 +1033,7 @@ export function DockBar({
             : capRect.left - pointerPosRef.current.x;
 
       const hasValidCapRect = capRect.width > 0 && capRect.height > 0;
-      let effectiveInside = pointerPosRef.current.inside && !dragRef.current?.active;
+      let effectiveInside = pointerPosRef.current.inside && !dragLock;
       if (effectiveInside && hasValidCapRect) {
         const preHover = resolveHoveredDockSlot({
           entries: p.entries,
@@ -597,8 +1077,104 @@ export function DockBar({
 
       const steps = Math.max(1, Math.ceil(dt * 240));
       const h = dt / steps;
-      const k = MOTION_SPRINGS.dockMagnify.stiffness / MOTION_SPRINGS.dockMagnify.mass;
-      const c = MOTION_SPRINGS.dockMagnify.damping / MOTION_SPRINGS.dockMagnify.mass;
+      const magK = MOTION_SPRINGS.dockMagnify.stiffness / MOTION_SPRINGS.dockMagnify.mass;
+      const magC = MOTION_SPRINGS.dockMagnify.damping / MOTION_SPRINGS.dockMagnify.mass;
+      const resizeK = MOTION_SPRINGS.dockCapsuleResize.stiffness / MOTION_SPRINGS.dockCapsuleResize.mass;
+      const resizeC = MOTION_SPRINGS.dockCapsuleResize.damping / MOTION_SPRINGS.dockCapsuleResize.mass;
+      const gapK = MOTION_SPRINGS.dockDragGap.stiffness / MOTION_SPRINGS.dockDragGap.mass;
+      const gapC = MOTION_SPRINGS.dockDragGap.damping / MOTION_SPRINGS.dockDragGap.mass;
+      const reorderK = MOTION_SPRINGS.dockDragReorder.stiffness / MOTION_SPRINGS.dockDragReorder.mass;
+      const reorderC = MOTION_SPRINGS.dockDragReorder.damping / MOTION_SPRINGS.dockDragReorder.mass;
+
+      // 1. Step capsule-level resize / gap / collapse springs
+      const sourcePresenceTarget =
+        curDrag?.active &&
+        ((curDrag.sourceItem.section === "pinned" && curDrag.clearOfDock) ||
+          (curDrag.sourceItem.section !== "pinned" && curDrag.overPinnedZone))
+          ? 0
+          : 1;
+      const extGapTarget =
+        (curExt.active && curExt.phase === "app-pin" && curExt.overPinZone) ||
+        (curDrag?.active && curDrag.sourceItem.section !== "pinned" && curDrag.overPinnedZone)
+          ? 1
+          : 0;
+
+      if (p.reduceMotion) {
+        dragSourcePresenceRef.current = { value: sourcePresenceTarget, vel: 0 };
+        externalGapOpenRef.current = { value: extGapTarget, vel: 0 };
+        capsuleSpanRef.current = { value: 0, vel: 0 };
+      } else {
+        const [pVal, pVel, pMoved] = stepSpring(
+          dragSourcePresenceRef.current.value,
+          dragSourcePresenceRef.current.vel,
+          sourcePresenceTarget,
+          resizeK,
+          resizeC,
+          h,
+          steps,
+          0.001
+        );
+        dragSourcePresenceRef.current = { value: pVal, vel: pVel };
+        if (pMoved) anyMoving = true;
+
+        const [gVal, gVel, gMoved] = stepSpring(
+          externalGapOpenRef.current.value,
+          externalGapOpenRef.current.vel,
+          extGapTarget,
+          gapK,
+          gapC,
+          h,
+          steps,
+          0.001
+        );
+        externalGapOpenRef.current = { value: gVal, vel: gVel };
+        if (gMoved) anyMoving = true;
+
+        const [cVal, cVel, cMoved] = stepSpring(
+          capsuleSpanRef.current.value,
+          capsuleSpanRef.current.vel,
+          0,
+          resizeK,
+          resizeC,
+          h,
+          steps,
+          0.015
+        );
+        capsuleSpanRef.current = { value: cVal, vel: cVel };
+        if (cMoved) anyMoving = true;
+      }
+
+      // 2. Compute drag target layout shifts for all slots & separators
+      const dragMode: "none" | "reorder-pinned" | "promote-running" | "external-pin" =
+        curDrag?.active
+          ? curDrag.sourceItem.section === "pinned"
+            ? "reorder-pinned"
+            : curDrag.overPinnedZone
+              ? "promote-running"
+              : "none"
+          : curExt.active && curExt.phase === "app-pin"
+            ? "external-pin"
+            : "none";
+
+      const dragTargetIndex =
+        curDrag?.active ? curDrag.targetPinnedIndex : curExt.active ? curExt.targetPinnedIndex : 0;
+
+      const dragShifts = computeDockDragShifts({
+        entries: p.entries,
+        baseSize: p.baseSize,
+        mode: dragMode,
+        sourceSlotId: curDrag?.active ? curDrag.sourceSlotId : null,
+        targetPinnedIndex: dragTargetIndex,
+        sourcePresence: dragSourcePresenceRef.current.value,
+        insertGapOpen: externalGapOpenRef.current.value,
+      });
+
+      const pinnedRestCenters: number[] = [];
+      for (const { item } of itemEntries) {
+        if (item.section === "pinned") {
+          pinnedRestCenters.push(restCenters.get(item.slotId) ?? 0);
+        }
+      }
 
       const frameSizes = new Map<string, number>();
 
@@ -609,7 +1185,7 @@ export function DockBar({
         const st = getMotion(item.slotId, p.baseSize);
         const restCenter = restCenters.get(item.slotId) ?? 0;
         const dist = focusOffset === null ? null : focusOffset - restCenter;
-        const isDraggingThis = dragRef.current?.active && dragRef.current.sourceSlotId === item.slotId;
+        const isDraggingThis = Boolean(curDrag?.active && curDrag.sourceSlotId === item.slotId);
 
         const scaleTarget =
           isDraggingThis || focusOffset === null
@@ -646,7 +1222,7 @@ export function DockBar({
           st.hopping = false;
         } else {
           for (let s = 0; s < steps; s += 1) {
-            st.velocity = (st.velocity + h * k * (targetSize - st.size)) / (1 + h * c + h * h * k);
+            st.velocity = (st.velocity + h * magK * (targetSize - st.size)) / (1 + h * magC + h * h * magK);
             st.size += st.velocity * h;
             if (!st.hopping && st.size < p.baseSize) {
               st.size = p.baseSize;
@@ -675,111 +1251,171 @@ export function DockBar({
           anyMoving = true;
         }
         if (st.hopping) anyMoving = true;
+        frameSizes.set(item.slotId, Math.max(p.baseSize, st.size));
 
-        const safeSize = Math.max(p.baseSize, st.size);
-        frameSizes.set(item.slotId, safeSize);
-      }
+        // 3. Per-slot drag / FLIP layoutShift, crossOffset, extraScale, opacity
+        if (isDraggingThis && curDrag) {
+          const dragMain = p.vertical ? curDrag.currentY : curDrag.currentX;
+          const desiredCenterOffset = dragMain - capCenter - curDrag.grabMainOffset;
+          const rawCrossLift = toCrossLift(
+            curDrag.currentX - curDrag.startX,
+            curDrag.currentY - curDrag.startY,
+            p.position
+          );
+          const removeThreshold = Math.max(44, Math.round(p.baseSize * 0.78));
+          const { visualCrossLiftPx, liftProgress } = computeDragVisualCrossOffset({
+            rawCrossLiftPx: rawCrossLift,
+            removeThresholdPx: removeThreshold,
+            railDeadzonePx: MOTION_TIMINGS.dockDrag.railCrossDeadzonePx,
+            railDamping: MOTION_TIMINGS.dockDrag.railCrossDamping,
+            railLiftPx: MOTION_TIMINGS.dockDrag.railLiftPx,
+          });
 
-      const xform = computeDockMagnificationShifts(p.entries, p.baseSize, restOuterSpan, frameSizes);
-      totalDeltaRef.current = xform.totalDelta;
-      lastFrameSizesRef.current = frameSizes;
-      lastXformRef.current = xform;
+          let finalMainOffset = desiredCenterOffset;
+          if (item.section === "pinned" && pinnedRestCenters.length > 0) {
+            const minRail = pinnedRestCenters[0]! - 10;
+            const maxRail = pinnedRestCenters[pinnedRestCenters.length - 1]! + 10;
+            const clampedRail =
+              desiredCenterOffset < minRail
+                ? minRail + (desiredCenterOffset - minRail) * 0.25
+                : desiredCenterOffset > maxRail
+                  ? maxRail + (desiredCenterOffset - maxRail) * 0.25
+                  : desiredCenterOffset;
+            finalMainOffset = clampedRail + (desiredCenterOffset - clampedRail) * liftProgress;
+          }
 
-      // Apply pure GPU transforms (translate3d / scale) with zero DOM width/height mutations
-      let maxTopRise = 0;
-      for (const { item } of itemEntries) {
-        const node = itemRefs.current.get(item.slotId);
-        if (!node) continue;
-        const st = getMotion(item.slotId, p.baseSize);
-        const safeSize = frameSizes.get(item.slotId) ?? p.baseSize;
-        const scale = safeSize / p.baseSize;
-        const shift = xform.itemShifts.get(item.slotId) ?? 0;
-        const archLift = computeDockMagnificationArchLift(safeSize, p.baseSize);
-        const totalCrossLift = archLift + st.lift;
-        const topRise = Math.max(0, safeSize - p.baseSize) + totalCrossLift;
-        if (topRise > maxTopRise) maxTopRise = topRise;
+          // Clamp cross-lift gently inside viewport so the Remove pill stays visible
+          const maxUpwardInViewport =
+            p.position === "bottom"
+              ? Math.max(removeThreshold + 28, capRect.top + DOCK_METRICS.capsulePaddingY - 40)
+              : p.position === "left"
+                ? Math.max(removeThreshold + 28, window.innerWidth - (capRect.left + capRect.width) - 40)
+                : Math.max(removeThreshold + 28, capRect.left - 40);
+          const clampedCross = Math.max(-10, Math.min(maxUpwardInViewport, visualCrossLiftPx));
 
-        node.style.transform =
-          Math.abs(shift) < 0.02
-            ? ""
-            : p.vertical
-              ? `translate3d(0, ${shift.toFixed(2)}px, 0)`
-              : `translate3d(${shift.toFixed(2)}px, 0, 0)`;
-
-        const tile = node.querySelector<HTMLElement>(".gg-dock-tile");
-        if (tile) {
-          if (p.position === "bottom") {
-            tile.style.transform = `translate3d(-50%, ${-totalCrossLift.toFixed(2)}px, 0) scale(${scale.toFixed(4)})`;
-          } else if (p.position === "left") {
-            tile.style.transform = `translate3d(${totalCrossLift.toFixed(2)}px, -50%, 0) scale(${scale.toFixed(4)})`;
+          st.layoutShift = finalMainOffset - restCenter;
+          st.layoutShiftVel = 0;
+          st.crossOffset = clampedCross;
+          st.crossOffsetVel = 0;
+          st.extraScale =
+            MOTION_TIMINGS.dockDrag.railScale +
+            (MOTION_TIMINGS.dockDrag.liftedScale - MOTION_TIMINGS.dockDrag.railScale) * liftProgress;
+          st.extraScaleVel = 0;
+          st.opacity = 1;
+        } else {
+          const targetLayoutShift = dragShifts.itemTargetShifts.get(item.slotId) ?? 0;
+          if (p.reduceMotion) {
+            st.layoutShift = targetLayoutShift;
+            st.layoutShiftVel = 0;
+            st.crossOffset = 0;
+            st.crossOffsetVel = 0;
+            st.extraScale = 1;
+            st.extraScaleVel = 0;
+            st.opacity = 1;
           } else {
-            tile.style.transform = `translate3d(${-totalCrossLift.toFixed(2)}px, -50%, 0) scale(${scale.toFixed(4)})`;
+            const [ls, lsv, lsMoved] = stepSpring(
+              st.layoutShift,
+              st.layoutShiftVel,
+              targetLayoutShift,
+              reorderK,
+              reorderC,
+              h,
+              steps,
+              0.015
+            );
+            st.layoutShift = ls;
+            st.layoutShiftVel = lsv;
+            if (lsMoved) anyMoving = true;
+
+            const [co, cov, coMoved] = stepSpring(
+              st.crossOffset,
+              st.crossOffsetVel,
+              0,
+              reorderK,
+              reorderC,
+              h,
+              steps,
+              0.015
+            );
+            st.crossOffset = co;
+            st.crossOffsetVel = cov;
+            if (coMoved) anyMoving = true;
+
+            const [es, esv, esMoved] = stepSpring(
+              st.extraScale,
+              st.extraScaleVel,
+              1,
+              reorderK,
+              reorderC,
+              h,
+              steps,
+              0.001
+            );
+            st.extraScale = es;
+            st.extraScaleVel = esv;
+            if (esMoved) anyMoving = true;
+
+            if (st.opacity < 0.999) {
+              st.opacity = Math.min(1, st.opacity + dt * 6.5);
+              if (st.opacity < 0.999) anyMoving = true;
+              else st.opacity = 1;
+            }
           }
         }
       }
 
-      for (const [sepId, sepShift] of xform.separatorShifts) {
-        const sepNode = separatorRefs.current.get(sepId);
-        if (!sepNode) continue;
-        sepNode.style.transform =
-          Math.abs(sepShift) < 0.02
-            ? ""
-            : p.vertical
-              ? `translate3d(0, ${sepShift.toFixed(2)}px, 0)`
-              : `translate3d(${sepShift.toFixed(2)}px, 0, 0)`;
-      }
-
-      const backingNode = backingRef.current;
-      if (backingNode) {
-        if (xform.totalDelta < 0.02) {
-          backingNode.style.left = "0px";
-          backingNode.style.right = "0px";
-          backingNode.style.top = "0px";
-          backingNode.style.bottom = "0px";
-          backingNode.style.transform = "";
-        } else if (p.vertical) {
-          const expand = `${(-xform.totalDelta * 0.5).toFixed(2)}px`;
-          backingNode.style.top = expand;
-          backingNode.style.bottom = expand;
-          backingNode.style.left = "0px";
-          backingNode.style.right = "0px";
-          backingNode.style.transform = "";
+      // 4. Step separator layout shifts
+      for (const e of p.entries) {
+        if (e.type !== "separator") continue;
+        const sepSpring = getSepSpring(e.id);
+        const sepTarget = dragShifts.separatorTargetShifts.get(e.id) ?? 0;
+        if (p.reduceMotion) {
+          sepSpring.value = sepTarget;
+          sepSpring.vel = 0;
         } else {
-          const expand = `${(-xform.totalDelta * 0.5).toFixed(2)}px`;
-          backingNode.style.left = expand;
-          backingNode.style.right = expand;
-          backingNode.style.top = "0px";
-          backingNode.style.bottom = "0px";
-          backingNode.style.transform = "";
+          const [sv, sw, sMoved] = stepSpring(
+            sepSpring.value,
+            sepSpring.vel,
+            sepTarget,
+            reorderK,
+            reorderC,
+            h,
+            steps,
+            0.015
+          );
+          sepSpring.value = sv;
+          sepSpring.vel = sw;
+          if (sMoved) anyMoving = true;
         }
       }
 
-      const hitShieldNode = hitShieldRef.current;
-      if (hitShieldNode) {
-        if (effectiveInside && (xform.totalDelta > 0.05 || maxTopRise > 0.5)) {
-          const thicknessPx = p.baseSize + DOCK_METRICS.capsulePaddingY + 11;
-          const mainScale = restOuterSpan > 0 ? (restOuterSpan + xform.totalDelta + 12) / restOuterSpan : 1;
-          const crossScale = thicknessPx > 0 ? (thicknessPx + maxTopRise + 10) / thicknessPx : 1;
-          hitShieldNode.style.transform = p.vertical
-            ? `scale3d(${crossScale.toFixed(4)}, ${mainScale.toFixed(4)}, 1)`
-            : `scale3d(${mainScale.toFixed(4)}, ${crossScale.toFixed(4)}, 1)`;
-        } else {
-          hitShieldNode.style.transform = "";
-        }
-      }
+      const magXform = computeDockMagnificationShifts(p.entries, p.baseSize, restOuterSpan, frameSizes);
+      lastFrameSizesRef.current = frameSizes;
+      lastXformRef.current = magXform;
 
-      if (pointerPosRef.current.inside && !dragRef.current?.active && !p.hasActiveMenu) {
+      const combinedDelta = applyDomTransforms(
+        p,
+        restCenters,
+        separatorRestCenters,
+        restOuterSpan,
+        frameSizes,
+        magXform,
+        dragShifts.spanDelta
+      );
+      totalDeltaRef.current = combinedDelta;
+
+      if (pointerPosRef.current.inside && !dragLock && !p.hasActiveMenu) {
         if (effectiveInside) {
           const postHover = resolveHoveredDockSlot({
             entries: p.entries,
             restCenters,
             separatorRestCenters,
-            itemShifts: xform.itemShifts,
-            separatorShifts: xform.separatorShifts,
+            itemShifts: magXform.itemShifts,
+            separatorShifts: magXform.separatorShifts,
             itemSizes: frameSizes,
             baseSize: p.baseSize,
             restOuterSpan,
-            totalDelta: xform.totalDelta,
+            totalDelta: magXform.totalDelta,
             pointerOffsetPx: rawOffset,
             inwardCrossPastCapsulePx,
           });
@@ -787,22 +1423,82 @@ export function DockBar({
         } else {
           setHoveredSlotSync(null);
         }
+      } else if (dragLock) {
+        setHoveredSlotSync(null);
       }
+
       if (hoveredSlotIdRef.current) {
         syncHoverPillPosition(hoveredSlotIdRef.current);
       }
 
-      const deltaChanged = Math.abs(xform.totalDelta - lastReportedDeltaRef.current) > 0.01;
+      const deltaChanged = Math.abs(combinedDelta - lastReportedDeltaRef.current) > 0.01;
       if (
         (onClickThroughRectsChange || onGlassCapsuleRectChange) &&
         (anyMoving || pointerPosRef.current.inside || deltaChanged)
       ) {
-        lastReportedDeltaRef.current = xform.totalDelta;
-        reportRegions(xform.totalDelta);
+        lastReportedDeltaRef.current = combinedDelta;
+        reportRegions(combinedDelta);
       }
 
       if (anyMoving) {
         rafRef.current = requestAnimationFrame(tick);
+      }
+    };
+
+    const syncTransformsNow = () => {
+      if (!alive) return;
+      const p = latestPropsRef.current;
+      const { restCenters, separatorRestCenters, restOuterSpan } = computeDockRestCenters(
+        p.entries,
+        p.baseSize
+      );
+      const frameSizes = new Map<string, number>();
+      for (const entry of p.entries) {
+        if (entry.type !== "item") continue;
+        const st = getMotion(entry.item.slotId, p.baseSize);
+        if (st.size < p.baseSize) st.size = p.baseSize;
+        frameSizes.set(entry.item.slotId, Math.max(p.baseSize, st.size));
+      }
+
+      const curDrag = dragRef.current;
+      const curExt = externalDragRef.current;
+      const dragMode: "none" | "reorder-pinned" | "promote-running" | "external-pin" =
+        curDrag?.active
+          ? curDrag.sourceItem.section === "pinned"
+            ? "reorder-pinned"
+            : curDrag.overPinnedZone
+              ? "promote-running"
+              : "none"
+          : curExt.active && curExt.phase === "app-pin"
+            ? "external-pin"
+            : "none";
+      const dragShifts = computeDockDragShifts({
+        entries: p.entries,
+        baseSize: p.baseSize,
+        mode: dragMode,
+        sourceSlotId: curDrag?.active ? curDrag.sourceSlotId : null,
+        targetPinnedIndex: curDrag?.active ? curDrag.targetPinnedIndex : curExt.targetPinnedIndex,
+        sourcePresence: dragSourcePresenceRef.current.value,
+        insertGapOpen: externalGapOpenRef.current.value,
+      });
+
+      const magXform = computeDockMagnificationShifts(p.entries, p.baseSize, restOuterSpan, frameSizes);
+      lastFrameSizesRef.current = frameSizes;
+      lastXformRef.current = magXform;
+
+      const combinedDelta = applyDomTransforms(
+        p,
+        restCenters,
+        separatorRestCenters,
+        restOuterSpan,
+        frameSizes,
+        magXform,
+        dragShifts.spanDelta
+      );
+      totalDeltaRef.current = combinedDelta;
+      lastReportedDeltaRef.current = combinedDelta;
+      if (hoveredSlotIdRef.current) {
+        syncHoverPillPosition(hoveredSlotIdRef.current);
       }
     };
 
@@ -812,11 +1508,13 @@ export function DockBar({
       rafRef.current = requestAnimationFrame(tick);
     };
 
+    syncTransformsNowRef.current = syncTransformsNow;
     wakeRef.current = wake;
     wake();
 
     return () => {
       alive = false;
+      syncTransformsNowRef.current = null;
       wakeRef.current = null;
       if (rafRef.current) {
         cancelAnimationFrame(rafRef.current);
@@ -828,7 +1526,7 @@ export function DockBar({
   // Wake animation loop whenever inputs or settings change
   useEffect(() => {
     wakeRef.current?.();
-  }, [entries, settings, launchingSlotIds, flashingSlotIds, dragState?.active]);
+  }, [entries, settings, launchingSlotIds, flashingSlotIds, dragUi, externalDragActive]);
 
   // Sync live companion backdrop blur while sliding in and reset hover state when hidden
   const prevHiddenRef = useRef<boolean>(isDockHidden);
@@ -886,11 +1584,11 @@ export function DockBar({
     return () => {
       stopLoop();
     };
-  }, [isDockHidden, onGlassCapsuleRectChange, reduceMotion, reportRegions]);
+  }, [isDockHidden, onGlassCapsuleRectChange, reduceMotion, reportRegions, setHoveredSlotSync]);
 
   useEffect(() => {
-    onDraggingChange?.(Boolean(dragState?.active));
-  }, [dragState?.active, onDraggingChange]);
+    onDraggingChange?.(isAnyDragActive);
+  }, [isAnyDragActive, onDraggingChange]);
 
   // Auto-hide hover reveal management (sandbox + native)
   useEffect(() => {
@@ -898,7 +1596,7 @@ export function DockBar({
       setAutoHideVisible(true);
       return;
     }
-    if (edgeRevealActive || hoveredSlotId || activeMenu || dragState?.active) {
+    if (edgeRevealActive || hoveredSlotId || activeMenu || isAnyDragActive) {
       if (hideTimerRef.current !== null) {
         window.clearTimeout(hideTimerRef.current);
         hideTimerRef.current = null;
@@ -918,26 +1616,170 @@ export function DockBar({
         hideTimerRef.current = null;
       }
     };
-  }, [activeMenu, dragState?.active, edgeRevealActive, hoveredSlotId, isHiddenMode]);
+  }, [activeMenu, edgeRevealActive, hoveredSlotId, isAnyDragActive, isHiddenMode]);
 
-  // Tauri native file drop listener
+  // Shared helper for finding document drop slot (live visual center + size)
+  const findFileDropSlotAtPoint = useCallback((clientX: number, clientY: number): DockSlotItem | null => {
+    const p = latestPropsRef.current;
+    const capRect = restCapRectRef.current ?? measureRestCapsuleRect();
+    if (!capRect) return null;
+    const { restCenters } = computeDockRestCenters(p.entries, p.baseSize);
+    const capCenterMain = p.vertical
+      ? capRect.top + capRect.height / 2
+      : capRect.left + capRect.width / 2;
+    const pointerMain = p.vertical ? clientY : clientX;
+    const pointerCross = p.vertical ? clientX : clientY;
+    const capCrossMin = p.vertical ? capRect.left - 18 : capRect.top - 22;
+    const capCrossMax = p.vertical
+      ? capRect.left + capRect.width + 18
+      : capRect.top + capRect.height + 14;
+    if (pointerCross < capCrossMin || pointerCross > capCrossMax) return null;
+
+    for (const entry of p.entries) {
+      if (entry.type !== "item") continue;
+      const rc = restCenters.get(entry.item.slotId);
+      if (rc === undefined) continue;
+      const st = motionMapRef.current.get(entry.item.slotId);
+      const magShift = lastXformRef.current.itemShifts.get(entry.item.slotId) ?? 0;
+      const center = capCenterMain + rc + magShift + (st?.layoutShift ?? 0);
+      const sz = lastFrameSizesRef.current.get(entry.item.slotId) ?? p.baseSize;
+      if (Math.abs(pointerMain - center) <= sz * 0.5 + 6) {
+        return entry.item;
+      }
+    }
+    return null;
+  }, [measureRestCapsuleRect]);
+
+  const filterUnpinnedResolvedApps = useCallback((apps: ResolvedDropApp[]): ResolvedDropApp[] => {
+    const p = latestPropsRef.current;
+    const currentPinned = p.entries
+      .filter((e): e is { type: "item"; item: DockSlotItem } => e.type === "item" && e.item.section === "pinned")
+      .map((e) => e.item);
+    const seen: ResolvedDropApp[] = [];
+    for (const app of apps) {
+      if (!app.isPinnableApp) continue;
+      if (
+        currentPinned.some((pin) =>
+          matchesExactPinRecord(
+            { exePath: pin.exePath, aumid: pin.aumid, args: pin.args },
+            { exePath: app.exePath, aumid: app.aumid, args: app.args }
+          )
+        )
+      ) {
+        continue;
+      }
+      if (
+        seen.some((prev) =>
+          matchesExactPinRecord(
+            { exePath: prev.exePath, aumid: prev.aumid, args: prev.args },
+            { exePath: app.exePath, aumid: app.aumid, args: app.args }
+          )
+        )
+      ) {
+        continue;
+      }
+      seen.push(app);
+    }
+    return seen;
+  }, []);
+
+  const isPointInExternalCapsuleBand = useCallback(
+    (clientX: number, clientY: number, capRect: { left: number; top: number; width: number; height: number } | null): boolean => {
+      if (!capRect) return false;
+      const backingRaw = backingRef.current?.getBoundingClientRect();
+      const visualLeft = backingRaw && backingRaw.width > 0 ? Math.min(capRect.left, backingRaw.left) : capRect.left;
+      const visualRight =
+        backingRaw && backingRaw.width > 0
+          ? Math.max(capRect.left + capRect.width, backingRaw.right)
+          : capRect.left + capRect.width;
+      const visualTop = backingRaw && backingRaw.height > 0 ? Math.min(capRect.top, backingRaw.top) : capRect.top;
+      const visualBottom =
+        backingRaw && backingRaw.height > 0
+          ? Math.max(capRect.top + capRect.height, backingRaw.bottom)
+          : capRect.top + capRect.height;
+
+      return (
+        clientX >= visualLeft - 28 &&
+        clientX <= visualRight + 28 &&
+        clientY >= visualTop - 30 &&
+        clientY <= visualBottom + 24
+      );
+    },
+    []
+  );
+
+  const evaluateExternalDragPoint = useCallback(
+    (clientX: number, clientY: number) => {
+      const ext = externalDragRef.current;
+      ext.pointerX = clientX;
+      ext.pointerY = clientY;
+      if (!ext.active) return;
+
+      const p = latestPropsRef.current;
+      const capRect = restCapRectRef.current ?? measureRestCapsuleRect();
+      if (!capRect) return;
+
+      const inCapsuleBand = isPointInExternalCapsuleBand(clientX, clientY, capRect);
+
+      if (ext.phase === "app-pin") {
+        setDropTargetSlotId(null);
+
+        // If inspection confirmed all dropped apps are already pinned, don't open a gap
+        if (ext.inspectionResolved && ext.hasAnyPinnableApp && ext.resolvedNewApps.length === 0) {
+          ext.overPinZone = false;
+          wakeRef.current?.();
+          return;
+        }
+
+        const { restCenters } = computeDockRestCenters(p.entries, p.baseSize);
+        const capCenterMain = p.vertical
+          ? capRect.top + capRect.height / 2
+          : capRect.left + capRect.width / 2;
+        const pointerMain = p.vertical ? clientY : clientX;
+        const pointerCenterOffset = pointerMain - capCenterMain;
+
+        // Exclude Trash end of Dock from pin-insertion zone
+        const trashRest = restCenters.get(TRASH_SLOT_ID);
+        const trashBoundary =
+          trashRest !== undefined ? trashRest - p.baseSize * 0.55 : Number.POSITIVE_INFINITY;
+
+        if (inCapsuleBand && pointerCenterOffset < trashBoundary) {
+          const pinnedRestCenters: number[] = [];
+          for (const e of p.entries) {
+            if (e.type === "item" && e.item.section === "pinned") {
+              pinnedRestCenters.push(restCenters.get(e.item.slotId) ?? 0);
+            }
+          }
+          const slotPitch = p.baseSize + DOCK_METRICS.capsuleGap;
+          ext.overPinZone = true;
+          ext.targetPinnedIndex = computeDragTargetPinnedIndex({
+            pinnedRestCenters,
+            pointerCenterOffset,
+            slotPitch,
+            currentTargetIndex: ext.targetPinnedIndex,
+            mode: "insert",
+            hysteresisRatio: 0.06,
+          });
+        } else {
+          ext.overPinZone = false;
+        }
+        wakeRef.current?.();
+        return;
+      }
+
+      ext.overPinZone = false;
+      const hit = findFileDropSlotAtPoint(clientX, clientY);
+      setDropTargetSlotId(hit && hit.kind !== "trash" ? hit.slotId : null);
+      wakeRef.current?.();
+    },
+    [findFileDropSlotAtPoint, isPointInExternalCapsuleBand, measureRestCapsuleRect]
+  );
+
+  // Tauri native file & app shortcut drag-drop listener
   useEffect(() => {
     if (!bridge.isNative) return;
     let alive = true;
     let unlisten: (() => void) | null = null;
-
-    const findSlotAtPoint = (clientX: number, clientY: number): DockSlotItem | null => {
-      for (const entry of latestPropsRef.current.entries) {
-        if (entry.type !== "item") continue;
-        const el = itemRefs.current.get(entry.item.slotId);
-        if (!el) continue;
-        const r = el.getBoundingClientRect();
-        if (clientX >= r.left - 6 && clientX <= r.right + 6 && clientY >= r.top - 16 && clientY <= r.bottom + 6) {
-          return entry.item;
-        }
-      }
-      return null;
-    };
 
     void bridge
       .onNativeFileDrop((ev) => {
@@ -945,20 +1787,134 @@ export function DockBar({
         const dpr = window.devicePixelRatio || 1;
         const cx = ev.x / dpr;
         const cy = ev.y / dpr;
+        const ext = externalDragRef.current;
+
         if (ev.phase === "leave") {
+          ext.generation += 1;
+          ext.active = false;
+          ext.overPinZone = false;
+          ext.paths = [];
+          ext.inspectPromise = null;
+          ext.inspectionResolved = false;
+          ext.resolvedNewApps = [];
+          ext.hasAnyPinnableApp = false;
+          setExternalDragActive(false);
           setDropTargetSlotId(null);
+          wakeRef.current?.();
           return;
         }
-        const hit = findSlotAtPoint(cx, cy);
-        if (ev.phase === "enter" || ev.phase === "over") {
-          setDropTargetSlotId(hit && hit.kind !== "trash" ? hit.slotId : null);
-          return;
-        }
-        if (ev.phase === "drop") {
-          setDropTargetSlotId(null);
-          if (hit && hit.kind !== "trash" && ev.paths.length > 0) {
-            onDropFiles(hit, ev.paths);
+
+        if (ev.phase === "enter") {
+          const nextGen = ext.generation + 1;
+          const tentativeAppPin = ev.paths.some(isLikelyPinnableAppPath);
+          const inspectPromise =
+            ev.paths.length > 0 ? bridge.inspectDropPaths(ev.paths).catch(() => [] as ResolvedDropApp[]) : null;
+
+          ext.generation = nextGen;
+          ext.active = true;
+          ext.phase = tentativeAppPin ? "app-pin" : "file-open";
+          ext.paths = ev.paths;
+          ext.inspectPromise = inspectPromise;
+          ext.inspectionResolved = false;
+          ext.resolvedNewApps = [];
+          ext.hasAnyPinnableApp = tentativeAppPin;
+          ext.overPinZone = false;
+          setExternalDragActive(true);
+          setHoveredSlotSync(null);
+          setAutoHideVisible(true);
+          evaluateExternalDragPoint(cx, cy);
+
+          if (inspectPromise) {
+            void inspectPromise.then((resolved) => {
+              if (!alive || externalDragRef.current.generation !== nextGen) return;
+              externalDragRef.current.inspectPromise = null;
+              externalDragRef.current.inspectionResolved = true;
+              const anyPinnable = resolved.some((r) => r.isPinnableApp);
+              const pinnableNew = filterUnpinnedResolvedApps(resolved);
+              externalDragRef.current.hasAnyPinnableApp = anyPinnable;
+              externalDragRef.current.resolvedNewApps = pinnableNew;
+              externalDragRef.current.phase = anyPinnable ? "app-pin" : "file-open";
+              evaluateExternalDragPoint(
+                externalDragRef.current.pointerX,
+                externalDragRef.current.pointerY
+              );
+            });
           }
+          return;
+        }
+
+        if (ev.phase === "over") {
+          if (!ext.active) {
+            ext.active = true;
+            setExternalDragActive(true);
+          }
+          setAutoHideVisible(true);
+          evaluateExternalDragPoint(cx, cy);
+          return;
+        }
+
+        if (ev.phase === "drop") {
+          const dropGen = ext.generation;
+          const dropPaths = ev.paths.length > 0 ? ev.paths : ext.paths;
+          const pendingInspect =
+            ext.inspectPromise ??
+            (dropPaths.length > 0
+              ? bridge.inspectDropPaths(dropPaths).catch(() => [] as ResolvedDropApp[])
+              : Promise.resolve([] as ResolvedDropApp[]));
+          const fallbackTargetIdx = ext.targetPinnedIndex;
+
+          void pendingInspect.then((resolved) => {
+            if (!alive) return;
+            if (externalDragRef.current.generation !== dropGen && externalDragRef.current.active) {
+              return;
+            }
+            const anyPinnable = resolved.some((r) => r.isPinnableApp);
+            const pinnableNew = filterUnpinnedResolvedApps(resolved);
+
+            const p = latestPropsRef.current;
+            const capRect = restCapRectRef.current ?? measureRestCapsuleRect();
+            const dropInCapsuleBand = isPointInExternalCapsuleBand(cx, cy, capRect);
+            const { restCenters } = computeDockRestCenters(p.entries, p.baseSize);
+            const trashRest = restCenters.get(TRASH_SLOT_ID);
+            const capCenterMain = capRect
+              ? p.vertical
+                ? capRect.top + capRect.height / 2
+                : capRect.left + capRect.width / 2
+              : 0;
+            const pointerOffset = (p.vertical ? cy : cx) - capCenterMain;
+            const overTrash = trashRest !== undefined && pointerOffset >= trashRest - p.baseSize * 0.55;
+
+            externalDragRef.current.generation += 1;
+            externalDragRef.current.active = false;
+            externalDragRef.current.overPinZone = false;
+            externalDragRef.current.paths = [];
+            externalDragRef.current.inspectPromise = null;
+            externalDragRef.current.inspectionResolved = false;
+            externalDragRef.current.resolvedNewApps = [];
+            externalDragRef.current.hasAnyPinnableApp = false;
+            setExternalDragActive(false);
+            setDropTargetSlotId(null);
+
+            if (anyPinnable) {
+              // Pin external app(s) WITHOUT launching; never fall through to onDropFiles
+              if (pinnableNew.length > 0 && dropInCapsuleBand && !overTrash) {
+                for (const app of pinnableNew) {
+                  const key = canonicalAppKey(app.exePath, app.aumid);
+                  if (key) cameFromExternalDropKeysRef.current.add(key);
+                  if (app.id) cameFromExternalDropKeysRef.current.add(`pin:${app.id}`);
+                }
+                onPinExternalApps?.(pinnableNew, fallbackTargetIdx);
+              }
+              wakeRef.current?.();
+              return;
+            }
+
+            const hit = findFileDropSlotAtPoint(cx, cy);
+            if (hit && hit.kind !== "trash" && dropPaths.length > 0) {
+              onDropFiles(hit, dropPaths);
+            }
+            wakeRef.current?.();
+          });
         }
       })
       .then((fn) => {
@@ -970,35 +1926,19 @@ export function DockBar({
       alive = false;
       if (unlisten) unlisten();
     };
-  }, [bridge, onDropFiles]);
+  }, [
+    bridge,
+    evaluateExternalDragPoint,
+    filterUnpinnedResolvedApps,
+    findFileDropSlotAtPoint,
+    isPointInExternalCapsuleBand,
+    measureRestCapsuleRect,
+    onDropFiles,
+    onPinExternalApps,
+    setHoveredSlotSync,
+  ]);
 
-  // Pointer drag reorder & drag-out Remove handler
-  const computeTargetPinnedIndex = useCallback(
-    (clientX: number, clientY: number): number => {
-      const pinnedIds = entries
-        .filter((e): e is { type: "item"; item: DockSlotItem } => e.type === "item" && e.item.section === "pinned")
-        .map((e) => e.item.slotId);
-
-      if (pinnedIds.length === 0) return 0;
-      const pointerAxis = vertical ? clientY : clientX;
-      let targetIdx = 0;
-
-      for (let i = 0; i < pinnedIds.length; i += 1) {
-        const sid = pinnedIds[i];
-        if (!sid) continue;
-        const el = itemRefs.current.get(sid);
-        if (!el) continue;
-        const rect = el.getBoundingClientRect();
-        const mid = vertical ? rect.top + rect.height / 2 : rect.left + rect.width / 2;
-        if (pointerAxis > mid) {
-          targetIdx = i + 1;
-        }
-      }
-      return Math.max(0, Math.min(pinnedIds.length, targetIdx));
-    },
-    [entries, vertical]
-  );
-
+  // Pointer drag reorder (smooth horizontal rail without lifting) & drag-out Remove handler
   const handleSlotPointerDown = (
     event: React.PointerEvent<HTMLButtonElement>,
     item: DockSlotItem
@@ -1006,102 +1946,230 @@ export function DockBar({
     if (event.button !== 0 || item.kind === "finder" || item.kind === "trash") return;
     if (activeMenu) onDismissMenu();
 
+    const buttonEl = event.currentTarget;
+    const pointerId = event.pointerId;
     const startX = event.clientX;
     const startY = event.clientY;
+
+    const capRect0 = restCapRectRef.current ?? measureRestCapsuleRect();
+    const { restCenters: restCenters0 } = computeDockRestCenters(entries, baseSize);
+    const capCenterMain0 = capRect0
+      ? vertical
+        ? capRect0.top + capRect0.height / 2
+        : capRect0.left + capRect0.width / 2
+      : 0;
+    const itemRestCenter0 = restCenters0.get(item.slotId) ?? 0;
+    const currentLiveShift0 =
+      (lastXformRef.current.itemShifts.get(item.slotId) ?? 0) +
+      (motionMapRef.current.get(item.slotId)?.layoutShift ?? 0);
+    const pointerMain0 = vertical ? startY : startX;
+    const grabMainOffset = pointerMain0 - capCenterMain0 - (itemRestCenter0 + currentLiveShift0);
+
+    const pinnedList0 = entries
+      .filter((e): e is { type: "item"; item: DockSlotItem } => e.type === "item" && e.item.section === "pinned")
+      .map((e) => e.item);
+    const initialPinnedIndex = Math.max(
+      0,
+      pinnedList0.findIndex((p) => p.slotId === item.slotId)
+    );
+
     const initial: ActiveDragState = {
+      pointerId,
       sourceSlotId: item.slotId,
       sourceItem: item,
       startX,
       startY,
       currentX: startX,
       currentY: startY,
+      grabMainOffset,
       active: false,
-      targetPinnedIndex: 0,
+      targetPinnedIndex: initialPinnedIndex,
+      overPinnedZone: false,
       clearOfDock: false,
     };
     dragRef.current = initial;
 
     const onMove = (ev: PointerEvent) => {
       const cur = dragRef.current;
-      if (!cur) return;
-      const dist = Math.hypot(ev.clientX - cur.startX, ev.clientY - cur.startY);
-      if (!cur.active && dist < 7) return;
+      if (!cur || ev.pointerId !== cur.pointerId) return;
 
-      const capRect = capsuleRef.current?.getBoundingClientRect() ?? {
+      const dist = Math.hypot(ev.clientX - cur.startX, ev.clientY - cur.startY);
+      if (!cur.active && dist < MOTION_TIMINGS.dockDrag.startThresholdPx) return;
+
+      const justActivated = !cur.active;
+      if (justActivated) {
+        try {
+          buttonEl.setPointerCapture(cur.pointerId);
+        } catch {
+          // Pointer capture may not be active in synthetic jsdom tests
+        }
+        cur.active = true;
+      }
+
+      cur.currentX = ev.clientX;
+      cur.currentY = ev.clientY;
+      pointerPosRef.current = { x: ev.clientX, y: ev.clientY, inside: true };
+
+      const p = latestPropsRef.current;
+      const capRect = restCapRectRef.current ?? measureRestCapsuleRect() ?? {
         left: 0,
         top: 0,
-        right: window.innerWidth,
-        bottom: window.innerHeight,
+        width: window.innerWidth,
+        height: window.innerHeight,
       };
+      const capBox = {
+        left: capRect.left,
+        top: capRect.top,
+        right: capRect.left + capRect.width,
+        bottom: capRect.top + capRect.height,
+      };
+
+      const prevClear = cur.clearOfDock;
       const clear =
         item.isPinned && item.kind === "app"
-          ? isDragClearOfDock(ev.clientX, ev.clientY, capRect, position, baseSize)
+          ? isDragClearOfDock(ev.clientX, ev.clientY, capBox, p.position, p.baseSize)
           : false;
-      const targetPinnedIndex = computeTargetPinnedIndex(ev.clientX, ev.clientY);
+      cur.clearOfDock = clear;
 
-      const next: ActiveDragState = {
-        ...cur,
-        active: true,
-        currentX: ev.clientX,
-        currentY: ev.clientY,
-        targetPinnedIndex,
-        clearOfDock: clear,
-      };
-      dragRef.current = next;
-      setDragState(next);
+      const { restCenters } = computeDockRestCenters(p.entries, p.baseSize);
+      const pinnedRestCenters: number[] = [];
+      for (const e of p.entries) {
+        if (e.type === "item" && e.item.section === "pinned") {
+          pinnedRestCenters.push(restCenters.get(e.item.slotId) ?? 0);
+        }
+      }
+      const capCenterMain = p.vertical
+        ? capRect.top + capRect.height / 2
+        : capRect.left + capRect.width / 2;
+      const pointerMain = p.vertical ? ev.clientY : ev.clientX;
+      const pointerCenterOffset = pointerMain - capCenterMain - cur.grabMainOffset;
+      const slotPitch = p.baseSize + DOCK_METRICS.capsuleGap;
+
+      if (item.section === "pinned") {
+        if (!clear) {
+          cur.targetPinnedIndex = computeDragTargetPinnedIndex({
+            pinnedRestCenters,
+            pointerCenterOffset,
+            slotPitch,
+            currentTargetIndex: cur.targetPinnedIndex,
+            mode: "reorder",
+            hysteresisRatio: MOTION_TIMINGS.dockDrag.reorderHysteresisRatio,
+          });
+        }
+        cur.overPinnedZone = false;
+      } else {
+        const finderRest = restCenters.get(p.entries[0]?.type === "item" ? p.entries[0].item.slotId : "") ?? 0;
+        const zoneMin =
+          pinnedRestCenters.length > 0
+            ? pinnedRestCenters[0]! - slotPitch * 0.65
+            : finderRest + slotPitch * 0.35;
+        const zoneMax =
+          pinnedRestCenters.length > 0
+            ? pinnedRestCenters[pinnedRestCenters.length - 1]! + slotPitch * 0.65
+            : finderRest + slotPitch * 1.4;
+        const rawCross = toCrossLift(ev.clientX - cur.startX, ev.clientY - cur.startY, p.position);
+        const removeThreshold = Math.max(44, Math.round(p.baseSize * 0.78));
+        const inZone =
+          pointerCenterOffset >= zoneMin &&
+          pointerCenterOffset <= zoneMax &&
+          rawCross < removeThreshold;
+        cur.overPinnedZone = inZone;
+        if (inZone) {
+          cur.targetPinnedIndex = computeDragTargetPinnedIndex({
+            pinnedRestCenters,
+            pointerCenterOffset,
+            slotPitch,
+            currentTargetIndex: cur.targetPinnedIndex,
+            mode: "insert",
+            hysteresisRatio: MOTION_TIMINGS.dockDrag.reorderHysteresisRatio,
+          });
+        }
+      }
+
+      if (justActivated || prevClear !== clear) {
+        setDragUi({ sourceSlotId: item.slotId, clearOfDock: clear });
+      }
       setHoveredSlotSync(null);
+      wakeRef.current?.();
     };
 
     const onUp = (ev: PointerEvent) => {
+      if (ev.pointerId !== pointerId) return;
       window.removeEventListener("pointermove", onMove);
       window.removeEventListener("pointerup", onUp);
       window.removeEventListener("pointercancel", onUp);
 
+      try {
+        if (buttonEl.hasPointerCapture?.(pointerId)) {
+          buttonEl.releasePointerCapture(pointerId);
+        }
+      } catch {
+        // Ignore release errors when pointer capture was not active
+      }
+
       const cur = dragRef.current;
       dragRef.current = null;
-      setDragState(null);
+      setDragUi(null);
 
       if (!cur || !cur.active) return;
+
       suppressClickSlotRef.current = item.slotId;
       window.setTimeout(() => {
         if (suppressClickSlotRef.current === item.slotId) {
           suppressClickSlotRef.current = null;
         }
-      }, 150);
+      }, 200);
+
+      pointerPosRef.current = { x: ev.clientX, y: ev.clientY, inside: !cur.clearOfDock };
+
+      const p = latestPropsRef.current;
+      const { restCenters } = computeDockRestCenters(p.entries, p.baseSize);
+      const st = motionMapRef.current.get(item.slotId);
+      const restC = restCenters.get(item.slotId) ?? 0;
+      const visualCenterOffset = restC + (st?.layoutShift ?? 0);
+      const visualCrossOffset = st?.crossOffset ?? 0;
+      const visualScale = st?.extraScale ?? 1;
 
       if (cur.clearOfDock && item.isPinned) {
-        onRemovePinned(item, ev.clientX, ev.clientY);
+        const clampedPoofX = Math.max(44, Math.min(window.innerWidth - 44, ev.clientX));
+        const clampedPoofY = Math.max(44, Math.min(window.innerHeight - 44, ev.clientY));
+        recentlyPoofedSlotIdsRef.current.add(item.slotId);
+        onRemovePinned(item, clampedPoofX, clampedPoofY);
+        wakeRef.current?.();
         return;
       }
 
-      // Compute final drop slot index inside pinned section
-      const pinnedCount = entries.filter(
-        (e) => e.type === "item" && e.item.section === "pinned"
-      ).length;
       if (item.section === "pinned") {
-        const fromIdx = entries
+        const currentPinnedIds = p.entries
           .filter((e): e is { type: "item"; item: DockSlotItem } => e.type === "item" && e.item.section === "pinned")
-          .findIndex((e) => e.item.slotId === item.slotId);
-        if (fromIdx >= 0) {
-          const adjusted =
-            cur.targetPinnedIndex > fromIdx
-              ? cur.targetPinnedIndex - 1
-              : cur.targetPinnedIndex;
-          onReorderPinned(item.slotId, Math.max(0, Math.min(pinnedCount - 1, adjusted)));
+          .map((e) => e.item.slotId);
+        const fromIdx = currentPinnedIds.indexOf(item.slotId);
+        const clampedTarget = Math.max(0, Math.min(currentPinnedIds.length - 1, cur.targetPinnedIndex));
+        if (fromIdx >= 0 && clampedTarget !== fromIdx) {
+          pendingDropSettleRef.current = {
+            matchKey: item.slotId,
+            appKey: canonicalAppKey(item.exePath, item.aumid),
+            visualCenterOffset,
+            visualCrossOffset,
+            visualScale,
+          };
+          onReorderPinned(item.slotId, clampedTarget);
         }
-      } else {
-        // Pinning a running/recent app only when dropped inside/near pinned area (not clear of dock)
-        const capRect = capsuleRef.current?.getBoundingClientRect();
-        if (
-          capRect &&
-          ev.clientX >= capRect.left - 18 &&
-          ev.clientX <= capRect.right + 18 &&
-          ev.clientY >= capRect.top - 24 &&
-          ev.clientY <= capRect.bottom + 24
-        ) {
-          onReorderPinned(item.slotId, cur.targetPinnedIndex);
-        }
+        wakeRef.current?.();
+        return;
       }
+
+      if (cur.overPinnedZone) {
+        pendingDropSettleRef.current = {
+          matchKey: null,
+          appKey: canonicalAppKey(item.exePath, item.aumid),
+          visualCenterOffset,
+          visualCrossOffset,
+          visualScale,
+        };
+        onReorderPinned(item.slotId, cur.targetPinnedIndex);
+      }
+      wakeRef.current?.();
     };
 
     window.addEventListener("pointermove", onMove);
@@ -1128,7 +2196,7 @@ export function DockBar({
       window.clearTimeout(revealTimerRef.current);
       revealTimerRef.current = null;
     }
-    if (isHiddenMode && !pointerPosRef.current.inside && !dragRef.current?.active && !activeMenu) {
+    if (isHiddenMode && !pointerPosRef.current.inside && !isAnyDragActive && !activeMenu) {
       if (hideTimerRef.current !== null) window.clearTimeout(hideTimerRef.current);
       hideTimerRef.current = window.setTimeout(() => {
         hideTimerRef.current = null;
@@ -1137,22 +2205,182 @@ export function DockBar({
     }
   };
 
-  const pinnedItems = useMemo(
-    () =>
-      entries
-        .filter((e): e is { type: "item"; item: DockSlotItem } => e.type === "item" && e.item.section === "pinned")
-        .map((e) => e.item),
-    [entries]
-  );
+  // Browser sandbox HTML5 external drag-and-drop handlers (app pinning + file drop)
+  const handleCapsuleDragEnter = (ev: React.DragEvent<HTMLDivElement>) => {
+    if (bridge.isNative) return;
+    ev.preventDefault();
+    html5DragDepthRef.current += 1;
+    const types = Array.from(ev.dataTransfer?.types ?? []);
+    const isAppDrag = types.includes("text/ggshell-app-path");
+    const ext = externalDragRef.current;
+    if (!ext.active) {
+      ext.generation += 1;
+      ext.active = true;
+      ext.phase = isAppDrag ? "app-pin" : "file-open";
+      ext.hasAnyPinnableApp = isAppDrag;
+      ext.resolvedNewApps = [];
+      ext.inspectPromise = null;
+      ext.inspectionResolved = false;
+      ext.overPinZone = false;
+      setExternalDragActive(true);
+      setHoveredSlotSync(null);
+      setAutoHideVisible(true);
+    } else if (isAppDrag) {
+      ext.phase = "app-pin";
+      ext.hasAnyPinnableApp = true;
+    }
+    evaluateExternalDragPoint(ev.clientX, ev.clientY);
+  };
 
-  // Determine where a drag gap should open inside the pinned list
-  const dragGapSlotIndex =
-    dragState?.active && !dragState.clearOfDock ? dragState.targetPinnedIndex : null;
+  const handleCapsuleDragOver = (ev: React.DragEvent<HTMLDivElement>) => {
+    if (bridge.isNative) return;
+    ev.preventDefault();
+    const types = Array.from(ev.dataTransfer?.types ?? []);
+    const isAppDrag = types.includes("text/ggshell-app-path");
+    const ext = externalDragRef.current;
+    if (!ext.active) {
+      ext.generation += 1;
+      ext.active = true;
+      ext.phase = isAppDrag ? "app-pin" : "file-open";
+      ext.hasAnyPinnableApp = isAppDrag;
+      ext.inspectPromise = null;
+      ext.resolvedNewApps = [];
+      ext.inspectionResolved = false;
+      ext.overPinZone = false;
+      setExternalDragActive(true);
+    }
+    evaluateExternalDragPoint(ev.clientX, ev.clientY);
+  };
 
-  const isSourcePinned = dragState?.active && dragState.sourceItem.section === "pinned";
-  const draggedSourcePinnedIdx = isSourcePinned
-    ? pinnedItems.findIndex((p) => p.slotId === dragState?.sourceSlotId)
-    : -1;
+  const handleCapsuleDragLeave = (ev: React.DragEvent<HTMLDivElement>) => {
+    if (bridge.isNative) return;
+    html5DragDepthRef.current = Math.max(0, html5DragDepthRef.current - 1);
+    const related = ev.relatedTarget as Node | null;
+    if (related && ev.currentTarget.contains(related)) return;
+    const r = ev.currentTarget.getBoundingClientRect();
+    const stillInsideRect =
+      ev.clientX > r.left - 4 &&
+      ev.clientX < r.right + 4 &&
+      ev.clientY > r.top - 4 &&
+      ev.clientY < r.bottom + 4;
+    if (html5DragDepthRef.current > 0 && stillInsideRect) return;
+
+    html5DragDepthRef.current = 0;
+    const ext = externalDragRef.current;
+    ext.generation += 1;
+    ext.active = false;
+    ext.overPinZone = false;
+    ext.inspectPromise = null;
+    ext.inspectionResolved = false;
+    ext.resolvedNewApps = [];
+    ext.hasAnyPinnableApp = false;
+    setExternalDragActive(false);
+    setDropTargetSlotId(null);
+    wakeRef.current?.();
+  };
+
+  const handleCapsuleDrop = (ev: React.DragEvent<HTMLDivElement>) => {
+    if (bridge.isNative) return;
+    ev.preventDefault();
+    html5DragDepthRef.current = 0;
+
+    const appPath = ev.dataTransfer?.getData("text/ggshell-app-path") ?? "";
+    const mockFile = ev.dataTransfer?.getData("text/ggshell-file") ?? "";
+    const dropFiles: string[] = [];
+    if (ev.dataTransfer?.files?.length) {
+      for (let i = 0; i < ev.dataTransfer.files.length; i += 1) {
+        const f = ev.dataTransfer.files.item(i);
+        if (f) dropFiles.push(f.name);
+      }
+    }
+
+    const ext = externalDragRef.current;
+    const dropGen = ext.generation;
+    const targetIdx = ext.targetPinnedIndex;
+    const cx = ev.clientX;
+    const cy = ev.clientY;
+
+    const candidatePaths = appPath ? [appPath] : mockFile ? [mockFile] : dropFiles;
+    if (candidatePaths.length === 0) {
+      ext.generation += 1;
+      ext.active = false;
+      ext.overPinZone = false;
+      ext.inspectPromise = null;
+      ext.inspectionResolved = false;
+      ext.resolvedNewApps = [];
+      ext.hasAnyPinnableApp = false;
+      setExternalDragActive(false);
+      setDropTargetSlotId(null);
+      wakeRef.current?.();
+      return;
+    }
+
+    if (appPath || candidatePaths.some(isLikelyPinnableAppPath)) {
+      void bridge.inspectDropPaths(candidatePaths).then((resolved) => {
+        if (externalDragRef.current.generation !== dropGen) return;
+
+        const anyPinnable = resolved.some((r) => r.isPinnableApp);
+        const pinnableNew = filterUnpinnedResolvedApps(resolved);
+
+        const p = latestPropsRef.current;
+        const capRect = restCapRectRef.current ?? measureRestCapsuleRect();
+        const { restCenters } = computeDockRestCenters(p.entries, p.baseSize);
+        const trashRest = restCenters.get(TRASH_SLOT_ID);
+        const capCenterMain = capRect
+          ? p.vertical
+            ? capRect.top + capRect.height / 2
+            : capRect.left + capRect.width / 2
+          : 0;
+        const pointerOffset = (p.vertical ? cy : cx) - capCenterMain;
+        const overTrash = trashRest !== undefined && pointerOffset >= trashRest - p.baseSize * 0.55;
+
+        externalDragRef.current.generation += 1;
+        externalDragRef.current.active = false;
+        externalDragRef.current.overPinZone = false;
+        externalDragRef.current.inspectPromise = null;
+        externalDragRef.current.inspectionResolved = false;
+        externalDragRef.current.resolvedNewApps = [];
+        externalDragRef.current.hasAnyPinnableApp = false;
+        setExternalDragActive(false);
+        setDropTargetSlotId(null);
+
+        if (anyPinnable) {
+          if (pinnableNew.length > 0 && !overTrash) {
+            for (const app of pinnableNew) {
+              const key = canonicalAppKey(app.exePath, app.aumid);
+              if (key) cameFromExternalDropKeysRef.current.add(key);
+              if (app.id) cameFromExternalDropKeysRef.current.add(`pin:${app.id}`);
+            }
+            onPinExternalApps?.(pinnableNew, targetIdx);
+          }
+          wakeRef.current?.();
+          return;
+        }
+        const hit = findFileDropSlotAtPoint(cx, cy);
+        if (hit && hit.kind !== "trash") {
+          onDropFiles(hit, candidatePaths);
+        }
+        wakeRef.current?.();
+      });
+      return;
+    }
+
+    ext.generation += 1;
+    ext.active = false;
+    ext.overPinZone = false;
+    ext.inspectPromise = null;
+    ext.inspectionResolved = false;
+    ext.resolvedNewApps = [];
+    ext.hasAnyPinnableApp = false;
+    setExternalDragActive(false);
+    setDropTargetSlotId(null);
+
+    const hit = findFileDropSlotAtPoint(cx, cy);
+    if (hit && hit.kind !== "trash") {
+      onDropFiles(hit, candidatePaths);
+    }
+    wakeRef.current?.();
+  };
 
   const shellStyle = {
     "--dock-base": `${baseSize}px`,
@@ -1218,7 +2446,7 @@ export function DockBar({
             setHoveredSlotSync(null);
             reportRegions();
             wakeRef.current?.();
-            if (isHiddenMode && !dragRef.current?.active && !activeMenu) {
+            if (isHiddenMode && !isAnyDragActive && !activeMenu) {
               if (hideTimerRef.current !== null) window.clearTimeout(hideTimerRef.current);
               hideTimerRef.current = window.setTimeout(() => {
                 hideTimerRef.current = null;
@@ -1226,6 +2454,10 @@ export function DockBar({
               }, MOTION_TIMINGS.dockAutoHide.hideDelayMs);
             }
           }}
+          onDragEnter={handleCapsuleDragEnter}
+          onDragOver={handleCapsuleDragOver}
+          onDragLeave={handleCapsuleDragLeave}
+          onDrop={handleCapsuleDrop}
         >
           {/* Unclipped Liquid Glass backing behind icons */}
           <div ref={backingRef} className="gg-dock-glass-backing" style={{ borderRadius: `${capsuleRadius}px` }}>
@@ -1249,192 +2481,137 @@ export function DockBar({
             aria-hidden="true"
           />
 
+          {/* Non-interactive exiting ghosts when an icon is unpinned/removed via context menu */}
+          {exitingGhosts.map((ghost) => {
+            const tx =
+              position === "bottom"
+                ? `calc(-50% + ${ghost.centerOffset.toFixed(2)}px)`
+                : "0px";
+            const ty =
+              position === "bottom"
+                ? "0px"
+                : `calc(-50% + ${ghost.centerOffset.toFixed(2)}px)`;
+            return (
+              <div
+                key={ghost.key}
+                className={`gg-dock-exiting-ghost gg-dock-exiting-ghost--${position}`}
+                style={
+                  {
+                    width: `${baseSize}px`,
+                    height: `${baseSize}px`,
+                    "--exit-tx": tx,
+                    "--exit-ty": ty,
+                  } as CSSProperties
+                }
+                aria-hidden="true"
+              >
+                <DockSlotIcon item={ghost.item} size={baseSize} />
+              </div>
+            );
+          })}
+
           <div className={`gg-dock-track gg-dock-track--${position}`}>
-            {entries.map((entry, idx) => {
+            {entries.map((entry) => {
               if (entry.type === "separator") {
                 return (
-                  <Fragment key={entry.id}>
-                    {entry.id === "sep-left" &&
-                    dragGapSlotIndex !== null &&
-                    dragGapSlotIndex >= pinnedItems.length ? (
-                      <span
-                        className="gg-dock-drag-gap"
-                        style={
-                          vertical
-                            ? { height: `${baseSize * 0.78}px`, width: `${baseSize}px` }
-                            : { width: `${baseSize * 0.78}px`, height: `${baseSize}px` }
-                        }
-                      />
-                    ) : null}
-                    <span
-                      ref={(el) => {
-                        if (el) separatorRefs.current.set(entry.id, el);
-                        else separatorRefs.current.delete(entry.id);
-                      }}
-                      className={`gg-dock-separator gg-dock-separator--${position}`}
-                      aria-hidden="true"
-                    />
-                  </Fragment>
+                  <span
+                    key={entry.id}
+                    ref={(el) => {
+                      if (el) separatorRefs.current.set(entry.id, el);
+                      else separatorRefs.current.delete(entry.id);
+                    }}
+                    className={`gg-dock-separator gg-dock-separator--${position}`}
+                    aria-hidden="true"
+                  />
                 );
               }
 
               const { item } = entry;
-              const isDraggedAway =
-                dragState?.active &&
-                dragState.sourceSlotId === item.slotId &&
-                (dragState.clearOfDock || item.section === "pinned");
-
-              const pinnedOrdinal =
-                item.section === "pinned"
-                  ? pinnedItems.findIndex((p) => p.slotId === item.slotId)
-                  : -1;
-
-              const showGapBefore =
-                item.section === "pinned" &&
-                dragGapSlotIndex !== null &&
-                pinnedOrdinal === dragGapSlotIndex &&
-                (!isSourcePinned ||
-                  (draggedSourcePinnedIdx !== dragGapSlotIndex &&
-                    draggedSourcePinnedIdx + 1 !== dragGapSlotIndex));
-
-              // Also handle closing gap when only Trash separator follows (no running section)
-              const nextEntry = entries[idx + 1];
-              const isLastBeforeRightSep =
-                nextEntry?.type === "separator" &&
-                nextEntry.id === "sep-right" &&
-                item.section === "pinned" &&
-                dragGapSlotIndex !== null &&
-                dragGapSlotIndex >= pinnedItems.length;
-
+              const isDraggingThis = dragUi?.sourceSlotId === item.slotId;
+              const showRemovePill = Boolean(isDraggingThis && dragUi?.clearOfDock);
               const indicatorStyle = settings.showIndicators
                 ? resolveDockIndicatorStyle(item.indicator, theme)
                 : null;
               const isDropTarget = dropTargetSlotId === item.slotId;
 
               return (
-                <Fragment key={item.slotId}>
-                  {showGapBefore ? (
-                    <span
-                      className="gg-dock-drag-gap"
-                      style={
-                        vertical
-                          ? { height: `${baseSize * 0.78}px`, width: `${baseSize}px` }
-                          : { width: `${baseSize * 0.78}px`, height: `${baseSize}px` }
+                <div
+                  key={item.slotId}
+                  ref={(el) => {
+                    if (el) itemRefs.current.set(item.slotId, el);
+                    else itemRefs.current.delete(item.slotId);
+                  }}
+                  className={`gg-dock-slot-item gg-dock-slot-item--${position} ${
+                    isDraggingThis ? "gg-dock-slot-item--dragging" : ""
+                  } ${isDropTarget ? "gg-dock-slot-item--drop-target" : ""}`}
+                  style={{ width: `${baseSize}px`, height: `${baseSize}px` }}
+                >
+                  <button
+                    type="button"
+                    aria-label={
+                      item.indicator === "background"
+                        ? `${item.label} — Running in Background`
+                        : item.label
+                    }
+                    className="gg-dock-slot"
+                    onPointerDown={(ev) => handleSlotPointerDown(ev, item)}
+                    onFocus={() => {
+                      if (!pointerPosRef.current.inside && !isAnyDragActive) {
+                        setHoveredSlotSync(item.slotId);
                       }
-                    />
-                  ) : null}
-
-                  <div
-                    ref={(el) => {
-                      if (el) itemRefs.current.set(item.slotId, el);
-                      else itemRefs.current.delete(item.slotId);
                     }}
-                    className={`gg-dock-slot-item gg-dock-slot-item--${position} ${
-                      isDraggedAway ? "gg-dock-slot-item--dragged-hidden" : ""
-                    } ${isDropTarget ? "gg-dock-slot-item--drop-target" : ""}`}
-                    style={{ width: `${baseSize}px`, height: `${baseSize}px` }}
-                  >
-                    <button
-                      type="button"
-                      aria-label={
-                        item.indicator === "background"
-                          ? `${item.label} — Running in Background`
-                          : item.label
-                      }
-                      className="gg-dock-slot"
-                      onPointerDown={(ev) => handleSlotPointerDown(ev, item)}
-                      onFocus={() => {
-                        if (!pointerPosRef.current.inside && !dragRef.current?.active) {
-                          setHoveredSlotSync(item.slotId);
-                        }
-                      }}
-                      onBlur={() => {
-                        if (!pointerPosRef.current.inside) {
-                          setHoveredSlotSync(null);
-                        }
-                      }}
-                      onClick={() => {
-                        if (suppressClickSlotRef.current === item.slotId) {
-                          suppressClickSlotRef.current = null;
-                          return;
-                        }
-                        onClickSlot(item);
-                      }}
-                      onContextMenu={(ev) => {
-                        ev.preventDefault();
-                        const rect = ev.currentTarget.getBoundingClientRect();
-                        const anchorX =
-                          position === "left"
-                            ? rect.right
-                            : position === "right"
-                              ? rect.left
-                              : rect.left + rect.width / 2;
-                        const anchorY =
-                          position === "bottom" ? rect.top : rect.top + rect.height / 2;
+                    onBlur={() => {
+                      if (!pointerPosRef.current.inside) {
                         setHoveredSlotSync(null);
-                        onOpenContextMenu(item, anchorX, anchorY);
-                      }}
-                      onDragOver={(ev) => {
-                        if (item.kind === "trash") return;
-                        ev.preventDefault();
-                        setDropTargetSlotId(item.slotId);
-                      }}
-                      onDragLeave={() => {
-                        setDropTargetSlotId((cur) => (cur === item.slotId ? null : cur));
-                      }}
-                      onDrop={(ev) => {
-                        ev.preventDefault();
-                        setDropTargetSlotId(null);
-                        if (item.kind === "trash") return;
-                        const mockFile = ev.dataTransfer.getData("text/ggshell-file");
-                        const fileNames: string[] = [];
-                        if (mockFile) {
-                          fileNames.push(mockFile);
-                        } else if (ev.dataTransfer.files.length > 0) {
-                          for (let i = 0; i < ev.dataTransfer.files.length; i += 1) {
-                            const f = ev.dataTransfer.files.item(i);
-                            if (f) fileNames.push(f.name);
-                          }
-                        }
-                        if (fileNames.length > 0) {
-                          onDropFiles(item, fileNames);
-                        }
-                      }}
-                    >
-                      <span className="gg-dock-tile" style={{ width: `${baseSize}px`, height: `${baseSize}px` }}>
-                        <DockSlotIcon item={item} size={baseSize} />
-                      </span>
-                    </button>
-
-                    {indicatorStyle ? (
-                      <span
-                        className={`gg-dock-indicator gg-dock-indicator--${position}`}
-                        style={{
-                          width: `${indicatorStyle.sizePx}px`,
-                          height: `${indicatorStyle.sizePx}px`,
-                          background: indicatorStyle.background,
-                          opacity: indicatorStyle.opacity,
-                        }}
-                      />
-                    ) : null}
-                  </div>
-
-                  {isLastBeforeRightSep ? (
-                    <span
-                      className="gg-dock-drag-gap"
-                      style={
-                        vertical
-                          ? { height: `${baseSize * 0.78}px`, width: `${baseSize}px` }
-                          : { width: `${baseSize * 0.78}px`, height: `${baseSize}px` }
                       }
+                    }}
+                    onClick={() => {
+                      if (suppressClickSlotRef.current === item.slotId) {
+                        suppressClickSlotRef.current = null;
+                        return;
+                      }
+                      onClickSlot(item);
+                    }}
+                    onContextMenu={(ev) => {
+                      ev.preventDefault();
+                      const rect = ev.currentTarget.getBoundingClientRect();
+                      const anchorX =
+                        position === "left"
+                          ? rect.right
+                          : position === "right"
+                            ? rect.left
+                            : rect.left + rect.width / 2;
+                      const anchorY =
+                        position === "bottom" ? rect.top : rect.top + rect.height / 2;
+                      setHoveredSlotSync(null);
+                      onOpenContextMenu(item, anchorX, anchorY);
+                    }}
+                  >
+                    <span className="gg-dock-tile" style={{ width: `${baseSize}px`, height: `${baseSize}px` }}>
+                      {showRemovePill ? (
+                        <span className={`gg-dock-remove-pill ${hoverThemeClass}`}>Remove</span>
+                      ) : null}
+                      <DockSlotIcon item={item} size={baseSize} />
+                    </span>
+                  </button>
+
+                  {indicatorStyle ? (
+                    <span
+                      className={`gg-dock-indicator gg-dock-indicator--${position}`}
+                      style={{
+                        width: `${indicatorStyle.sizePx}px`,
+                        height: `${indicatorStyle.sizePx}px`,
+                        background: indicatorStyle.background,
+                        opacity: indicatorStyle.opacity,
+                      }}
                     />
                   ) : null}
-                </Fragment>
+                </div>
               );
             })}
           </div>
 
-          {hoveredItem && !dragState?.active && !activeMenu ? (
+          {hoveredItem && !isAnyDragActive && !activeMenu ? (
             <span
               ref={hoverPillRef}
               className={`gg-dock-hover-pill gg-dock-hover-pill--${position} ${hoverThemeClass}`}
@@ -1448,27 +2625,6 @@ export function DockBar({
           ) : null}
         </div>
       </div>
-
-      {/* Floating dragged icon ghost + "Remove" badge */}
-      {dragState?.active && typeof document !== "undefined"
-        ? createPortal(
-            <div
-              className="gg-dock-drag-ghost"
-              style={{
-                left: `${dragState.currentX}px`,
-                top: `${dragState.currentY}px`,
-                width: `${baseSize}px`,
-                height: `${baseSize}px`,
-              }}
-            >
-              {dragState.clearOfDock ? (
-                <span className={`gg-dock-remove-pill ${hoverThemeClass}`}>Remove</span>
-              ) : null}
-              <DockSlotIcon item={dragState.sourceItem} size={baseSize} />
-            </div>,
-            document.body
-          )
-        : null}
 
       {/* Procedural Remove Poof burst */}
       {typeof document !== "undefined"

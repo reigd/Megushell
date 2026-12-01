@@ -9,6 +9,7 @@ import type {
   DockPinRecord,
   DockRecentRecord,
   DockSettingsState,
+  ResolvedDropApp,
   TrackedWindow,
 } from "../shared/ipc/types";
 import {
@@ -17,7 +18,9 @@ import {
   canonicalAppKey,
   decideDockClickAction,
   deriveAppNameFromPath,
+  isExplorerExecutable,
   isExplorerWindow,
+  matchesExactPinRecord,
   matchesPinIdentity,
   recordRecentApp,
   reorderPinnedList,
@@ -63,6 +66,7 @@ export interface DockControllerResult {
   openContextMenu: (item: DockSlotItem, anchorScreenX: number, anchorScreenY: number) => Promise<void>;
   handleMenuAction: (action: DockMenuActionEvent) => Promise<void>;
   reorderPinnedSlot: (sourceSlotId: string, targetPinnedIndex: number) => Promise<void>;
+  pinExternalApps: (apps: ResolvedDropApp[], targetPinnedIndex: number) => Promise<void>;
   removePinnedSlot: (item: DockSlotItem, poofX: number, poofY: number) => Promise<void>;
   spawnPoof: (x: number, y: number) => void;
   toggleMockFlash: (hwnd: number) => void;
@@ -207,124 +211,146 @@ export function useDockController(options?: { monitorIndex?: number }): DockCont
     [bridge]
   );
 
-  const refreshRuntime = useCallback(async (forceIcons = false) => {
-    const [winsRaw, bg] = await Promise.all([
-      bridge.enumerateWindows(forceIcons),
-      bridge.enumerateBackgroundApps(),
-    ]);
-
-    const knownIcons = iconCacheRef.current;
-    const discoveredIcons: Array<[string, { iconDataUrl: string | null; iconFullBleed: boolean }]> = [];
-    const wins = winsRaw.map((w) => {
-      const k = canonicalAppKey(w.exePath, w.aumid);
-      if (k && w.iconDataUrl && !knownIcons.has(k)) {
-        discoveredIcons.push([k, { iconDataUrl: w.iconDataUrl, iconFullBleed: Boolean(w.iconFullBleed) }]);
-      }
-      const cached = k ? knownIcons.get(k) : undefined;
-      const iconDataUrl = w.iconDataUrl ?? cached?.iconDataUrl ?? null;
-      return {
-        ...w,
-        iconDataUrl,
-        iconFullBleed: w.iconDataUrl ? Boolean(w.iconFullBleed) : Boolean(cached?.iconFullBleed ?? w.iconFullBleed),
-        isFlashing: bridge.isNative
-          ? w.isFlashing
-          : w.isFlashing || mockFlashOverridesRef.current.has(w.hwnd),
-      };
-    });
-
-    if (discoveredIcons.length > 0) {
-      setIconCache((prev) => {
-        const next = new Map(prev);
-        for (const [k, v] of discoveredIcons) {
-          next.set(k, v);
+  const applyRuntimeSnapshot = useCallback(
+    async (
+      cfg: DockPersistedConfig,
+      winsRaw: TrackedWindow[],
+      bg: BackgroundAppProcess[],
+      resolveIconsAsync: boolean
+    ) => {
+      const knownIcons = iconCacheRef.current;
+      const discoveredIcons: Array<[string, { iconDataUrl: string | null; iconFullBleed: boolean }]> = [];
+      const wins = winsRaw.map((w) => {
+        const k = canonicalAppKey(w.exePath, w.aumid);
+        if (k && w.iconDataUrl && !knownIcons.has(k)) {
+          discoveredIcons.push([k, { iconDataUrl: w.iconDataUrl, iconFullBleed: Boolean(w.iconFullBleed) }]);
         }
-        iconCacheRef.current = next;
-        return next;
+        const cached = k ? knownIcons.get(k) : undefined;
+        const iconDataUrl = w.iconDataUrl ?? cached?.iconDataUrl ?? null;
+        return {
+          ...w,
+          iconDataUrl,
+          iconFullBleed: w.iconDataUrl ? Boolean(w.iconFullBleed) : Boolean(cached?.iconFullBleed ?? w.iconFullBleed),
+          isFlashing: bridge.isNative
+            ? w.isFlashing
+            : w.isFlashing || mockFlashOverridesRef.current.has(w.hwnd),
+        };
       });
-    }
 
-    const runtimeSig = `${wins
-      .map(
-        (w) =>
-          `${w.hwnd}:${w.pid}:${w.isMinimized ? 1 : 0}:${w.isForeground ? 1 : 0}:${w.isFlashing ? 1 : 0}:${w.title}:${w.iconDataUrl ? 1 : 0}`
-      )
-      .join("|")}#${bg.map((b) => `${b.pid}:${b.exePath}:${b.name}`).join("|")}`;
-    const runtimeChanged = runtimeSig !== runtimeSigRef.current;
-    runtimeSigRef.current = runtimeSig;
-
-    if (runtimeChanged) {
-      setWindows(wins);
-      setBackgroundProcesses(bg);
-    }
-
-    // Track unpinned apps closing so we can record up to 3 Recent Apps cleanly
-    const cfg = configRef.current;
-    const nextUnpinnedRunning = new Map<string, DockPinRecord>();
-    for (const w of wins) {
-      if (isExplorerWindow(w)) continue;
-      const isPinned = cfg.pinnedApps.some((p) => matchesPinIdentity(p, w.exePath, w.aumid));
-      if (isPinned) continue;
-      const key = canonicalAppKey(w.exePath, w.aumid);
-      if (!key) continue;
-      if (!nextUnpinnedRunning.has(key)) {
-        nextUnpinnedRunning.set(key, {
-          id: key,
-          label: deriveAppNameFromPath(w.exePath, w.aumid, w.title),
-          exePath: w.exePath,
-          aumid: w.aumid,
-          args: "",
-          iconDataUrl: w.iconDataUrl ?? undefined,
-          iconFullBleed: Boolean(w.iconFullBleed),
+      if (discoveredIcons.length > 0) {
+        setIconCache((prev) => {
+          const next = new Map(prev);
+          for (const [k, v] of discoveredIcons) {
+            next.set(k, v);
+          }
+          iconCacheRef.current = next;
+          return next;
         });
       }
-    }
 
-    let updatedRecents: DockRecentRecord[] | null = null;
-    for (const [key, prevApp] of prevUnpinnedRunningRef.current.entries()) {
-      if (!nextUnpinnedRunning.has(key)) {
-        const currentRecents = updatedRecents ?? cfg.recentApps;
-        updatedRecents = recordRecentApp(currentRecents, prevApp, Date.now());
+      const runtimeSig = `${wins
+        .map(
+          (w) =>
+            `${w.hwnd}:${w.pid}:${w.isMinimized ? 1 : 0}:${w.isForeground ? 1 : 0}:${w.isFlashing ? 1 : 0}:${w.title}:${w.iconDataUrl ? 1 : 0}`
+        )
+        .join("|")}#${bg.map((b) => `${b.pid}:${b.exePath}:${b.name}`).join("|")}`;
+      const runtimeChanged = runtimeSig !== runtimeSigRef.current;
+      runtimeSigRef.current = runtimeSig;
+
+      if (runtimeChanged) {
+        setWindows(wins);
+        setBackgroundProcesses(bg);
       }
-    }
-    prevUnpinnedRunningRef.current = nextUnpinnedRunning;
 
-    if (updatedRecents) {
-      await persistConfig({ ...cfg, recentApps: updatedRecents });
-    }
-
-    void ensureIconsResolved(cfg, wins);
-
-    // Stop launch bounce once a matching window is observed
-    setLaunchingSlotIds((prev) => {
-      if (prev.size === 0) return prev;
-      let changed = false;
-      const copy = new Set(prev);
-      for (const entry of entriesRef.current) {
-        if (entry.type !== "item") continue;
-        if (copy.has(entry.item.slotId) && entry.item.windows.length > 0) {
-          copy.delete(entry.item.slotId);
-          const timer = launchTimeoutsRef.current.get(entry.item.slotId);
-          if (timer !== undefined) {
-            window.clearTimeout(timer);
-            launchTimeoutsRef.current.delete(entry.item.slotId);
-          }
-          changed = true;
+      // Track unpinned apps closing so we can record up to 3 Recent Apps cleanly
+      const nextUnpinnedRunning = new Map<string, DockPinRecord>();
+      for (const w of wins) {
+        if (isExplorerWindow(w)) continue;
+        const isPinned = cfg.pinnedApps.some((p) => matchesPinIdentity(p, w.exePath, w.aumid));
+        if (isPinned) continue;
+        const key = canonicalAppKey(w.exePath, w.aumid);
+        if (!key) continue;
+        if (!nextUnpinnedRunning.has(key)) {
+          nextUnpinnedRunning.set(key, {
+            id: key,
+            label: deriveAppNameFromPath(w.exePath, w.aumid, w.title),
+            exePath: w.exePath,
+            aumid: w.aumid,
+            args: "",
+            iconDataUrl: w.iconDataUrl ?? undefined,
+            iconFullBleed: Boolean(w.iconFullBleed),
+          });
         }
       }
-      return changed ? copy : prev;
-    });
-  }, [bridge, ensureIconsResolved, persistConfig]);
+
+      let updatedRecents: DockRecentRecord[] | null = null;
+      for (const [key, prevApp] of prevUnpinnedRunningRef.current.entries()) {
+        if (!nextUnpinnedRunning.has(key)) {
+          const currentRecents = updatedRecents ?? cfg.recentApps;
+          updatedRecents = recordRecentApp(currentRecents, prevApp, Date.now());
+        }
+      }
+      prevUnpinnedRunningRef.current = nextUnpinnedRunning;
+
+      if (updatedRecents) {
+        await persistConfig({ ...cfg, recentApps: updatedRecents });
+      }
+
+      if (resolveIconsAsync) {
+        void ensureIconsResolved(cfg, wins);
+      }
+
+      // Stop launch bounce once a matching window is observed
+      setLaunchingSlotIds((prev) => {
+        if (prev.size === 0) return prev;
+        let changed = false;
+        const copy = new Set(prev);
+        for (const entry of entriesRef.current) {
+          if (entry.type !== "item") continue;
+          if (copy.has(entry.item.slotId) && entry.item.windows.length > 0) {
+            copy.delete(entry.item.slotId);
+            const timer = launchTimeoutsRef.current.get(entry.item.slotId);
+            if (timer !== undefined) {
+              window.clearTimeout(timer);
+              launchTimeoutsRef.current.delete(entry.item.slotId);
+            }
+            changed = true;
+          }
+        }
+        return changed ? copy : prev;
+      });
+    },
+    [bridge.isNative, ensureIconsResolved, persistConfig]
+  );
+
+  const refreshRuntime = useCallback(
+    async (forceIcons = false) => {
+      const [winsRaw, bg] = await Promise.all([
+        bridge.enumerateWindows(forceIcons),
+        bridge.enumerateBackgroundApps(),
+      ]);
+      await applyRuntimeSnapshot(configRef.current, winsRaw, bg, true);
+    },
+    [applyRuntimeSnapshot, bridge]
+  );
 
   useEffect(() => {
     let alive = true;
     const init = async () => {
       try {
-        const cfg = await bridge.loadDockConfig();
+        const [cfg, winsFast, bg] = await Promise.all([
+          bridge.loadDockConfig(),
+          bridge.enumerateWindows(false),
+          bridge.enumerateBackgroundApps(),
+        ]);
         if (!alive) return;
         configRef.current = cfg;
         setConfig(cfg);
-        await refreshRuntime(true);
-        if (alive) setReady(true);
+        await applyRuntimeSnapshot(cfg, winsFast, bg, false);
+        if (!alive) return;
+        setReady(true);
+        void ensureIconsResolved(cfg, winsFast);
+        void refreshRuntime(true);
       } catch {
         if (alive) setReady(true);
       }
@@ -333,7 +359,7 @@ export function useDockController(options?: { monitorIndex?: number }): DockCont
     return () => {
       alive = false;
     };
-  }, [bridge, refreshRuntime]);
+  }, [applyRuntimeSnapshot, bridge, ensureIconsResolved, refreshRuntime]);
 
   useEffect(() => {
     let unlistenWin: (() => void) | null = null;
@@ -707,6 +733,81 @@ export function useDockController(options?: { monitorIndex?: number }): DockCont
     [persistConfig]
   );
 
+  const pinExternalApps = useCallback(
+    async (apps: ResolvedDropApp[], targetPinnedIndex: number) => {
+      if (apps.length === 0) return;
+      const curr = configRef.current;
+      const newPins: DockPinRecord[] = [];
+      const iconUpdates: Array<[string, { iconDataUrl: string | null; iconFullBleed: boolean }]> = [];
+
+      for (const app of apps) {
+        if (!app.isPinnableApp) continue;
+        if (!app.exePath.trim() && !app.aumid.trim()) continue;
+        if (isExplorerExecutable(app.exePath, app.args)) continue;
+
+        const candidate: DockPinRecord = {
+          id: app.id || canonicalAppKey(app.exePath, app.aumid) || `pin-${Date.now()}-${newPins.length}`,
+          label: app.label || deriveAppNameFromPath(app.exePath, app.aumid, ""),
+          exePath: app.exePath,
+          aumid: app.aumid,
+          args: app.args,
+          iconKey: app.iconKey,
+          iconDataUrl: app.iconDataUrl ?? undefined,
+          iconFullBleed: app.iconFullBleed,
+        };
+        const alreadyPinned =
+          curr.pinnedApps.some((p) => matchesExactPinRecord(p, candidate)) ||
+          newPins.some((p) => matchesExactPinRecord(p, candidate));
+        if (alreadyPinned) continue;
+
+        // Avoid pin id collisions if two shortcuts share the same label/exe hash
+        if (
+          curr.pinnedApps.some((p) => p.id === candidate.id) ||
+          newPins.some((p) => p.id === candidate.id)
+        ) {
+          candidate.id = `${candidate.id}-${Date.now().toString(36)}-${newPins.length}`;
+        }
+
+        newPins.push(candidate);
+        const key = canonicalAppKey(candidate.exePath, candidate.aumid);
+        if (key && candidate.iconDataUrl) {
+          iconUpdates.push([
+            key,
+            { iconDataUrl: candidate.iconDataUrl, iconFullBleed: candidate.iconFullBleed },
+          ]);
+        }
+      }
+
+      if (newPins.length === 0) return;
+
+      if (iconUpdates.length > 0) {
+        setIconCache((prev) => {
+          const next = new Map(prev);
+          for (const [k, v] of iconUpdates) next.set(k, v);
+          iconCacheRef.current = next;
+          return next;
+        });
+      }
+
+      const clampedIdx = Math.max(0, Math.min(curr.pinnedApps.length, targetPinnedIndex));
+      const nextPinned = [...curr.pinnedApps];
+      nextPinned.splice(clampedIdx, 0, ...newPins);
+      const nextRecents = curr.recentApps.filter(
+        (r) => !newPins.some((p) => matchesPinIdentity(p, r.exePath, r.aumid))
+      );
+      const nextConfig: DockPersistedConfig = {
+        ...curr,
+        pinnedApps: nextPinned,
+        recentApps: nextRecents,
+      };
+      await persistConfig(nextConfig);
+      if (newPins.some((p) => !p.iconDataUrl)) {
+        void ensureIconsResolved(nextConfig, windows);
+      }
+    },
+    [ensureIconsResolved, persistConfig, windows]
+  );
+
   const removePinnedSlot = useCallback(
     async (item: DockSlotItem, poofX: number, poofY: number) => {
       if (item.kind !== "app" || !item.isPinned) return;
@@ -758,6 +859,7 @@ export function useDockController(options?: { monitorIndex?: number }): DockCont
     openContextMenu,
     handleMenuAction,
     reorderPinnedSlot,
+    pinExternalApps,
     removePinnedSlot,
     spawnPoof,
     toggleMockFlash,

@@ -33,7 +33,10 @@ struct QueuedMouseClick {
 struct QueuedPassthroughSync {
   int32_t x;
   int32_t y;
-  uint8_t mouse_down;
+  uint8_t mouse_state;  // 0 = up / none, 1 = move with button held, 2 = button down edge
+  bool has_button_down_edge;
+  int32_t down_x;
+  int32_t down_y;
 };
 
 struct HookRuntime {
@@ -188,34 +191,42 @@ LRESULT CALLBACK ll_mouse_proc(int nCode, WPARAM wParam, LPARAM lParam) {
           wParam == WM_RBUTTONDOWN ||
           wParam == WM_MBUTTONDOWN ||
           wParam == WM_NCLBUTTONDOWN;
+      const bool is_up =
+          wParam == WM_LBUTTONUP ||
+          wParam == WM_RBUTTONUP ||
+          wParam == WM_MBUTTONUP;
       const bool is_nav =
           wParam == WM_MOUSEMOVE ||
           is_down ||
-          wParam == WM_LBUTTONUP ||
-          wParam == WM_RBUTTONUP ||
-          wParam == WM_MBUTTONUP ||
+          is_up ||
           wParam == WM_MOUSEWHEEL ||
           wParam == WM_MOUSEHWHEEL;
 
       if (is_nav && r.passthrough_wanted.load(std::memory_order_acquire)) {
-        if (wParam == WM_MOUSEWHEEL || wParam == WM_MOUSEHWHEEL || is_down) {
+        if (wParam == WM_MOUSEMOVE || wParam == WM_MOUSEWHEEL || wParam == WM_MOUSEHWHEEL || is_down) {
           gg::notify_backdrop_scene_activity();
         }
-        const bool mouse_down =
-            (wParam == WM_MOUSEMOVE) &&
+        const bool any_held =
             (((GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0) ||
              ((GetAsyncKeyState(VK_RBUTTON) & 0x8000) != 0) ||
              ((GetAsyncKeyState(VK_MBUTTON) & 0x8000) != 0));
-        if (mouse_down) {
+        const uint8_t mouse_state = is_down ? 2 : (is_up ? 0 : (any_held ? 1 : 0));
+        if (mouse_state != 0) {
           gg::notify_backdrop_scene_activity();
         }
-        if (gg::overlay_peek_needs_passthrough_sync(clamped_pt.x, clamped_pt.y, mouse_down)) {
+        if (gg::overlay_peek_needs_passthrough_sync(clamped_pt.x, clamped_pt.y, mouse_state)) {
           {
             std::lock_guard<std::mutex> lk(r.queue_mtx);
+            const bool keep_down_edge = r.has_pending_passthrough && r.pending_passthrough.has_button_down_edge;
+            const int32_t prev_down_x = r.pending_passthrough.down_x;
+            const int32_t prev_down_y = r.pending_passthrough.down_y;
             r.pending_passthrough = QueuedPassthroughSync{
                 clamped_pt.x,
                 clamped_pt.y,
-                static_cast<uint8_t>(mouse_down ? 1 : 0)};
+                is_down ? static_cast<uint8_t>(2) : (keep_down_edge ? static_cast<uint8_t>(2) : mouse_state),
+                is_down || keep_down_edge,
+                is_down ? clamped_pt.x : prev_down_x,
+                is_down ? clamped_pt.y : prev_down_y};
             r.has_pending_passthrough = true;
           }
           r.queue_cv.notify_one();
@@ -329,7 +340,12 @@ void dispatch_thread_main() {
     }
 
     if (has_pt) {
-      gg::notify_overlay_passthrough_sync(pt_ev.x, pt_ev.y, pt_ev.mouse_down != 0);
+      gg::notify_overlay_passthrough_sync(
+          pt_ev.x,
+          pt_ev.y,
+          pt_ev.mouse_state,
+          pt_ev.down_x,
+          pt_ev.down_y);
     }
 
     if (has_key) {
@@ -440,7 +456,10 @@ void shutdown_menu_keyboard_hook() {
 
 void set_overlay_passthrough_watch(bool enabled) {
   auto& r = rt();
-  r.passthrough_wanted.store(enabled, std::memory_order_release);
+  const bool prev = r.passthrough_wanted.exchange(enabled, std::memory_order_acq_rel);
+  if (prev == enabled && r.mouse_active.load(std::memory_order_acquire) == enabled) {
+    return;
+  }
   // Avoid waiting on WM_NCDESTROY; enable synchronously on set, disable asynchronously on clear.
   sync_mouse_hook(enabled);
 }

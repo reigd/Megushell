@@ -212,6 +212,16 @@ typedef struct GgBackgroundApp {
   char name[260];
 } GgBackgroundApp;
 
+typedef struct GgResolvedDropApp {
+  uint8_t is_pinnable_app;
+  char id[64];
+  char label[260];
+  char exe_path[520];
+  char aumid[260];
+  char args[520];
+  char icon_source_path[520];
+} GgResolvedDropApp;
+
 uint8_t gg_classify_icon_bgra_full_bleed(const uint8_t* bgra, int32_t width, int32_t height);
 GgResult gg_extract_icon_png_with_meta(
     const char* aumid_or_empty,
@@ -224,6 +234,7 @@ GgResult gg_extract_icon_png_with_meta(
 
 GgResult gg_enumerate_taskbar_pins(GgTaskbarPin** out_pins, uint32_t* out_count);
 void gg_free_taskbar_pins(GgTaskbarPin* ptr);
+GgResult gg_inspect_drop_path(const char* path_utf8, GgResolvedDropApp* out_app);
 
 GgResult gg_enumerate_background_apps(GgBackgroundApp** out_apps, uint32_t* out_count);
 void gg_free_background_apps(GgBackgroundApp* ptr);

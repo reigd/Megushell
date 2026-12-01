@@ -257,7 +257,7 @@ fn apply_launch_intent(app: &tauri::AppHandle, intent: &LaunchIntent, flag_file:
     if intent.start_dock {
         if let Some(existing) = app.get_webview_window("dock") {
             let _ = existing.show();
-        } else if let Ok(mons) = commands::get_monitors() {
+        } else if let Ok(mons) = commands::read_monitors_internal() {
             if let Some(primary) = mons.iter().find(|m| m.is_primary).or_else(|| mons.first()) {
                 let dock_settings = {
                     let state = app.state::<AppState>();
@@ -394,6 +394,7 @@ pub fn run() {
             commands::close_popover_window,
             commands::dispatch_dock_menu_action,
             commands::resolve_icon_preview,
+            commands::inspect_drop_paths,
             menubar_commands::get_shell_settings,
             menubar_commands::save_shell_settings,
             menubar_commands::sample_monitor_top_luminance,

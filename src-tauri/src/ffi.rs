@@ -81,6 +81,18 @@ pub struct GgBackgroundApp {
 
 #[repr(C)]
 #[derive(Debug, Copy, Clone)]
+pub struct GgResolvedDropApp {
+    pub is_pinnable_app: u8,
+    pub id: [c_char; 64],
+    pub label: [c_char; 260],
+    pub exe_path: [c_char; 520],
+    pub aumid: [c_char; 260],
+    pub args: [c_char; 520],
+    pub icon_source_path: [c_char; 520],
+}
+
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
 pub struct GgSystemStatus {
     pub has_battery: u8,
     pub on_ac_power: u8,
@@ -274,6 +286,10 @@ extern "C" {
         out_count: *mut u32,
     ) -> GgResult;
     pub fn gg_free_taskbar_pins(ptr: *mut GgTaskbarPin);
+    pub fn gg_inspect_drop_path(
+        path_utf8: *const c_char,
+        out_app: *mut GgResolvedDropApp,
+    ) -> GgResult;
 
     pub fn gg_enumerate_background_apps(
         out_apps: *mut *mut GgBackgroundApp,

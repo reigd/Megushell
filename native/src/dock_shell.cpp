@@ -11,8 +11,10 @@
 
 #include <algorithm>
 #include <cstdlib>
+#include <cstring>
 #include <cwctype>
 #include <filesystem>
+#include <limits>
 #include <string>
 #include <unordered_set>
 #include <vector>
@@ -181,6 +183,90 @@ std::string derive_display_name(const std::filesystem::path& p) {
   return out;
 }
 
+bool resolve_shell_link_fields(
+    const std::filesystem::path& lnk_path,
+    std::wstring& out_target,
+    std::wstring& out_args,
+    std::wstring& out_aumid) {
+  out_target.clear();
+  out_args.clear();
+  out_aumid.clear();
+
+  ComPtr<IShellLinkW> shell_link;
+  HRESULT hr = CoCreateInstance(CLSID_ShellLink, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&shell_link));
+  if (FAILED(hr) || !shell_link) return false;
+
+  ComPtr<IPersistFile> persist;
+  hr = shell_link.As(&persist);
+  if (FAILED(hr) || !persist) return false;
+
+  hr = persist->Load(lnk_path.c_str(), STGM_READ);
+  if (FAILED(hr)) return false;
+
+  wchar_t target_w[1024]{};
+  WIN32_FIND_DATAW fd{};
+  if (FAILED(shell_link->GetPath(target_w, static_cast<int>(std::size(target_w)), &fd, SLGP_RAWPATH))) {
+    shell_link->GetPath(target_w, static_cast<int>(std::size(target_w)), &fd, 0);
+  }
+
+  wchar_t expanded_w[1024]{};
+  if (target_w[0] != L'\0') {
+    DWORD ex_len = ExpandEnvironmentStringsW(target_w, expanded_w, static_cast<DWORD>(std::size(expanded_w)));
+    if (ex_len == 0 || ex_len >= std::size(expanded_w)) {
+      wcsncpy_s(expanded_w, target_w, _TRUNCATE);
+    }
+    out_target = expanded_w;
+  }
+
+  wchar_t args_w[1024]{};
+  if (SUCCEEDED(shell_link->GetArguments(args_w, static_cast<int>(std::size(args_w))))) {
+    out_args = args_w;
+  }
+
+  ComPtr<IPropertyStore> prop_store;
+  if (SUCCEEDED(shell_link.As(&prop_store)) && prop_store) {
+    PROPVARIANT pv{};
+    PropVariantInit(&pv);
+    if (SUCCEEDED(prop_store->GetValue(PKEY_AppUserModel_ID, &pv))) {
+      if (pv.vt == VT_LPWSTR && pv.pwszVal) {
+        out_aumid = pv.pwszVal;
+      } else {
+        wchar_t tmp[512]{};
+        if (SUCCEEDED(PropVariantToString(pv, tmp, static_cast<UINT>(std::size(tmp))))) {
+          out_aumid = tmp;
+        }
+      }
+      PropVariantClear(&pv);
+    }
+  }
+  return true;
+}
+
+std::filesystem::path strip_verbatim_prefix(std::filesystem::path p) {
+  std::wstring ws = p.wstring();
+  if (ws.rfind(L"\\\\?\\UNC\\", 0) == 0) {
+    return std::filesystem::path(L"\\\\" + ws.substr(8));
+  }
+  if (ws.rfind(L"\\\\?\\", 0) == 0) {
+    return std::filesystem::path(ws.substr(4));
+  }
+  return p;
+}
+
+bool is_pinnable_target_extension(std::wstring_view ext_lower) noexcept {
+  return ext_lower == L".exe" ||
+         ext_lower == L".appref-ms" ||
+         ext_lower == L".com" ||
+         ext_lower == L".msc";
+}
+
+bool is_bare_explorer_target(std::wstring_view exe_lower, std::wstring_view args_w, std::wstring_view aumid_w) noexcept {
+  if (!aumid_w.empty() && _wcsicmp(std::wstring(aumid_w).c_str(), L"Microsoft.Windows.Explorer") == 0) {
+    return true;
+  }
+  return ends_with_ci(exe_lower, L"\\explorer.exe") && args_w.empty();
+}
+
 }  // namespace
 
 extern "C" {
@@ -226,51 +312,10 @@ GgResult gg_enumerate_taskbar_pins(GgTaskbarPin** out_pins, uint32_t* out_count)
       const auto p = entry.path();
       if (_wcsicmp(p.extension().c_str(), L".lnk") != 0) continue;
 
-      ComPtr<IShellLinkW> shell_link;
-      hr = CoCreateInstance(CLSID_ShellLink, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&shell_link));
-      if (FAILED(hr) || !shell_link) continue;
-
-      ComPtr<IPersistFile> persist;
-      hr = shell_link.As(&persist);
-      if (FAILED(hr) || !persist) continue;
-
-      hr = persist->Load(p.c_str(), STGM_READ);
-      if (FAILED(hr)) continue;
-
-      wchar_t target_w[1024]{};
-      WIN32_FIND_DATAW fd{};
-      if (FAILED(shell_link->GetPath(target_w, static_cast<int>(std::size(target_w)), &fd, SLGP_RAWPATH))) {
-        shell_link->GetPath(target_w, static_cast<int>(std::size(target_w)), &fd, 0);
-      }
-
-      wchar_t expanded_w[1024]{};
-      if (target_w[0] != L'\0') {
-        DWORD ex_len = ExpandEnvironmentStringsW(target_w, expanded_w, static_cast<DWORD>(std::size(expanded_w)));
-        if (ex_len == 0 || ex_len >= std::size(expanded_w)) {
-          wcsncpy_s(expanded_w, target_w, _TRUNCATE);
-        }
-      }
-
-      wchar_t args_w[1024]{};
-      shell_link->GetArguments(args_w, static_cast<int>(std::size(args_w)));
-
+      std::wstring expanded_w;
+      std::wstring args_w;
       std::wstring aumid_w;
-      ComPtr<IPropertyStore> prop_store;
-      if (SUCCEEDED(shell_link.As(&prop_store)) && prop_store) {
-        PROPVARIANT pv{};
-        PropVariantInit(&pv);
-        if (SUCCEEDED(prop_store->GetValue(PKEY_AppUserModel_ID, &pv))) {
-          if (pv.vt == VT_LPWSTR && pv.pwszVal) {
-            aumid_w = pv.pwszVal;
-          } else {
-            wchar_t tmp[512]{};
-            if (SUCCEEDED(PropVariantToString(pv, tmp, static_cast<UINT>(std::size(tmp))))) {
-              aumid_w = tmp;
-            }
-          }
-          PropVariantClear(&pv);
-        }
-      }
+      if (!resolve_shell_link_fields(p, expanded_w, args_w, aumid_w)) continue;
 
       const auto fname_lower = to_lower_w(p.filename().wstring());
       size_t fav_offset = find_utf16le_ci_in_blob(favorites_blob, fname_lower);
@@ -283,10 +328,10 @@ GgResult gg_enumerate_taskbar_pins(GgTaskbarPin** out_pins, uint32_t* out_count)
 
       // Skip bare File Explorer pin because GGShell keeps Finder (Explorer) anchored as slot 0.
       const std::wstring exe_lower = to_lower_w(expanded_w);
-      if (ends_with_ci(exe_lower, L"\\explorer.exe") && args_w[0] == L'\0') {
+      if (is_bare_explorer_target(exe_lower, args_w, aumid_w)) {
         continue;
       }
-      if (expanded_w[0] == L'\0' && aumid_w.empty()) {
+      if (expanded_w.empty() && aumid_w.empty()) {
         continue;
       }
 
@@ -351,6 +396,116 @@ GgResult gg_enumerate_taskbar_pins(GgTaskbarPin** out_pins, uint32_t* out_count)
     return gg::err_result(-1, ex.what());
   } catch (...) {
     return gg::err_result(-1, "unknown error in gg_enumerate_taskbar_pins");
+  }
+}
+
+GgResult gg_inspect_drop_path(const char* path_utf8, GgResolvedDropApp* out_app) {
+  if (!path_utf8 || !out_app) {
+    return gg::err_result(ERROR_INVALID_PARAMETER, "null drop inspect parameter");
+  }
+  std::memset(out_app, 0, sizeof(*out_app));
+
+  try {
+    gg::ScopedComInit com;
+    std::filesystem::path raw_path = strip_verbatim_prefix(gg::path_from_utf8(path_utf8));
+    std::error_code ec;
+    if (!std::filesystem::exists(raw_path, ec) || std::filesystem::is_directory(raw_path, ec)) {
+      return gg::ok_result();
+    }
+
+    const std::wstring ext_lower = to_lower_w(raw_path.extension().wstring());
+    std::string label_utf8;
+    std::string exe_utf8;
+    std::string aumid_utf8;
+    std::string args_utf8;
+    std::string icon_source_utf8;
+
+    const auto u8_full = raw_path.u8string();
+    const std::string full_utf8(reinterpret_cast<const char*>(u8_full.data()), u8_full.size());
+
+    if (ext_lower == L".lnk") {
+      std::wstring target_w;
+      std::wstring args_w;
+      std::wstring aumid_w;
+      if (!resolve_shell_link_fields(raw_path, target_w, args_w, aumid_w)) {
+        return gg::ok_result();
+      }
+      const std::wstring target_lower = to_lower_w(target_w);
+      if (is_bare_explorer_target(target_lower, args_w, aumid_w)) {
+        return gg::ok_result();
+      }
+      bool target_ok = false;
+      if (!aumid_w.empty()) {
+        target_ok = true;
+      } else if (!target_w.empty()) {
+        const std::filesystem::path target_p(target_w);
+        if (!std::filesystem::is_directory(target_p, ec)) {
+          const std::wstring target_ext = to_lower_w(target_p.extension().wstring());
+          target_ok = is_pinnable_target_extension(target_ext);
+        }
+      }
+      if (!target_ok) {
+        return gg::ok_result();
+      }
+
+      const auto u8_stem = raw_path.stem().u8string();
+      label_utf8.assign(reinterpret_cast<const char*>(u8_stem.data()), u8_stem.size());
+      exe_utf8 = gg::wide_to_utf8(target_w);
+      aumid_utf8 = gg::wide_to_utf8(aumid_w);
+      args_utf8 = gg::wide_to_utf8(args_w);
+      icon_source_utf8 = full_utf8;
+    } else if (ext_lower == L".exe") {
+      const std::wstring path_lower = to_lower_w(raw_path.wstring());
+      if (ends_with_ci(path_lower, L"\\explorer.exe")) {
+        return gg::ok_result();
+      }
+      label_utf8 = derive_display_name(raw_path);
+      exe_utf8 = full_utf8;
+      icon_source_utf8 = full_utf8;
+    } else if (ext_lower == L".appref-ms") {
+      const auto u8_stem = raw_path.stem().u8string();
+      label_utf8.assign(reinterpret_cast<const char*>(u8_stem.data()), u8_stem.size());
+      exe_utf8 = full_utf8;
+      icon_source_utf8 = full_utf8;
+    } else if (ext_lower == L".url") {
+      wchar_t url_buf[1024]{};
+      const DWORD len = GetPrivateProfileStringW(
+          L"InternetShortcut",
+          L"URL",
+          L"",
+          url_buf,
+          static_cast<DWORD>(std::size(url_buf)),
+          raw_path.c_str());
+      if (len == 0 || url_buf[0] == L'\0') {
+        return gg::ok_result();
+      }
+      const auto u8_stem = raw_path.stem().u8string();
+      label_utf8.assign(reinterpret_cast<const char*>(u8_stem.data()), u8_stem.size());
+      exe_utf8 = gg::wide_to_utf8(url_buf);
+      icon_source_utf8 = full_utf8;
+    } else {
+      return gg::ok_result();
+    }
+
+    if (label_utf8.empty()) {
+      label_utf8 = "Application";
+    }
+    const std::string key = aumid_utf8 + "|" + exe_utf8 + "|" + args_utf8 + "|" + label_utf8;
+    char id_buf[32]{};
+    std::snprintf(id_buf, sizeof(id_buf), "pin-%012llx", static_cast<unsigned long long>(fnv1a_64_hash(key)));
+
+    out_app->is_pinnable_app = 1;
+    gg::copy_cstr(out_app->id, sizeof(out_app->id), id_buf);
+    gg::copy_cstr(out_app->label, sizeof(out_app->label), label_utf8);
+    gg::copy_cstr(out_app->exe_path, sizeof(out_app->exe_path), exe_utf8);
+    gg::copy_cstr(out_app->aumid, sizeof(out_app->aumid), aumid_utf8);
+    gg::copy_cstr(out_app->args, sizeof(out_app->args), args_utf8);
+    gg::copy_cstr(out_app->icon_source_path, sizeof(out_app->icon_source_path), icon_source_utf8);
+    return gg::ok_result();
+  } catch (const std::exception& ex) {
+    return gg::err_result(-1, ex.what());
+  } catch (...) {
+    return gg::err_result(-1, "unknown error in gg_inspect_drop_path");
   }
 }
 

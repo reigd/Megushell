@@ -666,6 +666,7 @@ extern "C" {
 
 GgResult gg_core_init(void) {
   SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+  gg::prewarm_backdrop_blur_runtime();
   return gg::ok_result();
 }
 

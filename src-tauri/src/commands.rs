@@ -223,8 +223,10 @@ pub async fn get_system_appearance() -> AppResult<SystemAppearanceDto> {
 }
 
 #[tauri::command]
-pub fn get_monitors() -> AppResult<Vec<MonitorSnapshotDto>> {
-    read_monitors_internal()
+pub async fn get_monitors() -> AppResult<Vec<MonitorSnapshotDto>> {
+    tauri::async_runtime::spawn_blocking(read_monitors_internal)
+        .await
+        .map_err(|e| AppError::Invalid(format!("worker join failed: {e}")))?
 }
 
 fn capture_blurred_wallpaper_sync(
@@ -841,6 +843,20 @@ pub struct CursorAndModifiersDto {
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ResolvedIconPreviewDto {
+    pub icon_data_url: Option<String>,
+    pub icon_full_bleed: bool,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ResolvedDropAppDto {
+    pub source_path: String,
+    pub is_pinnable_app: bool,
+    pub id: String,
+    pub label: String,
+    pub exe_path: String,
+    pub aumid: String,
+    pub args: String,
     pub icon_data_url: Option<String>,
     pub icon_full_bleed: bool,
 }
@@ -1689,6 +1705,101 @@ pub async fn resolve_icon_preview(
     .map_err(|e| AppError::Invalid(format!("worker join failed: {e}")))?
 }
 
+fn ends_with_ignore_ascii_case(s: &str, suffix: &str) -> bool {
+    s.len() >= suffix.len()
+        && s.get(s.len() - suffix.len()..)
+            .is_some_and(|tail| tail.eq_ignore_ascii_case(suffix))
+}
+
+pub(crate) fn inspect_drop_paths_sync(
+    icon_cache_dir: &Path,
+    paths: Vec<String>,
+) -> AppResult<Vec<ResolvedDropAppDto>> {
+    let _ = std::fs::create_dir_all(icon_cache_dir);
+    let cache_dir_c = ffi::to_cstring(&icon_cache_dir.to_string_lossy())?;
+    let mut results = Vec::new();
+
+    for raw_path in paths.into_iter().take(16) {
+        let trimmed = raw_path.trim();
+        if trimmed.is_empty() || trimmed.contains('\0') {
+            continue;
+        }
+        let Ok(c_path) = ffi::to_cstring(trimmed) else {
+            continue;
+        };
+        let mut raw = ffi::GgResolvedDropApp {
+            is_pinnable_app: 0,
+            id: [0; 64],
+            label: [0; 260],
+            exe_path: [0; 520],
+            aumid: [0; 260],
+            args: [0; 520],
+            icon_source_path: [0; 520],
+        };
+        // SAFETY: `c_path` is a valid C string and `raw` is a valid stack out-struct.
+        let res = unsafe { ffi::gg_inspect_drop_path(c_path.as_ptr(), &mut raw) };
+        if res.code != 0 || raw.is_pinnable_app == 0 {
+            results.push(ResolvedDropAppDto {
+                source_path: raw_path,
+                is_pinnable_app: false,
+                id: String::new(),
+                label: String::new(),
+                exe_path: String::new(),
+                aumid: String::new(),
+                args: String::new(),
+                icon_data_url: None,
+                icon_full_bleed: false,
+            });
+            continue;
+        }
+
+        let id = ffi::cstr_array_to_string(&raw.id);
+        let label = ffi::cstr_array_to_string(&raw.label);
+        let exe_path = ffi::cstr_array_to_string(&raw.exe_path);
+        let aumid = ffi::cstr_array_to_string(&raw.aumid);
+        let args = ffi::cstr_array_to_string(&raw.args);
+        let icon_source_path = ffi::cstr_array_to_string(&raw.icon_source_path);
+
+        let (mut icon_data_url, mut icon_full_bleed) = if !icon_source_path.is_empty()
+            && (ends_with_ignore_ascii_case(&icon_source_path, ".lnk")
+                || ends_with_ignore_ascii_case(&icon_source_path, ".url"))
+        {
+            extract_icon_with_meta_cstr("", &icon_source_path, &cache_dir_c)
+        } else {
+            (None, false)
+        };
+        if icon_data_url.is_none() {
+            (icon_data_url, icon_full_bleed) =
+                extract_icon_with_meta_cstr(&aumid, &exe_path, &cache_dir_c);
+        }
+
+        results.push(ResolvedDropAppDto {
+            source_path: raw_path,
+            is_pinnable_app: true,
+            id,
+            label,
+            exe_path,
+            aumid,
+            args,
+            icon_data_url,
+            icon_full_bleed,
+        });
+    }
+
+    Ok(results)
+}
+
+#[tauri::command]
+pub async fn inspect_drop_paths(
+    state: tauri::State<'_, AppState>,
+    paths: Vec<String>,
+) -> AppResult<Vec<ResolvedDropAppDto>> {
+    let icon_cache_dir = state.icon_cache_dir.clone();
+    tauri::async_runtime::spawn_blocking(move || inspect_drop_paths_sync(&icon_cache_dir, paths))
+        .await
+        .map_err(|e| AppError::Invalid(format!("worker join failed: {e}")))?
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1881,5 +1992,38 @@ mod tests {
         assert!(validate_login_arg("args", "--desktop\n--evil", 1024).is_err());
         assert!(validate_login_arg("args", "--desktop\0", 1024).is_err());
         assert!(validate_login_arg("app_id", &"x".repeat(300), 256).is_err());
+    }
+
+    #[test]
+    fn inspect_drop_paths_resolves_notepad_and_rejects_text_files() {
+        let dir =
+            std::env::temp_dir().join(format!("ggshell-drop-inspect-test-{}", std::process::id()));
+        let icon_dir = dir.join("icons");
+        let _ = std::fs::create_dir_all(&icon_dir);
+        let txt_path = dir.join("readme.txt");
+        std::fs::write(&txt_path, "sample").expect("write sample txt");
+
+        let res = inspect_drop_paths_sync(
+            &icon_dir,
+            vec![
+                r"C:\Windows\System32\notepad.exe".to_string(),
+                txt_path.to_string_lossy().into_owned(),
+            ],
+        )
+        .expect("inspect_drop_paths_sync succeeds");
+
+        assert_eq!(res.len(), 2);
+        assert!(res[0].is_pinnable_app);
+        assert_eq!(res[0].label, "Notepad");
+        assert_eq!(res[0].exe_path, r"C:\Windows\System32\notepad.exe");
+        assert!(res[0]
+            .icon_data_url
+            .as_deref()
+            .is_some_and(|u| u.starts_with("data:image/png;base64,")));
+
+        assert!(!res[1].is_pinnable_app);
+        assert!(res[1].icon_data_url.is_none());
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

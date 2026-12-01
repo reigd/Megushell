@@ -63,6 +63,38 @@ export function matchesPinIdentity(
   return false;
 }
 
+export function matchesExactPinRecord(
+  pin: Pick<DockPinRecord, "exePath" | "aumid" | "args">,
+  cand: Pick<DockPinRecord, "exePath" | "aumid" | "args">
+): boolean {
+  const pinAumid = normalizeAumidKey(pin.aumid);
+  const candAumid = normalizeAumidKey(cand.aumid);
+  if (pinAumid && candAumid) {
+    return pinAumid === candAumid && pin.args.trim().toLowerCase() === cand.args.trim().toLowerCase();
+  }
+  const pinExe = normalizePathKey(pin.exePath);
+  const candExe = normalizePathKey(cand.exePath);
+  if (pinExe && candExe) {
+    return pinExe === candExe && pin.args.trim().toLowerCase() === cand.args.trim().toLowerCase();
+  }
+  return false;
+}
+
+export function isLikelyPinnableAppPath(rawPath: string): boolean {
+  const clean = rawPath.trim().replace(/^"+|"+$/g, "").replace(/\//g, "\\");
+  if (!clean) return false;
+  const lower = clean.toLowerCase();
+  if (lower === "c:\\windows\\explorer.exe" || lower.endsWith("\\explorer.exe")) {
+    return false;
+  }
+  return (
+    lower.endsWith(".exe") ||
+    lower.endsWith(".lnk") ||
+    lower.endsWith(".appref-ms") ||
+    lower.endsWith(".url")
+  );
+}
+
 export function deriveAppNameFromPath(exePath: string, aumid: string, fallbackTitle: string): string {
   if (exePath.trim().length > 0) {
     const file = exePath.replace(/\//g, "\\").split("\\").pop() ?? "";
@@ -404,6 +436,233 @@ export interface DockTransformLayout {
   separatorShifts: Map<string, number>;
   totalDelta: number;
   backingScale: number;
+}
+
+export interface DockDragShiftLayout {
+  itemTargetShifts: Map<string, number>;
+  separatorTargetShifts: Map<string, number>;
+  spanDelta: number;
+}
+
+export function computeDragTargetPinnedIndex(params: {
+  pinnedRestCenters: readonly number[];
+  pointerCenterOffset: number;
+  slotPitch: number;
+  currentTargetIndex: number;
+  mode: "reorder" | "insert";
+  hysteresisRatio?: number;
+}): number {
+  const {
+    pinnedRestCenters,
+    pointerCenterOffset,
+    slotPitch,
+    currentTargetIndex,
+    mode,
+    hysteresisRatio = 0.08,
+  } = params;
+  const count = pinnedRestCenters.length;
+  if (count === 0) return 0;
+
+  const hysteresisPx = Math.max(0, slotPitch * hysteresisRatio);
+
+  if (mode === "reorder") {
+    let idx = Math.max(0, Math.min(count - 1, currentTargetIndex));
+    while (idx < count - 1) {
+      const nextCenter = pinnedRestCenters[idx + 1]!;
+      const currCenter = pinnedRestCenters[idx]!;
+      const boundary = (currCenter + nextCenter) * 0.5 + hysteresisPx;
+      if (pointerCenterOffset > boundary) {
+        idx += 1;
+      } else {
+        break;
+      }
+    }
+    while (idx > 0) {
+      const prevCenter = pinnedRestCenters[idx - 1]!;
+      const currCenter = pinnedRestCenters[idx]!;
+      const boundary = (prevCenter + currCenter) * 0.5 - hysteresisPx;
+      if (pointerCenterOffset < boundary) {
+        idx -= 1;
+      } else {
+        break;
+      }
+    }
+    return idx;
+  }
+
+  let idx = Math.max(0, Math.min(count, currentTargetIndex));
+  while (idx < count) {
+    const boundary = pinnedRestCenters[idx]! + hysteresisPx;
+    if (pointerCenterOffset > boundary) {
+      idx += 1;
+    } else {
+      break;
+    }
+  }
+  while (idx > 0) {
+    const boundary = pinnedRestCenters[idx - 1]! - hysteresisPx;
+    if (pointerCenterOffset < boundary) {
+      idx -= 1;
+    } else {
+      break;
+    }
+  }
+  return idx;
+}
+
+export function computeDragVisualCrossOffset(params: {
+  rawCrossLiftPx: number;
+  removeThresholdPx: number;
+  railDeadzonePx?: number;
+  railDamping?: number;
+  railLiftPx?: number;
+}): { visualCrossLiftPx: number; liftProgress: number } {
+  const {
+    rawCrossLiftPx,
+    removeThresholdPx,
+    railDeadzonePx = 18,
+    railDamping = 0.14,
+    railLiftPx = 3,
+  } = params;
+
+  const dampedRail = railLiftPx + Math.max(-4, Math.min(4, rawCrossLiftPx * railDamping));
+  if (rawCrossLiftPx <= railDeadzonePx) {
+    return { visualCrossLiftPx: dampedRail, liftProgress: 0 };
+  }
+
+  const rampSpan = Math.max(12, removeThresholdPx - railDeadzonePx);
+  const t = Math.max(0, Math.min(1, (rawCrossLiftPx - railDeadzonePx) / rampSpan));
+  const smooth = t * t * (3 - 2 * t);
+  const visualCrossLiftPx = dampedRail + (rawCrossLiftPx - dampedRail) * smooth;
+  return { visualCrossLiftPx, liftProgress: smooth };
+}
+
+export function computeDockDragShifts(params: {
+  entries: readonly DockRenderEntry[];
+  baseSize: number;
+  mode: "none" | "reorder-pinned" | "promote-running" | "external-pin";
+  sourceSlotId?: string | null;
+  targetPinnedIndex?: number;
+  sourcePresence?: number;
+  insertGapOpen?: number;
+}): DockDragShiftLayout {
+  const {
+    entries,
+    baseSize,
+    mode,
+    sourceSlotId = null,
+    targetPinnedIndex = 0,
+    sourcePresence = 1,
+    insertGapOpen = 0,
+  } = params;
+
+  const itemTargetShifts = new Map<string, number>();
+  const separatorTargetShifts = new Map<string, number>();
+  for (const e of entries) {
+    if (e.type === "separator") separatorTargetShifts.set(e.id, 0);
+    else itemTargetShifts.set(e.item.slotId, 0);
+  }
+
+  if (mode === "none" || entries.length === 0) {
+    return { itemTargetShifts, separatorTargetShifts, spanDelta: 0 };
+  }
+
+  const slotPitch = baseSize + DOCK_METRICS.capsuleGap;
+  const presence = Math.max(0, Math.min(1, sourcePresence));
+  const gapOpen = Math.max(0, Math.min(1, insertGapOpen));
+
+  const pinnedMeta: Array<{ entryIndex: number; slotId: string }> = [];
+  let sourceEntryIndex = -1;
+  for (let i = 0; i < entries.length; i += 1) {
+    const e = entries[i]!;
+    if (e.type === "item") {
+      if (e.item.section === "pinned") {
+        pinnedMeta.push({ entryIndex: i, slotId: e.item.slotId });
+      }
+      if (sourceSlotId && e.item.slotId === sourceSlotId) {
+        sourceEntryIndex = i;
+      }
+    }
+  }
+
+  if (mode === "reorder-pinned") {
+    if (sourceEntryIndex < 0) {
+      return { itemTargetShifts, separatorTargetShifts, spanDelta: 0 };
+    }
+    const fromPinnedIdx = pinnedMeta.findIndex((p) => p.slotId === sourceSlotId);
+    if (fromPinnedIdx < 0) {
+      return { itemTargetShifts, separatorTargetShifts, spanDelta: 0 };
+    }
+    const clampedTarget = Math.max(0, Math.min(pinnedMeta.length - 1, targetPinnedIndex));
+    const collapsePx = (1 - presence) * slotPitch;
+
+    for (let i = 0; i < entries.length; i += 1) {
+      const e = entries[i]!;
+      let shift = 0;
+      if (i < sourceEntryIndex) {
+        shift += 0.5 * collapsePx;
+      } else if (i > sourceEntryIndex) {
+        shift -= 0.5 * collapsePx;
+      }
+      if (e.type === "separator") {
+        separatorTargetShifts.set(e.id, shift);
+      } else {
+        itemTargetShifts.set(e.item.slotId, shift);
+      }
+    }
+
+    for (let p = 0; p < pinnedMeta.length; p += 1) {
+      if (p === fromPinnedIdx) continue;
+      const meta = pinnedMeta[p]!;
+      let reorderShift = 0;
+      if (clampedTarget > fromPinnedIdx && p > fromPinnedIdx && p <= clampedTarget) {
+        reorderShift = -slotPitch * presence;
+      } else if (clampedTarget < fromPinnedIdx && p >= clampedTarget && p < fromPinnedIdx) {
+        reorderShift = slotPitch * presence;
+      }
+      if (reorderShift !== 0) {
+        itemTargetShifts.set(meta.slotId, (itemTargetShifts.get(meta.slotId) ?? 0) + reorderShift);
+      }
+    }
+
+    return {
+      itemTargetShifts,
+      separatorTargetShifts,
+      spanDelta: collapsePx === 0 ? 0 : -collapsePx,
+    };
+  }
+
+  const clampedInsertIdx = Math.max(0, Math.min(pinnedMeta.length, targetPinnedIndex));
+  const insertEntryIndex =
+    clampedInsertIdx < pinnedMeta.length
+      ? pinnedMeta[clampedInsertIdx]!.entryIndex
+      : pinnedMeta.length > 0
+        ? pinnedMeta[pinnedMeta.length - 1]!.entryIndex + 1
+        : 1;
+
+  const gapPx = gapOpen * slotPitch;
+  const collapsePx = mode === "promote-running" && sourceEntryIndex >= 0 ? (1 - presence) * slotPitch : 0;
+
+  for (let i = 0; i < entries.length; i += 1) {
+    const e = entries[i]!;
+    let shift = i < insertEntryIndex ? -0.5 * gapPx : 0.5 * gapPx;
+    if (mode === "promote-running" && sourceEntryIndex >= 0) {
+      if (i < sourceEntryIndex) shift += 0.5 * collapsePx;
+      else if (i > sourceEntryIndex) shift -= 0.5 * collapsePx;
+    }
+    if (e.type === "separator") {
+      separatorTargetShifts.set(e.id, shift);
+    } else {
+      itemTargetShifts.set(e.item.slotId, shift);
+    }
+  }
+
+  const netSpanDelta = gapPx - collapsePx;
+  return {
+    itemTargetShifts,
+    separatorTargetShifts,
+    spanDelta: netSpanDelta === 0 ? 0 : netSpanDelta,
+  };
 }
 
 /**

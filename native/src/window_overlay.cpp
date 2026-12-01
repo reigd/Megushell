@@ -19,6 +19,7 @@ struct OverlayRegionEntry {
   bool has_base_ex = false;
   bool passthrough_active = false;
   bool full_window_interactive = false;
+  bool internal_drag_active = false;
 };
 
 struct OverlaySyncUpdate {
@@ -221,15 +222,21 @@ POINT clamp_point_to_monitors(POINT pt) noexcept {
   return pt;
 }
 
-bool overlay_peek_needs_passthrough_sync(int32_t screen_x, int32_t screen_y, bool mouse_down) noexcept {
+bool overlay_peek_needs_passthrough_sync(int32_t screen_x, int32_t screen_y, uint8_t mouse_state) noexcept {
   auto& s = overlay_store();
   std::unique_lock<std::mutex> lk(s.mtx, std::try_to_lock);
   if (!lk.owns_lock() || s.entries.empty()) return false;
+  if (mouse_state == 2) {
+    return true;
+  }
   const POINT pt{screen_x, screen_y};
   for (const auto& [hw, entry] : s.entries) {
     if (!hw || !IsWindow(hw) || !IsWindowVisible(hw)) continue;
-    if (mouse_down && !entry.passthrough_active) {
-      continue;  // Keep capture intact during Dock drag-out or slider drag.
+    if (mouse_state == 0 && entry.internal_drag_active) {
+      return true;
+    }
+    if (mouse_state == 1 && entry.internal_drag_active && !entry.passthrough_active) {
+      continue;  // Keep capture intact during internal Dock drag-out or slider drag.
     }
     const bool desired = entry.full_window_interactive ? false : !point_in_entry_screen(hw, entry, pt);
     if (desired != entry.passthrough_active) {
@@ -239,7 +246,12 @@ bool overlay_peek_needs_passthrough_sync(int32_t screen_x, int32_t screen_y, boo
   return false;
 }
 
-void notify_overlay_passthrough_sync(int32_t screen_x, int32_t screen_y, bool mouse_down) {
+void notify_overlay_passthrough_sync(
+    int32_t screen_x,
+    int32_t screen_y,
+    uint8_t mouse_state,
+    int32_t down_x,
+    int32_t down_y) {
   notify_backdrop_scene_activity();
   std::vector<OverlaySyncUpdate> updates;
   {
@@ -247,9 +259,17 @@ void notify_overlay_passthrough_sync(int32_t screen_x, int32_t screen_y, bool mo
     std::lock_guard<std::mutex> lk(s.mtx);
     prune_dead_entries_locked(s);
     const POINT pt{screen_x, screen_y};
+    const POINT down_pt{down_x, down_y};
     for (auto& [hw, entry] : s.entries) {
       if (!IsWindowVisible(hw)) continue;
-      if (mouse_down && !entry.passthrough_active) {
+      if (mouse_state == 2) {
+        entry.internal_drag_active =
+            !entry.full_window_interactive && point_in_entry_screen(hw, entry, down_pt);
+      } else if (mouse_state == 0) {
+        entry.internal_drag_active = false;
+      }
+
+      if (mouse_state != 0 && entry.internal_drag_active && !entry.passthrough_active) {
         continue;
       }
       const bool desired = entry.full_window_interactive ? false : !point_in_entry_screen(hw, entry, pt);

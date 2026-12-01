@@ -232,6 +232,19 @@ export interface ResolvedIconPreview {
   iconFullBleed: boolean;
 }
 
+export interface ResolvedDropApp {
+  sourcePath: string;
+  isPinnableApp: boolean;
+  id: string;
+  label: string;
+  exePath: string;
+  aumid: string;
+  args: string;
+  iconDataUrl: string | null;
+  iconFullBleed: boolean;
+  iconKey?: string;
+}
+
 export type SettingsPaneId = "appearance" | "dock" | "menubar" | "customization";
 export type PowerDialogKind = "restart" | "shutdown" | "logoff";
 export type WindowCommandKind = "minimize" | "zoom" | "bring-all" | "show-all";
@@ -404,6 +417,7 @@ export interface NativeBridge {
   onDockMenuAction(cb: (action: DockMenuActionEvent) => void): Promise<() => void>;
   onNativeFileDrop(cb: (ev: NativeFileDropEvent) => void): Promise<() => void>;
   resolveIconPreview(exePath: string, aumid: string): Promise<ResolvedIconPreview>;
+  inspectDropPaths(paths: string[]): Promise<ResolvedDropApp[]>;
 
   // M3 Menu bar, System Status & Settings commands
   getShellSettings(): Promise<ShellSettings>;

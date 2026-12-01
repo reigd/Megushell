@@ -13,7 +13,9 @@ export type CubicBezier = readonly [number, number, number, number];
 export const MOTION_SPRINGS = {
   dockMagnify: { type: "spring", stiffness: 520, damping: 41, mass: 0.8 } satisfies SpringSpec,
   dockNeighborSpread: { type: "spring", stiffness: 390, damping: 30, mass: 0.75 } satisfies SpringSpec,
-  dockDragGap: { type: "spring", stiffness: 380, damping: 28, mass: 0.85 } satisfies SpringSpec,
+  dockDragGap: { type: "spring", stiffness: 410, damping: 36, mass: 0.8 } satisfies SpringSpec,
+  dockDragReorder: { type: "spring", stiffness: 460, damping: 38, mass: 0.8 } satisfies SpringSpec,
+  dockCapsuleResize: { type: "spring", stiffness: 390, damping: 35, mass: 0.8 } satisfies SpringSpec,
   autoHideSlide: { type: "spring", stiffness: 340, damping: 32, mass: 0.9 } satisfies SpringSpec,
   popoverAppear: { type: "spring", stiffness: 430, damping: 30, mass: 0.8 } satisfies SpringSpec,
   sliderThumb: { type: "spring", stiffness: 520, damping: 36, mass: 0.6 } satisfies SpringSpec,
@@ -47,6 +49,16 @@ export const MOTION_TIMINGS = {
   dockRemovePoof: {
     durationMs: 360,
     particleCount: 6,
+  },
+  dockDrag: {
+    startThresholdPx: 5,
+    railCrossDeadzonePx: 18,
+    railCrossDamping: 0.14,
+    railLiftPx: 3,
+    railScale: 1.04,
+    liftedScale: 1.08,
+    reorderHysteresisRatio: 0.08,
+    slotExitDurationMs: 180,
   },
   dockAutoHide: {
     revealDelayMs: 120,

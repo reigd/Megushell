@@ -25,6 +25,7 @@ import type {
   PowerDialogPayload,
   RecentItemEntry,
   RegionRect,
+  ResolvedDropApp,
   ResolvedIconPreview,
   SettingsPaneId,
   ShellPopoverHostRect,
@@ -174,6 +175,8 @@ function createTauriNativeBridge(): NativeBridge {
     },
     resolveIconPreview: (exePath: string, aumid: string) =>
       callCommand<ResolvedIconPreview>("resolve_icon_preview", { exePath, aumid }),
+    inspectDropPaths: (paths: string[]) =>
+      callCommand<ResolvedDropApp[]>("inspect_drop_paths", { paths }),
 
     // M3 Menu bar, System Status & Settings commands
     getShellSettings: () => callCommand<ShellSettings>("get_shell_settings"),

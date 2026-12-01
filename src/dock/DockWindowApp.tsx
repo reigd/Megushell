@@ -32,9 +32,10 @@ export function DockWindowApp() {
   const lastBlurSigRef = useRef<string>("");
   const rectsInFlightRef = useRef<boolean>(false);
   const pendingClickRectsRef = useRef<RegionRect[] | null>(null);
-  const blurInFlightRef = useRef<boolean>(false);
+  const blurInFlightCountRef = useRef<number>(0);
   const pendingBlurSpecRef = useRef<BackdropBlurSpec | null>(null);
   const unmountedRef = useRef<boolean>(false);
+  const [blurCalibrated, setBlurCalibrated] = useState<boolean>(() => !bridge.isNative);
   const winBoundsRef = useRef<DockWindowBounds | null>(null);
   winBoundsRef.current = winBounds;
 
@@ -348,22 +349,36 @@ export function DockWindowApp() {
 
   const dpr = window.devicePixelRatio || 1;
 
+  const MAX_BLUR_IN_FLIGHT = 3;
+
   const flushBackdropBlur = useCallback(() => {
-    if (!bridge.isNative || blurInFlightRef.current) return;
-    const next = pendingBlurSpecRef.current;
-    if (!next) return;
-    pendingBlurSpecRef.current = null;
-    blurInFlightRef.current = true;
-    void bridge
-      .syncWindowBackdropBlur("dock", next)
-      .catch(() => {})
-      .finally(() => {
-        blurInFlightRef.current = false;
-        if (!unmountedRef.current && pendingBlurSpecRef.current) {
-          flushBackdropBlur();
-        }
-      });
+    if (!bridge.isNative) return;
+    while (blurInFlightCountRef.current < MAX_BLUR_IN_FLIGHT && pendingBlurSpecRef.current) {
+      const next = pendingBlurSpecRef.current;
+      pendingBlurSpecRef.current = null;
+      blurInFlightCountRef.current += 1;
+      void bridge
+        .syncWindowBackdropBlur("dock", next)
+        .then(() => {
+          if (!unmountedRef.current) setBlurCalibrated(true);
+        })
+        .catch(() => {
+          if (!unmountedRef.current) setBlurCalibrated(true);
+        })
+        .finally(() => {
+          blurInFlightCountRef.current = Math.max(0, blurInFlightCountRef.current - 1);
+          if (!unmountedRef.current && pendingBlurSpecRef.current) {
+            flushBackdropBlur();
+          }
+        });
+    }
   }, [bridge]);
+
+  useEffect(() => {
+    if (!bridge.isNative || blurCalibrated) return;
+    const id = window.setTimeout(() => setBlurCalibrated(true), 350);
+    return () => window.clearTimeout(id);
+  }, [blurCalibrated, bridge.isNative]);
 
   const pushBackdropBlur = useCallback(
     (rect: RegionRect | null, bounds: DockWindowBounds | null) => {
@@ -397,6 +412,9 @@ export function DockWindowApp() {
               blurSigma: 0,
               saturation: 1,
             };
+      if (!spec.enabled && bounds) {
+        setBlurCalibrated(true);
+      }
       const sig = `${spec.enabled}|${spec.x},${spec.y},${spec.width},${spec.height},${spec.radius}|${spec.blurSigma}|${spec.saturation}`;
       if (sig === lastBlurSigRef.current) return;
       lastBlurSigRef.current = sig;
@@ -441,8 +459,19 @@ export function DockWindowApp() {
     };
   }, [bridge]);
 
+  const dockReadyToReveal = !bridge.isNative || (dock.ready && blurCalibrated);
+
   return (
-    <div style={{ width: "100vw", height: "100vh", position: "relative", background: "transparent" }}>
+    <div
+      style={{
+        width: "100vw",
+        height: "100vh",
+        position: "relative",
+        background: "transparent",
+        opacity: dockReadyToReveal ? 1 : 0,
+        pointerEvents: dockReadyToReveal ? "auto" : "none",
+      }}
+    >
       <DockBar
         entries={dock.entries}
         settings={dock.config.settings}
@@ -467,6 +496,7 @@ export function DockWindowApp() {
         onMenuAction={(act) => void dock.handleMenuAction(act)}
         onDropFiles={(item, paths) => void dock.dropFilesOnSlot(item, paths)}
         onReorderPinned={(src, idx) => void dock.reorderPinnedSlot(src, idx)}
+        onPinExternalApps={(apps, idx) => void dock.pinExternalApps(apps, idx)}
         onRemovePinned={(item, x, y) => void dock.removePinnedSlot(item, x, y)}
         onClickThroughRectsChange={handleClickThroughRects}
         onGlassCapsuleRectChange={handleGlassCapsuleRect}

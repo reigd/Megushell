@@ -407,20 +407,45 @@ export function DockSandboxApp({ onSwitchTab }: DockSandboxAppProps) {
             >
               <div className="gg-dock-sandbox-widget">
                 <div className="gg-dock-sandbox-widget__title">
-                  <Sparkles size={14} /> Drag-and-Drop Test File
+                  <Sparkles size={14} /> Drag-and-Drop: Pin Apps &amp; Open Files
                 </div>
                 <p className="gg-dock-sandbox-widget__desc">
-                  Drag this file onto any app icon in the Dock below to launch/open with it.
+                  Drag an app shortcut onto the Dock to pin it without launching, or drop a file on an icon to open.
                 </p>
-                <div
-                  draggable
-                  className="gg-dock-sample-file"
-                  onDragStart={(ev) => {
-                    ev.dataTransfer.setData("text/ggshell-file", "C:\\Users\\Demo\\Documents\\report-q4.pdf");
-                    ev.dataTransfer.effectAllowed = "copy";
-                  }}
-                >
-                  <FileText size={15} /> report-q4.pdf
+                <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
+                  <div
+                    draggable
+                    data-testid="sandbox-drag-app-vscode"
+                    className="gg-dock-sample-file"
+                    onDragStart={(ev) => {
+                      ev.dataTransfer.setData("text/ggshell-app-path", "C:\\ProgramData\\Microsoft\\Windows\\Start Menu\\Programs\\VS Code.lnk");
+                      ev.dataTransfer.effectAllowed = "copy";
+                    }}
+                  >
+                    <Sparkles size={14} /> VS Code.lnk
+                  </div>
+                  <div
+                    draggable
+                    data-testid="sandbox-drag-app-discord"
+                    className="gg-dock-sample-file"
+                    onDragStart={(ev) => {
+                      ev.dataTransfer.setData("text/ggshell-app-path", "C:\\Program Files\\Discord\\Discord.exe");
+                      ev.dataTransfer.effectAllowed = "copy";
+                    }}
+                  >
+                    <Sparkles size={14} /> Discord.exe
+                  </div>
+                  <div
+                    draggable
+                    data-testid="sandbox-drag-file-pdf"
+                    className="gg-dock-sample-file"
+                    onDragStart={(ev) => {
+                      ev.dataTransfer.setData("text/ggshell-file", "C:\\Users\\Demo\\Documents\\report-q4.pdf");
+                      ev.dataTransfer.effectAllowed = "copy";
+                    }}
+                  >
+                    <FileText size={15} /> report-q4.pdf
+                  </div>
                 </div>
               </div>
             </LiquidGlassSurface>
@@ -492,6 +517,7 @@ export function DockSandboxApp({ onSwitchTab }: DockSandboxAppProps) {
             onMenuAction={(act) => void dock.handleMenuAction(act)}
             onDropFiles={(item, paths) => void dock.dropFilesOnSlot(item, paths)}
             onReorderPinned={(src, idx) => void dock.reorderPinnedSlot(src, idx)}
+            onPinExternalApps={(apps, idx) => void dock.pinExternalApps(apps, idx)}
             onRemovePinned={(item, x, y) => void dock.removePinnedSlot(item, x, y)}
           />
         </div>

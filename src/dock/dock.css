@@ -164,7 +164,24 @@
   position: relative;
   flex: none;
   overflow: visible;
-  will-change: transform;
+  will-change: transform, opacity;
+}
+
+.gg-dock-slot-item--dragging {
+  z-index: 25;
+  pointer-events: none;
+}
+
+.gg-dock-slot-item--dragging .gg-dock-slot {
+  pointer-events: none;
+}
+
+.gg-dock-slot-item--dragging .gg-dock-indicator {
+  opacity: 0 !important;
+}
+
+.gg-dock-slot-item--dragging .gg-dock-tile .gg-squircle-icon {
+  filter: drop-shadow(0 14px 26px rgba(0, 0, 0, 0.38));
 }
 
 .gg-dock-slot {
@@ -181,22 +198,42 @@
   overflow: visible;
 }
 
-.gg-dock-slot-item--dragged-hidden {
-  width: 0 !important;
-  height: 0 !important;
-  opacity: 0;
-  margin: 0 -4px;
+.gg-dock-exiting-ghost {
+  position: absolute;
+  z-index: 1;
   pointer-events: none;
-  transition: width 0.2s cubic-bezier(0.22, 1, 0.36, 1), height 0.2s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.14s ease;
+  will-change: transform, opacity;
+  animation: ggDockSlotExit 0.18s cubic-bezier(0.22, 1, 0.36, 1) forwards;
 }
 
-.gg-dock-drag-gap {
-  flex: none;
-  border-radius: 14px;
-  background: rgba(255, 255, 255, 0.08);
-  transition:
-    width 0.18s cubic-bezier(0.22, 1, 0.36, 1),
-    height 0.18s cubic-bezier(0.22, 1, 0.36, 1);
+.gg-dock-exiting-ghost--bottom {
+  left: 50%;
+  bottom: var(--dock-pad-indicator);
+}
+
+.gg-dock-exiting-ghost--left {
+  left: var(--dock-pad-indicator);
+  top: 50%;
+}
+
+.gg-dock-exiting-ghost--right {
+  right: var(--dock-pad-indicator);
+  top: 50%;
+}
+
+@keyframes ggDockSlotExit {
+  from {
+    opacity: 0.92;
+    transform: translate3d(var(--exit-tx), var(--exit-ty), 0) scale(1);
+  }
+  to {
+    opacity: 0;
+    transform: translate3d(var(--exit-tx), var(--exit-ty), 0) scale(0.28);
+  }
+}
+
+.gg-reduced-motion .gg-dock-exiting-ghost {
+  animation-duration: 0.04s;
 }
 
 .gg-dock-tile {
@@ -422,14 +459,6 @@
   line-height: 1.2;
 }
 
-.gg-dock-drag-ghost {
-  position: fixed;
-  z-index: 900;
-  transform: translate(-50%, -50%) scale(1.06);
-  pointer-events: none;
-  filter: drop-shadow(0 14px 28px rgba(0, 0, 0, 0.36));
-}
-
 .gg-dock-remove-pill {
   position: absolute;
   left: 50%;
@@ -440,6 +469,8 @@
   font-size: 12px;
   font-weight: 600;
   white-space: nowrap;
+  pointer-events: none;
+  animation: ggHoverPillIn 0.1s cubic-bezier(0.22, 1, 0.36, 1) forwards;
 }
 
 .gg-poof-layer {

@@ -3,10 +3,15 @@ import {
   FINDER_SLOT_ID,
   TRASH_SLOT_ID,
   buildDockEntries,
+  computeDockDragShifts,
   computeDockMagnificationShifts,
   computeDockRestCenters,
+  computeDragTargetPinnedIndex,
+  computeDragVisualCrossOffset,
   decideDockClickAction,
   isDragClearOfDock,
+  isLikelyPinnableAppPath,
+  matchesExactPinRecord,
   recordRecentApp,
   reorderPinnedList,
   resolveDockMagnificationFocusOffset,
@@ -395,5 +400,150 @@ describe("Dock click rules & drag behavior", () => {
     });
     expect(aboveUnmagnified.withinLocalEnvelope).toBe(false);
     expect(aboveUnmagnified.slotId).toBeNull();
+  });
+
+  it("identifies likely pinnable app paths, matches exact pins, and keeps drag rail smooth", () => {
+    expect(isLikelyPinnableAppPath("C:\\Apps\\Code.exe")).toBe(true);
+    expect(isLikelyPinnableAppPath("C:\\Desktop\\My App.lnk")).toBe(true);
+    expect(isLikelyPinnableAppPath("C:\\Desktop\\Game.url")).toBe(true);
+    expect(isLikelyPinnableAppPath("C:\\Desktop\\Tool.appref-ms")).toBe(true);
+    expect(isLikelyPinnableAppPath("C:\\Windows\\explorer.exe")).toBe(false);
+    expect(isLikelyPinnableAppPath("C:\\Docs\\report.pdf")).toBe(false);
+    expect(isLikelyPinnableAppPath("C:\\Docs\\readme.txt")).toBe(false);
+
+    expect(
+      matchesExactPinRecord(
+        { exePath: "C:\\Program Files\\Chrome\\chrome.exe", aumid: "", args: "--app-id=1" },
+        { exePath: "C:\\Program Files\\Chrome\\chrome.exe", aumid: "", args: "--app-id=2" }
+      )
+    ).toBe(false);
+    expect(
+      matchesExactPinRecord(
+        { exePath: "C:\\Program Files\\Chrome\\chrome.exe", aumid: "", args: "--app-id=1" },
+        { exePath: "c:/program files/chrome/chrome.exe", aumid: "", args: "--app-id=1" }
+      )
+    ).toBe(true);
+
+    // Rail deadzone keeps horizontal drags planted, then smoothsteps upward
+    const rail = computeDragVisualCrossOffset({ rawCrossLiftPx: 10, removeThresholdPx: 50 });
+    expect(rail.liftProgress).toBe(0);
+    expect(rail.visualCrossLiftPx).toBeCloseTo(3 + 10 * 0.14, 3);
+
+    const lifted = computeDragVisualCrossOffset({ rawCrossLiftPx: 55, removeThresholdPx: 50 });
+    expect(lifted.liftProgress).toBe(1);
+    expect(lifted.visualCrossLiftPx).toBeCloseTo(55, 3);
+
+    // Reorder hysteresis prevents jitter at exact midpoint
+    const centers = [-108, -36, 36, 108];
+    expect(
+      computeDragTargetPinnedIndex({
+        pinnedRestCenters: centers,
+        pointerCenterOffset: -70, // slightly past midpoint -72, still within 8% hysteresis (5.76px)
+        slotPitch: 72,
+        currentTargetIndex: 0,
+        mode: "reorder",
+        hysteresisRatio: 0.08,
+      })
+    ).toBe(0);
+    expect(
+      computeDragTargetPinnedIndex({
+        pinnedRestCenters: centers,
+        pointerCenterOffset: -60, // clearly past midpoint + hysteresis
+        slotPitch: 72,
+        currentTargetIndex: 0,
+        mode: "reorder",
+        hysteresisRatio: 0.08,
+      })
+    ).toBe(1);
+    expect(
+      computeDragTargetPinnedIndex({
+        pinnedRestCenters: [],
+        pointerCenterOffset: 20,
+        slotPitch: 72,
+        currentTargetIndex: 0,
+        mode: "insert",
+      })
+    ).toBe(0);
+  });
+
+  it("computes zero-discontinuity drag shifts for reorder, drag-out collapse, external pin, and running promote", () => {
+    const config = makeBaseConfig();
+    config.settings.showSuggestedAndRecentApps = false;
+    const baseSize = 64;
+    const slotPitch = 64 + 8;
+    const entries = buildDockEntries({ config, windows: [], backgroundProcesses: [] });
+    const { restCenters, separatorRestCenters } = computeDockRestCenters(entries, baseSize);
+
+    // 1. Reorder pinned index 0 -> 2 shifts siblings 1 and 2 left by -slotPitch, spanDelta == 0
+    const reorderShifts = computeDockDragShifts({
+      entries,
+      baseSize,
+      mode: "reorder-pinned",
+      sourceSlotId: "pin:browser",
+      targetPinnedIndex: 2,
+      sourcePresence: 1,
+    });
+    expect(reorderShifts.spanDelta).toBe(0);
+    expect(reorderShifts.itemTargetShifts.get("pin:terminal")).toBe(-slotPitch);
+    expect(reorderShifts.itemTargetShifts.get("pin:music")).toBe(-slotPitch);
+    expect(reorderShifts.itemTargetShifts.get(FINDER_SLOT_ID)).toBe(0);
+    expect(reorderShifts.itemTargetShifts.get(TRASH_SLOT_ID)).toBe(0);
+
+    // 2. Dragging pin:browser clear of Dock (sourcePresence = 0) matches post-removal rest centers 1:1
+    const collapseShifts = computeDockDragShifts({
+      entries,
+      baseSize,
+      mode: "reorder-pinned",
+      sourceSlotId: "pin:browser",
+      targetPinnedIndex: 0,
+      sourcePresence: 0,
+    });
+    expect(collapseShifts.spanDelta).toBe(-slotPitch);
+    const removedCfg = {
+      ...config,
+      pinnedApps: config.pinnedApps.filter((p) => p.id !== "browser"),
+    };
+    const postRemoveEntries = buildDockEntries({ config: removedCfg, windows: [], backgroundProcesses: [] });
+    const postRemoveRest = computeDockRestCenters(postRemoveEntries, baseSize);
+    for (const sid of [FINDER_SLOT_ID, "pin:terminal", "pin:music", TRASH_SLOT_ID]) {
+      const shiftedPos = (restCenters.get(sid) ?? 0) + (collapseShifts.itemTargetShifts.get(sid) ?? 0);
+      expect(shiftedPos).toBeCloseTo(postRemoveRest.restCenters.get(sid)!, 3);
+    }
+    expect(
+      (separatorRestCenters.get("sep-right") ?? 0) +
+        (collapseShifts.separatorTargetShifts.get("sep-right") ?? 0)
+    ).toBeCloseTo(postRemoveRest.separatorRestCenters.get("sep-right")!, 3);
+
+    // 3. External pin gap open (insertGapOpen = 1 at index 1) matches post-pin rest centers 1:1
+    const extShifts = computeDockDragShifts({
+      entries,
+      baseSize,
+      mode: "external-pin",
+      targetPinnedIndex: 1,
+      insertGapOpen: 1,
+    });
+    expect(extShifts.spanDelta).toBe(slotPitch);
+    const addedCfg = {
+      ...config,
+      pinnedApps: [
+        config.pinnedApps[0]!,
+        {
+          id: "vscode",
+          label: "VS Code",
+          exePath: "C:\\Apps\\Code.exe",
+          aumid: "",
+          args: "",
+          iconFullBleed: true,
+        },
+        config.pinnedApps[1]!,
+        config.pinnedApps[2]!,
+      ],
+    };
+    const postPinEntries = buildDockEntries({ config: addedCfg, windows: [], backgroundProcesses: [] });
+    const postPinRest = computeDockRestCenters(postPinEntries, baseSize);
+    for (const sid of [FINDER_SLOT_ID, "pin:browser", "pin:terminal", "pin:music", TRASH_SLOT_ID]) {
+      const shiftedPos = (restCenters.get(sid) ?? 0) + (extShifts.itemTargetShifts.get(sid) ?? 0);
+      expect(shiftedPos).toBeCloseTo(postPinRest.restCenters.get(sid)!, 3);
+    }
   });
 });
