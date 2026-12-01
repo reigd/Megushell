@@ -1,6 +1,7 @@
 #include <gtest/gtest.h>
 #include <windows.h>
 #include <dwmapi.h>
+#include <ole2.h>
 #include <shlobj.h>
 #include <shobjidl.h>
 #include <wrl/client.h>
@@ -473,6 +474,62 @@ TEST(ShellCoreS2, CompanionBackdropBlurExpandsRightEdgeImmediatelyOnScreen) {
 
   DestroyWindow(owner);
   DestroyWindow(bg_hwnd);
+}
+
+TEST(ShellCoreS2, CompanionBackdropBlurMultiRectLifecycleAndBoundingState) {
+  WNDCLASSEXW wc{};
+  wc.cbSize = sizeof(wc);
+  wc.lpfnWndProc = DefWindowProcW;
+  wc.hInstance = GetModuleHandleW(nullptr);
+  wc.lpszClassName = L"GGTestBlurMultiRectOwnerWnd";
+  RegisterClassExW(&wc);
+
+  HWND hwnd = CreateWindowExW(
+      WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+      L"GGTestBlurMultiRectOwnerWnd",
+      L"BlurMultiRectOwner",
+      WS_POPUP,
+      100,
+      100,
+      400,
+      560,
+      nullptr,
+      nullptr,
+      GetModuleHandleW(nullptr),
+      nullptr);
+  ASSERT_NE(hwnd, nullptr);
+  ASSERT_EQ(gg_make_window_non_activating(reinterpret_cast<intptr_t>(hwnd), 1).code, 0);
+  ASSERT_EQ(gg_position_window(reinterpret_cast<intptr_t>(hwnd), 100, 100, 400, 560, 1, 1).code, 0);
+
+  const GgRegionRect rects[3] = {
+      {120, 120, 148, 68, 34},
+      {280, 120, 148, 148, 30},
+      {120, 200, 68, 68, 34},
+  };
+  ASSERT_EQ(gg_sync_window_backdrop_blur_rects(reinterpret_cast<intptr_t>(hwnd), 1, rects, 3, 12.5f, 1.2f).code, 0);
+
+  uint8_t active = 0;
+  int32_t b_left = 0, b_top = 0, b_width = 0, b_height = 0;
+  float b_sigma = 0.0f;
+  ASSERT_EQ(gg_get_window_backdrop_blur_state(
+                reinterpret_cast<intptr_t>(hwnd), &active, &b_left, &b_top, &b_width, &b_height, &b_sigma)
+                .code,
+            0);
+  EXPECT_EQ(active, 1);
+  EXPECT_EQ(b_left, 121);
+  EXPECT_EQ(b_top, 121);
+  EXPECT_EQ(b_width, 306);
+  EXPECT_EQ(b_height, 146);
+  EXPECT_NEAR(b_sigma, 12.5f, 0.01f);
+
+  ASSERT_EQ(gg_sync_window_backdrop_blur_rects(reinterpret_cast<intptr_t>(hwnd), 0, nullptr, 0, 0.0f, 1.0f).code, 0);
+  ASSERT_EQ(gg_get_window_backdrop_blur_state(
+                reinterpret_cast<intptr_t>(hwnd), &active, &b_left, &b_top, &b_width, &b_height, &b_sigma)
+                .code,
+            0);
+  EXPECT_EQ(active, 0);
+
+  DestroyWindow(hwnd);
 }
 
 TEST(ShellCoreS1, ScreenRectCaptureReturnsValidPngOrGracefulError) {
@@ -1378,4 +1435,92 @@ TEST(ShellCoreS2, OverlayPassthroughTracksExternalDragLeaveWhilePreservingIntern
 
   EXPECT_EQ(gg_clear_window_region(reinterpret_cast<intptr_t>(hwnd)).code, 0);
   DestroyWindow(hwnd);
+}
+
+TEST(ShellCoreS2, SyncWebviewDropTargetsPropagatesToMissingRenderChild) {
+  struct MinimalDropTarget final : public IDropTarget {
+    LONG ref_count = 1;
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** ppv) override {
+      if (!ppv) return E_POINTER;
+      if (riid == IID_IUnknown || riid == IID_IDropTarget) {
+        *ppv = static_cast<IDropTarget*>(this);
+        AddRef();
+        return S_OK;
+      }
+      *ppv = nullptr;
+      return E_NOINTERFACE;
+    }
+    ULONG STDMETHODCALLTYPE AddRef() override { return static_cast<ULONG>(InterlockedIncrement(&ref_count)); }
+    ULONG STDMETHODCALLTYPE Release() override {
+      const LONG next = InterlockedDecrement(&ref_count);
+      if (next == 0) delete this;
+      return static_cast<ULONG>(next);
+    }
+    HRESULT STDMETHODCALLTYPE DragEnter(IDataObject*, DWORD, POINTL, DWORD* pdwEffect) override {
+      if (pdwEffect) *pdwEffect = DROPEFFECT_COPY;
+      return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE DragOver(DWORD, POINTL, DWORD* pdwEffect) override {
+      if (pdwEffect) *pdwEffect = DROPEFFECT_COPY;
+      return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE DragLeave() override { return S_OK; }
+    HRESULT STDMETHODCALLTYPE Drop(IDataObject*, DWORD, POINTL, DWORD* pdwEffect) override {
+      if (pdwEffect) *pdwEffect = DROPEFFECT_COPY;
+      return S_OK;
+    }
+  };
+
+  const HRESULT ole_hr = OleInitialize(nullptr);
+  ASSERT_TRUE(SUCCEEDED(ole_hr) || ole_hr == S_FALSE);
+
+  HINSTANCE inst = GetModuleHandleW(nullptr);
+  auto register_cls = [&](const wchar_t* name) {
+    WNDCLASSEXW wc{};
+    wc.cbSize = sizeof(wc);
+    wc.lpfnWndProc = DefWindowProcW;
+    wc.hInstance = inst;
+    wc.lpszClassName = name;
+    RegisterClassExW(&wc);
+  };
+  register_cls(L"GGTestOleRootWnd");
+  register_cls(L"Chrome_WidgetWin_0");
+  register_cls(L"Chrome_RenderWidgetHostHWND");
+
+  HWND root = CreateWindowExW(0, L"GGTestOleRootWnd", L"Root", WS_POPUP, 0, 0, 200, 100, nullptr, nullptr, inst, nullptr);
+  ASSERT_NE(root, nullptr);
+  HWND w0 = CreateWindowExW(0, L"Chrome_WidgetWin_0", L"", WS_CHILD, 0, 0, 200, 100, root, nullptr, inst, nullptr);
+  ASSERT_NE(w0, nullptr);
+  HWND render = CreateWindowExW(0, L"Chrome_RenderWidgetHostHWND", L"", WS_CHILD, 0, 0, 200, 100, w0, nullptr, inst, nullptr);
+  ASSERT_NE(render, nullptr);
+
+  auto* target = new MinimalDropTarget();
+  ASSERT_TRUE(SUCCEEDED(RegisterDragDrop(w0, target)));
+  ASSERT_NE(GetPropW(w0, L"OleDropTargetInterface"), nullptr);
+  ASSERT_EQ(GetPropW(render, L"OleDropTargetInterface"), nullptr);
+
+  ASSERT_EQ(gg_sync_webview_drop_targets(reinterpret_cast<intptr_t>(root)).code, 0);
+  EXPECT_EQ(GetPropW(render, L"OleDropTargetInterface"), GetPropW(w0, L"OleDropTargetInterface"));
+
+  RevokeDragDrop(render);
+  RevokeDragDrop(w0);
+  target->Release();
+  DestroyWindow(root);
+  if (SUCCEEDED(ole_hr)) OleUninitialize();
+}
+
+TEST(ShellCoreM3, QuerySystemStatusPopulatesInputSourcesBluetoothAndAudioJson) {
+  GgSystemStatus st{};
+  ASSERT_EQ(gg_query_system_status(&st).code, 0);
+  EXPECT_GT(std::strlen(st.username), 0u);
+  EXPECT_GE(std::strlen(st.input_source_code), 2u);
+  EXPECT_GT(std::strlen(st.input_source_name), 0u);
+  EXPECT_EQ(st.input_sources_json[0], '[');
+  EXPECT_EQ(st.bluetooth_devices_json[0], '[');
+  EXPECT_EQ(st.audio_devices_json[0], '[');
+  EXPECT_LE(st.brightness_percent, 100u);
+
+  // Invalid window command rejects cleanly without crashing.
+  EXPECT_NE(gg_window_command(0, 999).code, 0);
+  EXPECT_NE(gg_set_keyboard_layout(0, 0).code, 0);
 }

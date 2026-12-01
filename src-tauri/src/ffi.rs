@@ -108,6 +108,20 @@ pub struct GgSystemStatus {
     pub audio_devices_json: [c_char; 1024],
     pub username: [c_char; 128],
     pub os_prefers_24h: u8,
+    pub input_source_code: [c_char; 16],
+    pub input_source_name: [c_char; 64],
+    pub input_sources_json: [c_char; 1024],
+    pub bluetooth_available: u8,
+    pub bluetooth_enabled: u8,
+    pub bluetooth_devices_json: [c_char; 1024],
+    pub brightness_supported: u8,
+    pub brightness_percent: u8,
+    pub media_active: u8,
+    pub media_playing: u8,
+    pub media_title: [c_char; 160],
+    pub media_artist: [c_char; 128],
+    pub media_app: [c_char; 64],
+    pub nearby_share_mode: u8,
 }
 
 #[repr(C)]
@@ -181,6 +195,7 @@ extern "C" {
         rects: *const GgRegionRect,
         count: u32,
     ) -> GgResult;
+    pub fn gg_sync_webview_drop_targets(hwnd: isize) -> GgResult;
     #[allow(dead_code)]
     pub fn gg_get_window_click_through_bounds(
         hwnd: isize,
@@ -206,6 +221,14 @@ extern "C" {
         width: i32,
         height: i32,
         radius_px: i32,
+        blur_sigma_px: f32,
+        saturation: f32,
+    ) -> GgResult;
+    pub fn gg_sync_window_backdrop_blur_rects(
+        owner_hwnd: isize,
+        enabled: u8,
+        screen_rects: *const GgRegionRect,
+        rect_count: u32,
         blur_sigma_px: f32,
         saturation: f32,
     ) -> GgResult;
@@ -355,6 +378,10 @@ extern "C" {
     ) -> GgResult;
     pub fn gg_query_system_status(out_status: *mut GgSystemStatus) -> GgResult;
     pub fn gg_set_master_volume(level: f32, muted: u8) -> GgResult;
+    pub fn gg_set_default_audio_device(device_id_utf8: *const c_char) -> GgResult;
+    pub fn gg_set_keyboard_layout(target_hwnd: isize, hkl_value: u64) -> GgResult;
+    pub fn gg_set_display_brightness(percent: u8) -> GgResult;
+    pub fn gg_media_control(action: u32) -> GgResult;
     pub fn gg_send_shortcut_to_hwnd(
         hwnd: isize,
         ctrl: u8,

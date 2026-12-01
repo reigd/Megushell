@@ -142,4 +142,12 @@ void notify_owner_window_positioned(HWND owner_hwnd, bool visible) noexcept;
 void destroy_window_backdrop_blur(HWND owner_hwnd) noexcept;
 void shutdown_backdrop_blur_runtime() noexcept;
 
+void query_media_status_internal(
+    uint8_t& out_active,
+    uint8_t& out_playing,
+    std::string& out_title,
+    std::string& out_artist,
+    std::string& out_app) noexcept;
+GgResult media_control_internal(uint32_t action) noexcept;
+
 }  // namespace gg

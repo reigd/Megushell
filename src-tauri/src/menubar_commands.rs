@@ -12,9 +12,25 @@ use std::sync::OnceLock;
 use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindowBuilder};
 
 const MENUBAR_APPBAR_BASE_ID: u32 = 100;
+const ALLOWED_STATUS_ITEMS: [&str; 7] = [
+    "bluetooth",
+    "display",
+    "input-source",
+    "sound",
+    "battery",
+    "network",
+    "spotlight",
+];
 
 fn default_true() -> bool {
     true
+}
+
+fn default_status_item_order() -> Vec<String> {
+    ALLOWED_STATUS_ITEMS
+        .iter()
+        .map(|s| (*s).to_string())
+        .collect()
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -33,14 +49,26 @@ pub struct ShellSettingsDto {
     pub clock_use_24h: bool,
     pub show_clock_date: bool,
     pub show_day_of_week: bool,
+    #[serde(default)]
+    pub flash_clock_separators: bool,
+    #[serde(default = "default_true")]
+    pub show_clock_am_pm: bool,
     pub show_wifi: bool,
     pub show_battery: bool,
     pub show_battery_percent: bool,
     pub show_sound: bool,
     #[serde(default = "default_true")]
+    pub show_input_source: bool,
+    #[serde(default)]
+    pub show_bluetooth: bool,
+    #[serde(default)]
+    pub show_display: bool,
+    #[serde(default = "default_true")]
     pub show_spotlight: bool,
     #[serde(default = "default_true")]
     pub show_control_center: bool,
+    #[serde(default = "default_status_item_order")]
+    pub status_item_order: Vec<String>,
     pub wallpaper_id: String,
 }
 
@@ -59,12 +87,18 @@ impl Default for ShellSettingsDto {
             clock_use_24h: false,
             show_clock_date: true,
             show_day_of_week: true,
+            flash_clock_separators: false,
+            show_clock_am_pm: true,
             show_wifi: true,
             show_battery: true,
             show_battery_percent: false,
             show_sound: true,
+            show_input_source: true,
+            show_bluetooth: false,
+            show_display: false,
             show_spotlight: true,
             show_control_center: true,
+            status_item_order: default_status_item_order(),
             wallpaper_id: "golden-gate-sunlit".to_string(),
         }
     }
@@ -85,10 +119,29 @@ pub fn normalize_shell_settings(mut cfg: ShellSettingsDto) -> ShellSettingsDto {
         "never" | "desktop" | "fullscreen" | "always" => cfg.menu_bar_autohide,
         _ => "fullscreen".to_string(),
     };
+    let mut normalized_order: Vec<String> = Vec::with_capacity(ALLOWED_STATUS_ITEMS.len());
+    for item in &cfg.status_item_order {
+        if ALLOWED_STATUS_ITEMS.contains(&item.as_str()) && !normalized_order.contains(item) {
+            normalized_order.push(item.clone());
+        }
+    }
+    for default_item in ALLOWED_STATUS_ITEMS {
+        if !normalized_order
+            .iter()
+            .any(|existing| existing == default_item)
+        {
+            normalized_order.push(default_item.to_string());
+        }
+    }
+    cfg.status_item_order = normalized_order;
     if cfg.wallpaper_id.trim().is_empty() {
         cfg.wallpaper_id = "golden-gate-sunlit".to_string();
     }
     cfg
+}
+
+fn default_audio_volume() -> f32 {
+    1.0
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -97,8 +150,37 @@ pub struct AudioDeviceDto {
     pub id: String,
     pub name: String,
     pub is_default: bool,
+    #[serde(default)]
     pub is_muted: bool,
+    #[serde(default = "default_audio_volume")]
     pub volume: f32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct InputSourceDto {
+    pub hkl: String,
+    pub code: String,
+    pub name: String,
+    pub is_active: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct BluetoothDeviceDto {
+    pub name: String,
+    pub connected: bool,
+    pub address: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct MediaStatusDto {
+    pub active: bool,
+    pub playing: bool,
+    pub title: String,
+    pub artist: String,
+    pub app: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -118,6 +200,16 @@ pub struct SystemStatusDto {
     pub audio_devices: Vec<AudioDeviceDto>,
     pub username: String,
     pub os_prefers_24h: bool,
+    pub input_source_code: String,
+    pub input_source_name: String,
+    pub input_sources: Vec<InputSourceDto>,
+    pub bluetooth_available: bool,
+    pub bluetooth_enabled: bool,
+    pub bluetooth_devices: Vec<BluetoothDeviceDto>,
+    pub brightness_supported: bool,
+    pub brightness_percent: u8,
+    pub media: MediaStatusDto,
+    pub nearby_share_mode: u8,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -233,6 +325,13 @@ pub(crate) fn query_system_status_sync() -> AppResult<SystemStatusDto> {
     let audio_devices: Vec<AudioDeviceDto> =
         serde_json::from_str(&devices_json).unwrap_or_default();
 
+    let input_json = ffi::cstr_array_to_string(&raw.input_sources_json);
+    let input_sources: Vec<InputSourceDto> = serde_json::from_str(&input_json).unwrap_or_default();
+
+    let bt_json = ffi::cstr_array_to_string(&raw.bluetooth_devices_json);
+    let bluetooth_devices: Vec<BluetoothDeviceDto> =
+        serde_json::from_str(&bt_json).unwrap_or_default();
+
     let remaining = if raw.battery_seconds_remaining >= 0 {
         Some(raw.battery_seconds_remaining)
     } else {
@@ -254,6 +353,22 @@ pub(crate) fn query_system_status_sync() -> AppResult<SystemStatusDto> {
         audio_devices,
         username: ffi::cstr_array_to_string(&raw.username),
         os_prefers_24h: raw.os_prefers_24h != 0,
+        input_source_code: ffi::cstr_array_to_string(&raw.input_source_code),
+        input_source_name: ffi::cstr_array_to_string(&raw.input_source_name),
+        input_sources,
+        bluetooth_available: raw.bluetooth_available != 0,
+        bluetooth_enabled: raw.bluetooth_enabled != 0,
+        bluetooth_devices,
+        brightness_supported: raw.brightness_supported != 0,
+        brightness_percent: raw.brightness_percent.min(100),
+        media: MediaStatusDto {
+            active: raw.media_active != 0,
+            playing: raw.media_playing != 0,
+            title: ffi::cstr_array_to_string(&raw.media_title),
+            artist: ffi::cstr_array_to_string(&raw.media_artist),
+            app: ffi::cstr_array_to_string(&raw.media_app),
+        },
+        nearby_share_mode: raw.nearby_share_mode.min(2),
     })
 }
 
@@ -274,6 +389,73 @@ pub fn set_master_volume(level: f32, muted: bool) -> AppResult<()> {
     // SAFETY: COM endpoint volume call inside native shellcore.
     let res = unsafe { ffi::gg_set_master_volume(clamped, u8::from(muted)) };
     ffi::check_result(res)
+}
+
+#[tauri::command]
+pub async fn set_default_audio_device(device_id: String) -> AppResult<()> {
+    let c_id = ffi::to_cstring(&device_id)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        // SAFETY: Valid NUL-terminated UTF-8 string passed to shellcore.
+        let res = unsafe { ffi::gg_set_default_audio_device(c_id.as_ptr()) };
+        ffi::check_result(res)
+    })
+    .await
+    .map_err(|e| AppError::Invalid(format!("worker join failed: {e}")))?
+}
+
+#[tauri::command]
+pub async fn set_keyboard_layout(target_hwnd: isize, hkl: String) -> AppResult<()> {
+    let trimmed = hkl.trim();
+    let hkl_val = if let Some(hex) = trimmed
+        .strip_prefix("0x")
+        .or_else(|| trimmed.strip_prefix("0X"))
+    {
+        u64::from_str_radix(hex, 16)
+    } else {
+        trimmed.parse::<u64>()
+    }
+    .map_err(|_| AppError::Invalid(format!("invalid HKL value: {hkl}")))?;
+
+    tauri::async_runtime::spawn_blocking(move || {
+        // SAFETY: Validated non-zero HKL value passed to shellcore.
+        let res = unsafe { ffi::gg_set_keyboard_layout(target_hwnd, hkl_val) };
+        ffi::check_result(res)
+    })
+    .await
+    .map_err(|e| AppError::Invalid(format!("worker join failed: {e}")))?
+}
+
+#[tauri::command]
+pub async fn set_display_brightness(percent: u8) -> AppResult<()> {
+    let clamped = percent.min(100);
+    tauri::async_runtime::spawn_blocking(move || {
+        // SAFETY: Clamped brightness percentage passed to shellcore.
+        let res = unsafe { ffi::gg_set_display_brightness(clamped) };
+        ffi::check_result(res)
+    })
+    .await
+    .map_err(|e| AppError::Invalid(format!("worker join failed: {e}")))?
+}
+
+#[tauri::command]
+pub async fn media_control(action: String) -> AppResult<()> {
+    let code: u32 = match action.as_str() {
+        "toggle" => 0,
+        "next" => 1,
+        "previous" => 2,
+        other => {
+            return Err(AppError::Invalid(format!(
+                "unsupported media control action: {other}"
+            )))
+        }
+    };
+    tauri::async_runtime::spawn_blocking(move || {
+        // SAFETY: Validated media action code passed to shellcore.
+        let res = unsafe { ffi::gg_media_control(code) };
+        ffi::check_result(res)
+    })
+    .await
+    .map_err(|e| AppError::Invalid(format!("worker join failed: {e}")))?
 }
 
 pub(crate) fn enumerate_recent_items_sync() -> AppResult<Vec<RecentItemDto>> {
@@ -338,6 +520,16 @@ pub fn execute_window_command(hwnd: isize, command: String) -> AppResult<()> {
         "zoom" => 1,
         "bring-all" => 2,
         "show-all" => 3,
+        "tile-fill" => 4,
+        "tile-center" => 5,
+        "tile-left" => 6,
+        "tile-right" => 7,
+        "tile-top" => 8,
+        "tile-bottom" => 9,
+        "tile-top-left" => 10,
+        "tile-top-right" => 11,
+        "tile-bottom-left" => 12,
+        "tile-bottom-right" => 13,
         other => {
             return Err(AppError::Invalid(format!(
                 "unsupported window command: {other}"
@@ -354,6 +546,7 @@ pub fn open_system_action(action: String, arg: Option<String>) -> AppResult<()> 
     let allowed = matches!(
         action.as_str(),
         "about-pc"
+            | "system-info"
             | "system-settings"
             | "store"
             | "network-settings"
@@ -361,6 +554,13 @@ pub fn open_system_action(action: String, arg: Option<String>) -> AppResult<()> 
             | "sound-settings"
             | "bluetooth-settings"
             | "display-settings"
+            | "keyboard-settings"
+            | "datetime-settings"
+            | "nearby-share"
+            | "task-view"
+            | "screen-mirroring"
+            | "focus-settings"
+            | "empty-trash"
             | "show-desktop"
             | "open-folder"
             | "open-path"
@@ -383,7 +583,9 @@ pub fn open_system_action(action: String, arg: Option<String>) -> AppResult<()> 
                     | "desktop"
                     | "documents"
                     | "downloads"
+                    | "recents"
                     | "applications"
+                    | "utilities"
                     | "computer"
                     | "network"
                     | "trash"
@@ -528,7 +730,7 @@ pub async fn ensure_menubar_overlay_windows(
     visible: bool,
     bar_height_logical: Option<f64>,
 ) -> AppResult<Vec<usize>> {
-    ensure_menubar_overlay_windows_internal(&app, visible, bar_height_logical.unwrap_or(28.0))
+    ensure_menubar_overlay_windows_internal(&app, visible, bar_height_logical.unwrap_or(24.0))
 }
 
 unsafe extern "C" fn on_native_outside_click(
@@ -625,11 +827,15 @@ pub fn compute_shell_popover_host_rect(
         )
     } else {
         let (w, h) = match kind {
-            "calendar" => (336.0, 404.0),
-            "network" => (328.0, 290.0),
-            "battery" => (320.0, 250.0),
-            "sound" => (336.0, 320.0),
-            "control-center" => (324.0, 396.0),
+            "calendar" => (316.0, 444.0),
+            "network" => (296.0, 290.0),
+            "battery" => (284.0, 250.0),
+            "sound" => (308.0, 350.0),
+            "display" => (292.0, 190.0),
+            "bluetooth" => (296.0, 320.0),
+            "input-source" => (260.0, 280.0),
+            "overflow" => (264.0, 120.0),
+            "control-center" => (324.0, 720.0),
             _ => (340.0, 340.0),
         };
         let pad_x = 28.0;
@@ -640,7 +846,9 @@ pub fn compute_shell_popover_host_rect(
         (
             padded_w,
             padded_h,
-            anchor_right - px_padded_w + (pad_x * scale).round() as i32,
+            anchor_right - px_padded_w
+                + (pad_x * scale).round() as i32
+                + (8.0 * scale).round() as i32,
             anchor_bottom,
         )
     };
@@ -710,13 +918,23 @@ pub async fn open_shell_popover(
     let host_rect =
         compute_shell_popover_host_rect(&kind, anchor_x, anchor_bottom, anchor_right, target_mon);
     let win = get_or_create_popover_window(&app)?;
-    let backdrop = capture_popover_backdrop_json(
-        &win,
-        host_rect.left,
-        host_rect.top,
-        host_rect.width,
-        host_rect.height,
-    );
+    let backdrop = if kind == "control-center" {
+        if let Ok(hwnd) = hwnd_from_webview(&win) {
+            // SAFETY: Reset any stale blur before Control Center renders and syncs its own live tile rects.
+            unsafe {
+                let _ = ffi::gg_sync_window_backdrop_blur(hwnd, 0, 0, 0, 0, 0, 0, 0.0, 1.0);
+            }
+        }
+        None
+    } else {
+        capture_popover_backdrop_json(
+            &win,
+            host_rect.left,
+            host_rect.top,
+            host_rect.width,
+            host_rect.height,
+        )
+    };
 
     if let Some(obj) = payload.as_object_mut() {
         obj.insert(
@@ -777,8 +995,11 @@ pub fn close_shell_popover(app: AppHandle, state: tauri::State<'_, AppState>) ->
     let _ = update_outside_click_watch(&app, false);
     if let Some(win) = app.get_webview_window("popover") {
         let hwnd = hwnd_from_webview(&win)?;
-        // SAFETY: Hide non-activating popover cleanly.
-        let _ = unsafe { ffi::gg_position_window(hwnd, 0, 0, 1, 1, 0, 0) };
+        // SAFETY: Clear live companion blur and hide non-activating popover cleanly.
+        unsafe {
+            let _ = ffi::gg_sync_window_backdrop_blur(hwnd, 0, 0, 0, 0, 0, 0, 0.0, 1.0);
+            let _ = ffi::gg_position_window(hwnd, 0, 0, 1, 1, 0, 0);
+        }
     }
     let _ = app.emit("ggshell://shell-popover-closed", ());
     Ok(())
@@ -1091,6 +1312,42 @@ mod tests {
         let parsed_custom: ShellSettingsDto = serde_json::from_str(&custom_logo_json)
             .expect("custom logo settings json parses cleanly");
         assert!(parsed_custom.use_custom_menu_bar_logo);
+        assert!(parsed_custom.show_input_source);
+        assert!(!parsed_custom.show_bluetooth);
+        assert!(!parsed_custom.show_display);
+        assert!(parsed_custom.show_clock_am_pm);
+        assert!(!parsed_custom.flash_clock_separators);
+        assert_eq!(parsed_custom.status_item_order, default_status_item_order());
+
+        let dirty_order = ShellSettingsDto {
+            status_item_order: vec![
+                "sound".into(),
+                "unknown-item".into(),
+                "sound".into(),
+                "battery".into(),
+            ],
+            ..ShellSettingsDto::default()
+        };
+        let norm_order = normalize_shell_settings(dirty_order);
+        assert_eq!(
+            norm_order.status_item_order,
+            vec![
+                "sound",
+                "battery",
+                "bluetooth",
+                "display",
+                "input-source",
+                "network",
+                "spotlight"
+            ]
+        );
+
+        let partial_audio_json = r#"[{"id":"dev-1","name":"Speakers","isDefault":true}]"#;
+        let parsed_audio: Vec<AudioDeviceDto> =
+            serde_json::from_str(partial_audio_json).expect("partial audio json parses cleanly");
+        assert_eq!(parsed_audio.len(), 1);
+        assert!(!parsed_audio[0].is_muted);
+        assert_eq!(parsed_audio[0].volume, 1.0);
     }
 
     #[test]
@@ -1098,6 +1355,8 @@ mod tests {
         let status = query_system_status_sync().expect("system status query succeeds");
         assert!(!status.username.is_empty());
         assert!(status.battery_percent <= 100);
+        assert!(!status.input_source_code.is_empty());
+        assert!(status.brightness_percent <= 100);
         assert!(matches!(
             status.network_kind.as_str(),
             "offline" | "wifi" | "ethernet"

@@ -617,6 +617,18 @@ export function useDockController(options?: { monitorIndex?: number }): DockCont
         await bridge.setOpenAtLogin(item.slotId, item.exePath, item.aumid, item.args, !current);
         return;
       }
+      if (ev.action === "remove-recent") {
+        const curr = configRef.current;
+        const nextRecents = curr.recentApps.filter(
+          (r) =>
+            `recent:${r.id}` !== item.slotId &&
+            !matchesPinIdentity(r, item.exePath, item.aumid)
+        );
+        if (nextRecents.length !== curr.recentApps.length) {
+          await persistConfig({ ...curr, recentApps: nextRecents });
+        }
+        return;
+      }
       if (ev.action === "toggle-pin") {
         const curr = configRef.current;
         if (item.isPinned) {
@@ -810,13 +822,24 @@ export function useDockController(options?: { monitorIndex?: number }): DockCont
 
   const removePinnedSlot = useCallback(
     async (item: DockSlotItem, poofX: number, poofY: number) => {
-      if (item.kind !== "app" || !item.isPinned) return;
+      if (item.kind !== "app" || (!item.isPinned && !item.isRecent)) return;
       spawnPoof(poofX, poofY);
       const curr = configRef.current;
-      const nextPinned = curr.pinnedApps.filter(
-        (p) => !matchesPinIdentity(p, item.exePath, item.aumid)
+      const nextPinned = item.isPinned
+        ? curr.pinnedApps.filter(
+            (p) => `pin:${p.id}` !== item.slotId && !matchesPinIdentity(p, item.exePath, item.aumid)
+          )
+        : curr.pinnedApps;
+      const nextRecents = curr.recentApps.filter(
+        (r) =>
+          `recent:${r.id}` !== item.slotId && !matchesPinIdentity(r, item.exePath, item.aumid)
       );
-      await persistConfig({ ...curr, pinnedApps: nextPinned });
+      if (
+        nextPinned.length !== curr.pinnedApps.length ||
+        nextRecents.length !== curr.recentApps.length
+      ) {
+        await persistConfig({ ...curr, pinnedApps: nextPinned, recentApps: nextRecents });
+      }
     },
     [persistConfig, spawnPoof]
   );

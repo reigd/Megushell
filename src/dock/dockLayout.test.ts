@@ -545,5 +545,27 @@ describe("Dock click rules & drag behavior", () => {
       const shiftedPos = (restCenters.get(sid) ?? 0) + (extShifts.itemTargetShifts.get(sid) ?? 0);
       expect(shiftedPos).toBeCloseTo(postPinRest.restCenters.get(sid)!, 3);
     }
+
+    // 4. Dragging a recent app clear of Dock (mode: "remove-slot", sourcePresence = 0) shrinks cleanly
+    const recentCfg = makeBaseConfig();
+    recentCfg.settings.showSuggestedAndRecentApps = true;
+    const recentEntries = buildDockEntries({
+      config: recentCfg,
+      windows: [],
+      backgroundProcesses: [],
+    });
+    const recentRest = computeDockRestCenters(recentEntries, baseSize);
+    const recentRemoveShifts = computeDockDragShifts({
+      entries: recentEntries,
+      baseSize,
+      mode: "remove-slot",
+      sourceSlotId: "recent:r4",
+      sourcePresence: 0,
+    });
+    expect(recentRemoveShifts.spanDelta).toBe(-slotPitch);
+    expect(recentRemoveShifts.itemTargetShifts.get("pin:browser")).toBeCloseTo(0.5 * slotPitch, 3);
+    expect(recentRemoveShifts.itemTargetShifts.get(TRASH_SLOT_ID)).toBeCloseTo(-0.5 * slotPitch, 3);
+    expect(recentRemoveShifts.separatorTargetShifts.get("sep-right")).toBeCloseTo(-0.5 * slotPitch, 3);
+    expect(recentRest.restCenters.has("recent:r4")).toBe(true);
   });
 });

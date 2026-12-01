@@ -2,12 +2,22 @@ import type { DockPinRecord, RecentItemEntry, TrackedWindow } from "../shared/ip
 import { filterHelpSearchEntries, resolveFrontmostAppDisplayName } from "./menuGeometry";
 import type { MenuActionDescriptor, TopMenuDefinition } from "./menuTypes";
 
-export type SpotlightCategory = "Window" | "App" | "Recent" | "Settings" | "System" | "Menu";
+export type SpotlightCategory =
+  | "Calculator"
+  | "Window"
+  | "App"
+  | "Recent"
+  | "Settings"
+  | "System"
+  | "Menu";
+
+export type SpotlightFilterTab = "all" | "apps" | "windows" | "settings" | "commands";
 
 export type SpotlightResultAction =
   | MenuActionDescriptor
   | { type: "launch-finder" }
-  | { type: "launch-trash" };
+  | { type: "launch-trash" }
+  | { type: "copy-text"; text: string };
 
 export interface SpotlightResultItem {
   id: string;
@@ -16,6 +26,100 @@ export interface SpotlightResultItem {
   category: SpotlightCategory;
   score: number;
   action: SpotlightResultAction;
+}
+
+/**
+ * Pure, safe recursive-descent arithmetic evaluator (`+ - * / %` and parentheses; zero eval).
+ */
+export function evaluateSpotlightMath(rawQuery: string): string | null {
+  const input = rawQuery.trim();
+  if (!input || !/[+\-*/%]/.test(input)) return null;
+  if (/[^0-9+\-*/%().\s]/.test(input)) return null;
+
+  let pos = 0;
+  const skipWs = () => {
+    while (pos < input.length && /\s/.test(input[pos] ?? "")) pos++;
+  };
+
+  const parseExpr = (): number => {
+    let val = parseTerm();
+    while (true) {
+      skipWs();
+      const ch = input[pos];
+      if (ch === "+" || ch === "-") {
+        pos++;
+        const rhs = parseTerm();
+        val = ch === "+" ? val + rhs : val - rhs;
+      } else {
+        break;
+      }
+    }
+    return val;
+  };
+
+  const parseTerm = (): number => {
+    let val = parseFactor();
+    while (true) {
+      skipWs();
+      const ch = input[pos];
+      if (ch === "*" || ch === "/" || ch === "%") {
+        pos++;
+        const rhs = parseFactor();
+        if ((ch === "/" || ch === "%") && rhs === 0) {
+          return Number.NaN;
+        }
+        val = ch === "*" ? val * rhs : ch === "/" ? val / rhs : val % rhs;
+      } else {
+        break;
+      }
+    }
+    return val;
+  };
+
+  const parseFactor = (): number => {
+    skipWs();
+    const ch = input[pos];
+    if (ch === "+") {
+      pos++;
+      return parseFactor();
+    }
+    if (ch === "-") {
+      pos++;
+      return -parseFactor();
+    }
+    if (ch === "(") {
+      pos++;
+      const inner = parseExpr();
+      skipWs();
+      if (input[pos] !== ")") return Number.NaN;
+      pos++;
+      return inner;
+    }
+    const start = pos;
+    let seenDigit = false;
+    let seenDot = false;
+    while (pos < input.length) {
+      const c = input[pos] ?? "";
+      if (c >= "0" && c <= "9") {
+        seenDigit = true;
+        pos++;
+      } else if (c === "." && !seenDot) {
+        seenDot = true;
+        pos++;
+      } else {
+        break;
+      }
+    }
+    if (!seenDigit) return Number.NaN;
+    const num = Number(input.slice(start, pos));
+    return Number.isFinite(num) ? num : Number.NaN;
+  };
+
+  const result = parseExpr();
+  skipWs();
+  if (pos !== input.length || !Number.isFinite(result)) return null;
+  const rounded = Math.round(result * 1_000_000) / 1_000_000;
+  return Number.isInteger(rounded) ? String(rounded) : String(rounded);
 }
 
 const STATIC_SYSTEM_ITEMS: Array<{
@@ -45,8 +149,8 @@ const STATIC_SYSTEM_ITEMS: Array<{
   {
     id: "spot-sys-ggshell-menubar",
     title: "Menu Bar Settings",
-    subtitle: "Background, Spotlight, Control Center & Clock",
-    keywords: "settings menubar clock battery wifi sound spotlight control center",
+    subtitle: "Background, Spotlight, Control Center, Input & Clock",
+    keywords: "settings menubar clock battery wifi sound spotlight control center bluetooth input",
     category: "Settings",
     action: { type: "open-settings", pane: "menubar" },
   },
@@ -85,7 +189,7 @@ const STATIC_SYSTEM_ITEMS: Array<{
   {
     id: "spot-sys-display",
     title: "Display Settings",
-    subtitle: "Resolution, scaling & monitors",
+    subtitle: "Resolution, scaling & brightness",
     keywords: "display monitor screen resolution scaling brightness",
     category: "Settings",
     action: { type: "system-action", action: "display-settings" },
@@ -105,6 +209,14 @@ const STATIC_SYSTEM_ITEMS: Array<{
     keywords: "power battery energy sleep",
     category: "Settings",
     action: { type: "system-action", action: "power-settings" },
+  },
+  {
+    id: "spot-sys-keyboard",
+    title: "Keyboard & Input Settings",
+    subtitle: "Manage input languages and typing",
+    keywords: "keyboard input language layout typing",
+    category: "Settings",
+    action: { type: "system-action", action: "keyboard-settings" },
   },
   {
     id: "spot-sys-about",
@@ -167,33 +279,52 @@ function scoreTextMatch(needle: string, title: string, secondary: string): numbe
   return 0;
 }
 
+function matchesFilterTab(category: SpotlightCategory, filterTab: SpotlightFilterTab): boolean {
+  if (filterTab === "all" || category === "Calculator") return true;
+  if (filterTab === "apps") return category === "App" || category === "Recent";
+  if (filterTab === "windows") return category === "Window";
+  if (filterTab === "settings") return category === "Settings";
+  if (filterTab === "commands") return category === "Menu" || category === "System";
+  return true;
+}
+
 export interface BuildSpotlightParams {
   query: string;
   windows: TrackedWindow[];
   pinnedApps: DockPinRecord[];
   recentItems: RecentItemEntry[];
   menus: TopMenuDefinition[];
+  filterTab?: SpotlightFilterTab;
   limit?: number;
 }
 
 /**
- * Builds ranked Spotlight results across open windows, Dock apps, recent items,
- * system/GGShell settings, and frontmost app menu commands.
+ * Builds ranked Spotlight results across arithmetic calculator, open windows,
+ * Dock apps, recent items, system/GGShell settings, and frontmost app menu commands.
  */
 export function buildSpotlightResults(params: BuildSpotlightParams): SpotlightResultItem[] {
-  const { query, windows, pinnedApps, recentItems, menus, limit = 10 } = params;
+  const {
+    query,
+    windows,
+    pinnedApps,
+    recentItems,
+    menus,
+    filterTab = "all",
+    limit = 10,
+  } = params;
   const needle = query.trim().toLowerCase();
   const results: SpotlightResultItem[] = [];
   const seenIds = new Set<string>();
 
   const pushUnique = (item: SpotlightResultItem) => {
+    if (!matchesFilterTab(item.category, filterTab)) return;
     if (seenIds.has(item.id)) return;
     seenIds.add(item.id);
     results.push(item);
   };
 
   if (!needle) {
-    for (const w of windows.slice(0, 3)) {
+    for (const w of windows.slice(0, 4)) {
       const appTitle = resolveFrontmostAppDisplayName(w);
       pushUnique({
         id: `spot-win-${w.hwnd}`,
@@ -214,7 +345,7 @@ export function buildSpotlightResults(params: BuildSpotlightParams): SpotlightRe
       action: { type: "launch-finder" },
     });
 
-    for (const app of pinnedApps.slice(0, 3)) {
+    for (const app of pinnedApps.slice(0, 4)) {
       pushUnique({
         id: `spot-app-${app.id}`,
         title: app.label,
@@ -225,7 +356,7 @@ export function buildSpotlightResults(params: BuildSpotlightParams): SpotlightRe
       });
     }
 
-    for (const sys of STATIC_SYSTEM_ITEMS.slice(0, 4)) {
+    for (const sys of STATIC_SYSTEM_ITEMS) {
       pushUnique({
         id: sys.id,
         title: sys.title,
@@ -237,6 +368,18 @@ export function buildSpotlightResults(params: BuildSpotlightParams): SpotlightRe
     }
 
     return results.slice(0, Math.max(1, limit));
+  }
+
+  const mathResult = evaluateSpotlightMath(query);
+  if (mathResult !== null) {
+    pushUnique({
+      id: `spot-calc-${mathResult}`,
+      title: `= ${mathResult}`,
+      subtitle: `${query.trim()} · Copy result`,
+      category: "Calculator",
+      score: 200,
+      action: { type: "copy-text", text: mathResult },
+    });
   }
 
   for (const w of windows) {

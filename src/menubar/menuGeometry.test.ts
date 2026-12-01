@@ -129,7 +129,10 @@ describe("menuGeometry & builders", () => {
     const altBuild = buildMenuBarMenus({
       frontWindow: FRONT_WIN,
       allWindows: MOCK_WINDOWS,
-      recentItems: [],
+      recentItems: [
+        { label: "VS Code", path: "C:\\Code.exe", isApp: true, modifiedMs: 10 },
+        { label: "Notes.md", path: "C:\\Notes.md", isApp: false, modifiedMs: 9 },
+      ],
       status: MOCK_STATUS,
       themePreference: "auto",
     });
@@ -138,6 +141,12 @@ describe("menuGeometry & builders", () => {
 
     const appleItems = altBuild.find((m) => m.key === "apple")?.items ?? [];
     expect(appleItems.some((i) => i.id === "apple-store" || i.label?.includes("Store"))).toBe(false);
+    const aboutRow = appleItems.find((i) => i.id === "apple-about");
+    expect(aboutRow?.altLabel).toBe("System Information...");
+    expect(aboutRow?.altAction).toEqual({ type: "system-action", action: "system-info" });
+    const recentSub = appleItems.find((i) => i.id === "apple-recent")?.submenu ?? [];
+    expect(recentSub.some((i) => i.kind === "section-header" && i.label === "Applications")).toBe(true);
+    expect(recentSub.some((i) => i.kind === "section-header" && i.label === "Documents")).toBe(true);
     const quitShellRow = appleItems.find((i) => i.id === "apple-quit-ggshell");
     expect(quitShellRow?.label).toBe("Quit GGShell");
     expect(quitShellRow?.action).toEqual({ type: "quit-shell" });
@@ -215,9 +224,18 @@ describe("menuGeometry & builders", () => {
     });
     expect(parts.datePart).toContain("Mar 21");
     expect(parts.timePart).toBe("21:05");
+
+    const noAmPm = formatMenuBarClockParts(sampleDate, {
+      showDayOfWeek: false,
+      showClockDate: false,
+      clockUse24h: false,
+      showClockSeconds: false,
+      showClockAmPm: false,
+    });
+    expect(noAmPm.timePart).toBe("9:05");
   });
 
-  it("includes Finder Go menu only when Finder/Desktop is frontmost", () => {
+  it("includes Finder File/Go menus when Finder is frontmost and Window Move & Resize tiling submenu", () => {
     const finderMenus = buildMenuBarMenus({
       frontWindow: null,
       allWindows: MOCK_WINDOWS,
@@ -235,7 +253,13 @@ describe("menuGeometry & builders", () => {
       "window",
       "help",
     ]);
+    const finderFile = finderMenus.find((m) => m.key === "file");
+    expect(finderFile?.items.some((i) => i.id === "file-new-finder")).toBe(true);
+    expect(finderFile?.items.some((i) => i.id === "file-empty-trash")).toBe(true);
+
     const goMenu = finderMenus.find((m) => m.key === "go");
+    expect(goMenu?.items.some((i) => i.id === "go-recents")).toBe(true);
+    expect(goMenu?.items.some((i) => i.id === "go-utilities")).toBe(true);
     const desktopRow = goMenu?.items.find((i) => i.id === "go-desktop");
     expect(desktopRow?.action).toEqual({
       type: "system-action",
@@ -251,6 +275,12 @@ describe("menuGeometry & builders", () => {
       themePreference: "auto",
     });
     expect(codeMenus.some((m) => m.key === "go")).toBe(false);
+
+    const winMenu = codeMenus.find((m) => m.key === "window");
+    const moveResize = winMenu?.items.find((i) => i.id === "win-move-resize");
+    expect(moveResize?.submenu?.some((i) => i.id === "tile-left")).toBe(true);
+    expect(moveResize?.submenu?.some((i) => i.id === "tile-top-right")).toBe(true);
+    expect(nextMenuNavIndex(moveResize?.submenu ?? [], -1, 1)).toBe(1); // skips section-header at index 0
   });
 
   it("maintains legible contrast across light/dark luminances and clamps submenus on 1024x768 monitors", () => {

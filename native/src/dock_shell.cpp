@@ -205,7 +205,8 @@ bool resolve_shell_link_fields(
 
   wchar_t target_w[1024]{};
   WIN32_FIND_DATAW fd{};
-  if (FAILED(shell_link->GetPath(target_w, static_cast<int>(std::size(target_w)), &fd, SLGP_RAWPATH))) {
+  if (FAILED(shell_link->GetPath(target_w, static_cast<int>(std::size(target_w)), &fd, SLGP_RAWPATH)) ||
+      target_w[0] == L'\0') {
     shell_link->GetPath(target_w, static_cast<int>(std::size(target_w)), &fd, 0);
   }
 
@@ -257,7 +258,9 @@ bool is_pinnable_target_extension(std::wstring_view ext_lower) noexcept {
   return ext_lower == L".exe" ||
          ext_lower == L".appref-ms" ||
          ext_lower == L".com" ||
-         ext_lower == L".msc";
+         ext_lower == L".msc" ||
+         ext_lower == L".bat" ||
+         ext_lower == L".cmd";
 }
 
 bool is_bare_explorer_target(std::wstring_view exe_lower, std::wstring_view args_w, std::wstring_view aumid_w) noexcept {

@@ -24,12 +24,82 @@
 #include <filesystem>
 #include <mutex>
 #include <string>
+#include <unordered_map>
 #include <unordered_set>
 #include <vector>
 
 using Microsoft::WRL::ComPtr;
 
 namespace {
+
+// Minimal COM interface for Windows 10/11 default audio endpoint switching (IPolicyConfig).
+interface IPolicyConfig : public IUnknown {
+ public:
+  virtual HRESULT STDMETHODCALLTYPE GetMixFormat(PCWSTR, void**) = 0;
+  virtual HRESULT STDMETHODCALLTYPE GetDeviceFormat(PCWSTR, INT, void**) = 0;
+  virtual HRESULT STDMETHODCALLTYPE ResetDeviceFormat(PCWSTR) = 0;
+  virtual HRESULT STDMETHODCALLTYPE SetDeviceFormat(PCWSTR, void*, void*) = 0;
+  virtual HRESULT STDMETHODCALLTYPE GetProcessingPeriod(PCWSTR, INT, PINT64, PINT64) = 0;
+  virtual HRESULT STDMETHODCALLTYPE SetProcessingPeriod(PCWSTR, PINT64) = 0;
+  virtual HRESULT STDMETHODCALLTYPE GetShareMode(PCWSTR, void*) = 0;
+  virtual HRESULT STDMETHODCALLTYPE SetShareMode(PCWSTR, void*) = 0;
+  virtual HRESULT STDMETHODCALLTYPE GetPropertyValue(PCWSTR, const PROPERTYKEY&, PROPVARIANT*) = 0;
+  virtual HRESULT STDMETHODCALLTYPE SetPropertyValue(PCWSTR, const PROPERTYKEY&, PROPVARIANT*) = 0;
+  virtual HRESULT STDMETHODCALLTYPE SetDefaultEndpoint(PCWSTR wszDeviceId, ERole eRole) = 0;
+  virtual HRESULT STDMETHODCALLTYPE SetEndpointVisibility(PCWSTR, INT) = 0;
+};
+
+constexpr CLSID kClsidPolicyConfigClient = {
+    0x870af99c, 0x171d, 0x4f9e, {0xaf, 0x0d, 0xe6, 0x3d, 0xf4, 0x0c, 0x2b, 0xc9}};
+constexpr IID kIidPolicyConfig = {
+    0xf8679f50, 0x850a, 0x41cf, {0x9c, 0x72, 0x43, 0x0f, 0x29, 0x02, 0x90, 0xc8}};
+
+// Minimal Win32 Bluetooth API structures for dynamic BluetoothAPIs.dll loading.
+struct GgBluetoothFindRadioParams {
+  DWORD dwSize;
+};
+
+struct GgBluetoothDeviceSearchParams {
+  DWORD dwSize;
+  BOOL fReturnAuthenticated;
+  BOOL fReturnRemembered;
+  BOOL fReturnUnknown;
+  BOOL fReturnConnected;
+  BOOL fIssueInquiry;
+  UCHAR cTimeoutMultiplier;
+  HANDLE hRadio;
+};
+
+struct GgBluetoothAddress {
+  ULONGLONG ullLong;
+};
+
+struct GgBluetoothDeviceInfo {
+  DWORD dwSize;
+  GgBluetoothAddress Address;
+  ULONG ulClassofDevice;
+  BOOL fConnected;
+  BOOL fRemembered;
+  BOOL fAuthenticated;
+  SYSTEMTIME stLastSeen;
+  SYSTEMTIME stLastUsed;
+  WCHAR szName[248];
+};
+
+// Minimal DXVA2 physical monitor structures for dynamic dxva2.dll loading.
+struct GgPhysicalMonitor {
+  HANDLE hPhysicalMonitor;
+  WCHAR szPhysicalMonitorDescription[128];
+};
+
+struct GgLcdBrightness {
+  UCHAR ucDisplayPolicy;
+  UCHAR ucACBrightness;
+  UCHAR ucDCBrightness;
+};
+
+constexpr DWORD kIoctlVideoQueryDisplayBrightness = 0x00230498;
+constexpr DWORD kIoctlVideoSetDisplayBrightness = 0x0023049C;
 
 std::string json_escape(std::string_view in) {
   std::string out;
@@ -269,12 +339,32 @@ void query_audio_status(float& out_level, uint8_t& out_muted, std::string& out_d
           PropVariantClear(&var);
         }
         const bool is_def = (!default_id.empty() && default_id == dev_id_w);
+        float dev_vol = is_def ? out_level : 1.0f;
+        bool dev_muted = is_def ? (out_muted != 0) : false;
+        ComPtr<IAudioEndpointVolume> dev_ep;
+        if (SUCCEEDED(dev->Activate(__uuidof(IAudioEndpointVolume), CLSCTX_ALL, nullptr, &dev_ep)) && dev_ep) {
+          float s = 1.0f;
+          if (SUCCEEDED(dev_ep->GetMasterVolumeLevelScalar(&s))) {
+            dev_vol = (std::max)(0.0f, (std::min)(1.0f, s));
+          }
+          BOOL m = FALSE;
+          if (SUCCEEDED(dev_ep->GetMute(&m))) {
+            dev_muted = (m != FALSE);
+          }
+        }
+        char vol_buf[24]{};
+        std::snprintf(vol_buf, sizeof(vol_buf), "%.3f", static_cast<double>(dev_vol));
+
         if (!first) json += ",";
         first = false;
         json += "{\"id\":\"" + json_escape(gg::wide_to_utf8(dev_id_w)) + "\",";
         json += "\"name\":\"" + json_escape(friendly) + "\",";
         json += "\"isDefault\":";
         json += is_def ? "true" : "false";
+        json += ",\"isMuted\":";
+        json += dev_muted ? "true" : "false";
+        json += ",\"volume\":";
+        json += vol_buf;
         json += "}";
       }
       json += "]";
@@ -283,6 +373,297 @@ void query_audio_status(float& out_level, uint8_t& out_muted, std::string& out_d
       }
     }
   }
+}
+
+std::string format_hkl_hex(HKL hkl) {
+  const uint64_t val = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(hkl));
+  char buf[32]{};
+  std::snprintf(buf, sizeof(buf), "0x%llX", static_cast<unsigned long long>(val));
+  return buf;
+}
+
+void describe_hkl(HKL hkl, std::string& out_code, std::string& out_name) {
+  const LANGID lang_id = LOWORD(reinterpret_cast<uintptr_t>(hkl));
+  const LCID lcid = MAKELCID(lang_id, SORT_DEFAULT);
+
+  wchar_t iso[16]{};
+  if (GetLocaleInfoW(lcid, LOCALE_SISO639LANGNAME, iso, static_cast<int>(std::size(iso))) > 0) {
+    for (wchar_t& ch : iso) {
+      if (ch == L'\0') break;
+      ch = static_cast<wchar_t>(std::towupper(ch));
+    }
+    out_code = gg::wide_to_utf8(iso);
+  }
+  if (out_code.empty()) {
+    out_code = "EN";
+  } else if (out_code.size() > 3) {
+    out_code.resize(2);
+  }
+
+  wchar_t lang_name[64]{};
+  wchar_t country[16]{};
+  GetLocaleInfoW(lcid, LOCALE_SENGLISHLANGUAGENAME, lang_name, static_cast<int>(std::size(lang_name)));
+  GetLocaleInfoW(lcid, LOCALE_SISO3166CTRYNAME, country, static_cast<int>(std::size(country)));
+
+  std::string base = lang_name[0] ? gg::wide_to_utf8(lang_name) : out_code;
+  std::string ctry = country[0] ? gg::wide_to_utf8(country) : "";
+  out_name = !ctry.empty() ? (base + " (" + ctry + ")") : base;
+}
+
+void query_input_source_status(
+    std::string& out_code,
+    std::string& out_name,
+    std::string& out_json) {
+  out_code = "EN";
+  out_name = "English";
+  out_json = "[]";
+
+  HWND fg = GetForegroundWindow();
+  DWORD fg_tid = fg ? GetWindowThreadProcessId(fg, nullptr) : 0;
+  HKL active_hkl = GetKeyboardLayout(fg_tid);
+  if (!active_hkl) {
+    active_hkl = GetKeyboardLayout(0);
+  }
+
+  describe_hkl(active_hkl, out_code, out_name);
+
+  const int count = GetKeyboardLayoutList(0, nullptr);
+  if (count <= 0) return;
+  std::vector<HKL> list(static_cast<size_t>(count));
+  const int got = GetKeyboardLayoutList(count, list.data());
+  if (got <= 0) return;
+
+  std::string json = "[";
+  bool first = true;
+  std::unordered_set<uintptr_t> seen;
+  for (int i = 0; i < got; ++i) {
+    const HKL h = list[static_cast<size_t>(i)];
+    const uintptr_t raw = reinterpret_cast<uintptr_t>(h);
+    if (!seen.insert(raw).second) continue;
+
+    std::string code;
+    std::string name;
+    describe_hkl(h, code, name);
+    const bool is_active = (h == active_hkl);
+    const std::string entry =
+        std::string(first ? "" : ",") +
+        "{\"hkl\":\"" + format_hkl_hex(h) +
+        "\",\"code\":\"" + json_escape(code) +
+        "\",\"name\":\"" + json_escape(name) +
+        "\",\"isActive\":" + (is_active ? "true" : "false") + "}";
+    if (json.size() + entry.size() + 2 >= 1023) break;
+    json += entry;
+    first = false;
+  }
+  json += "]";
+  out_json = std::move(json);
+}
+
+void query_bluetooth_status(
+    uint8_t& out_available,
+    uint8_t& out_enabled,
+    std::string& out_devices_json) {
+  out_available = 0;
+  out_enabled = 0;
+  out_devices_json = "[]";
+
+  HMODULE bt = LoadLibraryW(L"BluetoothAPIs.dll");
+  if (!bt) return;
+
+  using FnFindFirstRadio = HANDLE(WINAPI*)(const GgBluetoothFindRadioParams*, HANDLE*);
+  using FnFindRadioClose = BOOL(WINAPI*)(HANDLE);
+  using FnFindFirstDevice = HANDLE(WINAPI*)(const GgBluetoothDeviceSearchParams*, GgBluetoothDeviceInfo*);
+  using FnFindNextDevice = BOOL(WINAPI*)(HANDLE, GgBluetoothDeviceInfo*);
+  using FnFindDeviceClose = BOOL(WINAPI*)(HANDLE);
+
+  auto pFindFirstRadio = reinterpret_cast<FnFindFirstRadio>(GetProcAddress(bt, "BluetoothFindFirstRadio"));
+  auto pFindRadioClose = reinterpret_cast<FnFindRadioClose>(GetProcAddress(bt, "BluetoothFindRadioClose"));
+  auto pFindFirstDevice = reinterpret_cast<FnFindFirstDevice>(GetProcAddress(bt, "BluetoothFindFirstDevice"));
+  auto pFindNextDevice = reinterpret_cast<FnFindNextDevice>(GetProcAddress(bt, "BluetoothFindNextDevice"));
+  auto pFindDeviceClose = reinterpret_cast<FnFindDeviceClose>(GetProcAddress(bt, "BluetoothFindDeviceClose"));
+
+  if (pFindFirstRadio && pFindRadioClose) {
+    GgBluetoothFindRadioParams params{};
+    params.dwSize = sizeof(params);
+    HANDLE radio = nullptr;
+    HANDLE find_radio = pFindFirstRadio(&params, &radio);
+    if (find_radio) {
+      out_available = 1;
+      out_enabled = 1;
+
+      struct BtDev {
+        std::string name;
+        bool connected;
+        std::string addr;
+      };
+      std::vector<BtDev> devs;
+      if (pFindFirstDevice && pFindNextDevice && pFindDeviceClose) {
+        GgBluetoothDeviceSearchParams sp{};
+        sp.dwSize = sizeof(sp);
+        sp.fReturnAuthenticated = TRUE;
+        sp.fReturnRemembered = TRUE;
+        sp.fReturnConnected = TRUE;
+        sp.fReturnUnknown = FALSE;
+        sp.fIssueInquiry = FALSE;
+        sp.cTimeoutMultiplier = 0;
+        sp.hRadio = radio;
+
+        GgBluetoothDeviceInfo info{};
+        info.dwSize = sizeof(info);
+        HANDLE find_dev = pFindFirstDevice(&sp, &info);
+        if (find_dev) {
+          do {
+            std::string dev_name = info.szName[0] ? gg::wide_to_utf8(info.szName) : "Bluetooth Device";
+            char addr_buf[24]{};
+            const ULONGLONG a = info.Address.ullLong;
+            std::snprintf(
+                addr_buf,
+                sizeof(addr_buf),
+                "%02X:%02X:%02X:%02X:%02X:%02X",
+                static_cast<unsigned>((a >> 40) & 0xFF),
+                static_cast<unsigned>((a >> 32) & 0xFF),
+                static_cast<unsigned>((a >> 24) & 0xFF),
+                static_cast<unsigned>((a >> 16) & 0xFF),
+                static_cast<unsigned>((a >> 8) & 0xFF),
+                static_cast<unsigned>(a & 0xFF));
+            devs.push_back(BtDev{std::move(dev_name), info.fConnected != FALSE, addr_buf});
+            if (devs.size() >= 12) break;
+            ZeroMemory(&info, sizeof(info));
+            info.dwSize = sizeof(info);
+          } while (pFindNextDevice(find_dev, &info));
+          pFindDeviceClose(find_dev);
+        }
+      }
+
+      std::stable_sort(devs.begin(), devs.end(), [](const BtDev& a, const BtDev& b) {
+        return a.connected && !b.connected;
+      });
+
+      std::string json = "[";
+      bool first = true;
+      for (size_t i = 0; i < (std::min)(devs.size(), size_t(6)); ++i) {
+        const auto& d = devs[i];
+        const std::string entry =
+            std::string(first ? "" : ",") +
+            "{\"name\":\"" + json_escape(d.name) +
+            "\",\"connected\":" + (d.connected ? "true" : "false") +
+            ",\"address\":\"" + json_escape(d.addr) + "\"}";
+        if (json.size() + entry.size() + 2 >= 1023) break;
+        json += entry;
+        first = false;
+      }
+      json += "]";
+      out_devices_json = std::move(json);
+
+      if (radio) CloseHandle(radio);
+      pFindRadioClose(find_radio);
+    }
+  }
+  FreeLibrary(bt);
+}
+
+void query_display_brightness(uint8_t& out_supported, uint8_t& out_percent) {
+  out_supported = 0;
+  out_percent = 100;
+
+  // 1. Fast internal laptop panel brightness via \\.\LCD IOCTL
+  gg::UniqueHandle lcd(CreateFileW(
+      L"\\\\.\\LCD",
+      GENERIC_READ | GENERIC_WRITE,
+      FILE_SHARE_READ | FILE_SHARE_WRITE,
+      nullptr,
+      OPEN_EXISTING,
+      0,
+      nullptr));
+  if (lcd.valid()) {
+    GgLcdBrightness b{};
+    DWORD ret = 0;
+    if (DeviceIoControl(
+            lcd.h,
+            kIoctlVideoQueryDisplayBrightness,
+            nullptr,
+            0,
+            &b,
+            sizeof(b),
+            &ret,
+            nullptr)) {
+      SYSTEM_POWER_STATUS sps{};
+      const bool on_ac = GetSystemPowerStatus(&sps) && sps.ACLineStatus == 1;
+      const UCHAR val = on_ac ? b.ucACBrightness : b.ucDCBrightness;
+      out_supported = 1;
+      out_percent = static_cast<uint8_t>((std::min)(100, static_cast<int>(val)));
+      return;
+    }
+  }
+
+  // 2. Fallback to DDC/CI via dxva2.dll with negative-cache per HMONITOR so unsupported desktop monitors never stall.
+  static std::mutex s_ddc_mtx;
+  static std::unordered_map<uintptr_t, ULONGLONG> s_unsupported_until;
+
+  HMONITOR mon = MonitorFromPoint(POINT{0, 0}, MONITOR_DEFAULTTOPRIMARY);
+  if (!mon) return;
+  const uintptr_t mon_key = reinterpret_cast<uintptr_t>(mon);
+  const ULONGLONG now_ms = GetTickCount64();
+  {
+    std::lock_guard<std::mutex> lock(s_ddc_mtx);
+    auto it = s_unsupported_until.find(mon_key);
+    if (it != s_unsupported_until.end() && now_ms < it->second) {
+      return;
+    }
+  }
+
+  HMODULE dxva = LoadLibraryW(L"dxva2.dll");
+  if (!dxva) return;
+
+  using FnGetCount = BOOL(WINAPI*)(HMONITOR, DWORD*);
+  using FnGetMons = BOOL(WINAPI*)(HMONITOR, DWORD, GgPhysicalMonitor*);
+  using FnGetBright = BOOL(WINAPI*)(HANDLE, DWORD*, DWORD*, DWORD*);
+  using FnDestroy = BOOL(WINAPI*)(DWORD, GgPhysicalMonitor*);
+
+  auto pCount = reinterpret_cast<FnGetCount>(GetProcAddress(dxva, "GetNumberOfPhysicalMonitorsFromHMONITOR"));
+  auto pMons = reinterpret_cast<FnGetMons>(GetProcAddress(dxva, "GetPhysicalMonitorsFromHMONITOR"));
+  auto pGet = reinterpret_cast<FnGetBright>(GetProcAddress(dxva, "GetMonitorBrightness"));
+  auto pDestroy = reinterpret_cast<FnDestroy>(GetProcAddress(dxva, "DestroyPhysicalMonitors"));
+
+  if (pCount && pMons && pGet && pDestroy) {
+    DWORD num = 0;
+    if (pCount(mon, &num) && num > 0) {
+      std::vector<GgPhysicalMonitor> phys(num);
+      if (pMons(mon, num, phys.data())) {
+        DWORD min_b = 0, cur_b = 0, max_b = 0;
+        if (pGet(phys[0].hPhysicalMonitor, &min_b, &cur_b, &max_b) && max_b > min_b) {
+          const double ratio = static_cast<double>(cur_b - min_b) / static_cast<double>(max_b - min_b);
+          out_supported = 1;
+          out_percent = static_cast<uint8_t>(
+              (std::max)(0, (std::min)(100, static_cast<int>(std::lround(ratio * 100.0)))));
+        }
+        pDestroy(num, phys.data());
+      }
+    }
+  }
+  FreeLibrary(dxva);
+
+  if (out_supported == 0) {
+    std::lock_guard<std::mutex> lock(s_ddc_mtx);
+    s_unsupported_until[mon_key] = now_ms + 30000ULL;
+  }
+}
+
+uint8_t query_nearby_share_mode() noexcept {
+  DWORD val = 0;
+  DWORD sz = sizeof(val);
+  if (RegGetValueW(
+          HKEY_CURRENT_USER,
+          L"Software\\Microsoft\\Windows\\CurrentVersion\\CDP",
+          L"NearShareChannelUserAuthzPolicy",
+          RRF_RT_REG_DWORD,
+          nullptr,
+          &val,
+          &sz) == ERROR_SUCCESS) {
+    if (val == 2) return 2;
+    if (val == 1) return 1;
+  }
+  return 0;
 }
 
 bool enable_shutdown_privilege() {
@@ -498,6 +879,41 @@ GgResult gg_query_system_status(GgSystemStatus* out_status) {
       out_status->os_prefers_24h = std::wcschr(time_fmt, L'H') != nullptr ? 1 : 0;
     }
 
+    std::string input_code;
+    std::string input_name;
+    std::string input_json;
+    query_input_source_status(input_code, input_name, input_json);
+    gg::copy_cstr(out_status->input_source_code, sizeof(out_status->input_source_code), input_code);
+    gg::copy_cstr(out_status->input_source_name, sizeof(out_status->input_source_name), input_name);
+    gg::copy_cstr(out_status->input_sources_json, sizeof(out_status->input_sources_json), input_json);
+
+    uint8_t bt_avail = 0;
+    uint8_t bt_enabled = 0;
+    std::string bt_json;
+    query_bluetooth_status(bt_avail, bt_enabled, bt_json);
+    out_status->bluetooth_available = bt_avail;
+    out_status->bluetooth_enabled = bt_enabled;
+    gg::copy_cstr(out_status->bluetooth_devices_json, sizeof(out_status->bluetooth_devices_json), bt_json);
+
+    uint8_t bright_sup = 0;
+    uint8_t bright_pct = 100;
+    query_display_brightness(bright_sup, bright_pct);
+    out_status->brightness_supported = bright_sup;
+    out_status->brightness_percent = bright_pct;
+
+    uint8_t m_active = 0;
+    uint8_t m_playing = 0;
+    std::string m_title;
+    std::string m_artist;
+    std::string m_app;
+    gg::query_media_status_internal(m_active, m_playing, m_title, m_artist, m_app);
+    out_status->media_active = m_active;
+    out_status->media_playing = m_playing;
+    gg::copy_cstr(out_status->media_title, sizeof(out_status->media_title), m_title);
+    gg::copy_cstr(out_status->media_artist, sizeof(out_status->media_artist), m_artist);
+    gg::copy_cstr(out_status->media_app, sizeof(out_status->media_app), m_app);
+    out_status->nearby_share_mode = query_nearby_share_mode();
+
     return gg::ok_result();
   } catch (const std::exception& ex) {
     return gg::err_result(-1, ex.what());
@@ -535,6 +951,126 @@ GgResult gg_set_master_volume(float level, uint8_t muted) {
   } catch (...) {
     return gg::err_result(-1, "unknown error in gg_set_master_volume");
   }
+}
+
+GgResult gg_set_default_audio_device(const char* device_id_utf8) {
+  if (!device_id_utf8 || device_id_utf8[0] == '\0') {
+    return gg::err_result(ERROR_INVALID_PARAMETER, "device_id is empty");
+  }
+  try {
+    gg::ScopedComInit com;
+    const std::wstring wide_id = gg::utf8_to_wide(device_id_utf8);
+    if (wide_id.empty()) {
+      return gg::err_result(ERROR_INVALID_PARAMETER, "invalid device_id");
+    }
+    ComPtr<IPolicyConfig> policy;
+    HRESULT hr = CoCreateInstance(
+        kClsidPolicyConfigClient, nullptr, CLSCTX_ALL, kIidPolicyConfig, reinterpret_cast<void**>(policy.GetAddressOf()));
+    if (FAILED(hr) || !policy) {
+      return gg::hr_err(hr, "CPolicyConfigClient CoCreateInstance failed");
+    }
+    hr = policy->SetDefaultEndpoint(wide_id.c_str(), eConsole);
+    if (FAILED(hr)) return gg::hr_err(hr, "SetDefaultEndpoint(eConsole) failed");
+    (void)policy->SetDefaultEndpoint(wide_id.c_str(), eMultimedia);
+    (void)policy->SetDefaultEndpoint(wide_id.c_str(), eCommunications);
+    return gg::ok_result();
+  } catch (const std::exception& ex) {
+    return gg::err_result(-1, ex.what());
+  } catch (...) {
+    return gg::err_result(-1, "unknown error in gg_set_default_audio_device");
+  }
+}
+
+GgResult gg_set_keyboard_layout(intptr_t target_hwnd, uint64_t hkl_value) {
+  if (hkl_value == 0) {
+    return gg::err_result(ERROR_INVALID_PARAMETER, "hkl_value must be non-zero");
+  }
+  HWND target = reinterpret_cast<HWND>(target_hwnd);
+  if (!target || !IsWindow(target)) {
+    target = GetForegroundWindow();
+  }
+  const HKL hkl = reinterpret_cast<HKL>(static_cast<uintptr_t>(hkl_value));
+  ActivateKeyboardLayout(hkl, KLF_SETFORPROCESS);
+  if (target && IsWindow(target)) {
+    PostMessageW(target, WM_INPUTLANGCHANGEREQUEST, 0, static_cast<LPARAM>(hkl_value));
+  }
+  return gg::ok_result();
+}
+
+GgResult gg_set_display_brightness(uint8_t percent) {
+  const uint8_t clamped = (std::min)(static_cast<uint8_t>(100), percent);
+
+  gg::UniqueHandle lcd(CreateFileW(
+      L"\\\\.\\LCD",
+      GENERIC_READ | GENERIC_WRITE,
+      FILE_SHARE_READ | FILE_SHARE_WRITE,
+      nullptr,
+      OPEN_EXISTING,
+      0,
+      nullptr));
+  if (lcd.valid()) {
+    GgLcdBrightness b{};
+    b.ucDisplayPolicy = 3;  // both AC and DC
+    b.ucACBrightness = clamped;
+    b.ucDCBrightness = clamped;
+    DWORD ret = 0;
+    if (DeviceIoControl(
+            lcd.h,
+            kIoctlVideoSetDisplayBrightness,
+            &b,
+            sizeof(b),
+            nullptr,
+            0,
+            &ret,
+            nullptr)) {
+      return gg::ok_result();
+    }
+  }
+
+  HMONITOR mon = MonitorFromPoint(POINT{0, 0}, MONITOR_DEFAULTTOPRIMARY);
+  if (!mon) {
+    return gg::err_result(ERROR_NOT_SUPPORTED, "no primary monitor for brightness");
+  }
+  HMODULE dxva = LoadLibraryW(L"dxva2.dll");
+  if (!dxva) {
+    return gg::err_result(ERROR_NOT_SUPPORTED, "dxva2.dll unavailable");
+  }
+
+  using FnGetCount = BOOL(WINAPI*)(HMONITOR, DWORD*);
+  using FnGetMons = BOOL(WINAPI*)(HMONITOR, DWORD, GgPhysicalMonitor*);
+  using FnGetBright = BOOL(WINAPI*)(HANDLE, DWORD*, DWORD*, DWORD*);
+  using FnSetBright = BOOL(WINAPI*)(HANDLE, DWORD);
+  using FnDestroy = BOOL(WINAPI*)(DWORD, GgPhysicalMonitor*);
+
+  auto pCount = reinterpret_cast<FnGetCount>(GetProcAddress(dxva, "GetNumberOfPhysicalMonitorsFromHMONITOR"));
+  auto pMons = reinterpret_cast<FnGetMons>(GetProcAddress(dxva, "GetPhysicalMonitorsFromHMONITOR"));
+  auto pGet = reinterpret_cast<FnGetBright>(GetProcAddress(dxva, "GetMonitorBrightness"));
+  auto pSet = reinterpret_cast<FnSetBright>(GetProcAddress(dxva, "SetMonitorBrightness"));
+  auto pDestroy = reinterpret_cast<FnDestroy>(GetProcAddress(dxva, "DestroyPhysicalMonitors"));
+
+  bool ok = false;
+  if (pCount && pMons && pGet && pSet && pDestroy) {
+    DWORD num = 0;
+    if (pCount(mon, &num) && num > 0) {
+      std::vector<GgPhysicalMonitor> phys(num);
+      if (pMons(mon, num, phys.data())) {
+        DWORD min_b = 0, cur_b = 0, max_b = 0;
+        if (pGet(phys[0].hPhysicalMonitor, &min_b, &cur_b, &max_b) && max_b > min_b) {
+          const DWORD target_val = min_b + static_cast<DWORD>(std::lround(
+              (static_cast<double>(clamped) / 100.0) * static_cast<double>(max_b - min_b)));
+          ok = (pSet(phys[0].hPhysicalMonitor, target_val) != FALSE);
+        }
+        pDestroy(num, phys.data());
+      }
+    }
+  }
+  FreeLibrary(dxva);
+  return ok ? gg::ok_result()
+            : gg::err_result(ERROR_NOT_SUPPORTED, "display does not support brightness control");
+}
+
+GgResult gg_media_control(uint32_t action) {
+  return gg::media_control_internal(action);
 }
 
 GgResult gg_send_shortcut_to_hwnd(
@@ -651,6 +1187,93 @@ GgResult gg_window_command(intptr_t hwnd_raw, uint32_t cmd) {
       gg_activate_window(hwnd_raw);
       return gg::ok_result();
     }
+    case 4:   // tile-fill
+    case 5:   // tile-center
+    case 6:   // tile-left
+    case 7:   // tile-right
+    case 8:   // tile-top
+    case 9:   // tile-bottom
+    case 10:  // tile-top-left
+    case 11:  // tile-top-right
+    case 12:  // tile-bottom-left
+    case 13:  // tile-bottom-right
+    {
+      if (IsZoomed(hwnd) || IsIconic(hwnd)) {
+        ShowWindow(hwnd, SW_RESTORE);
+      }
+      HMONITOR mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+      MONITORINFO mi{};
+      mi.cbSize = sizeof(mi);
+      if (!mon || !GetMonitorInfoW(mon, &mi)) {
+        return gg::win32_err(GetLastError(), "GetMonitorInfoW failed");
+      }
+      const RECT work = mi.rcWork;
+      const int work_w = (std::max)(320L, work.right - work.left);
+      const int work_h = (std::max)(240L, work.bottom - work.top);
+      const int half_w = work_w / 2;
+      const int half_h = work_h / 2;
+
+      RECT target_rc = work;
+      switch (cmd) {
+        case 4:  // tile-fill
+          target_rc = work;
+          break;
+        case 5: {  // tile-center
+          RECT cur_rc{};
+          GetWindowRect(hwnd, &cur_rc);
+          const int cur_w = (std::max)(320L, (std::min)(static_cast<LONG>(work_w * 0.85), cur_rc.right - cur_rc.left));
+          const int cur_h = (std::max)(240L, (std::min)(static_cast<LONG>(work_h * 0.85), cur_rc.bottom - cur_rc.top));
+          target_rc.left = work.left + (work_w - cur_w) / 2;
+          target_rc.top = work.top + (work_h - cur_h) / 2;
+          target_rc.right = target_rc.left + cur_w;
+          target_rc.bottom = target_rc.top + cur_h;
+          break;
+        }
+        case 6:  // tile-left
+          target_rc = {work.left, work.top, work.left + half_w, work.bottom};
+          break;
+        case 7:  // tile-right
+          target_rc = {work.left + half_w, work.top, work.right, work.bottom};
+          break;
+        case 8:  // tile-top
+          target_rc = {work.left, work.top, work.right, work.top + half_h};
+          break;
+        case 9:  // tile-bottom
+          target_rc = {work.left, work.top + half_h, work.right, work.bottom};
+          break;
+        case 10:  // tile-top-left
+          target_rc = {work.left, work.top, work.left + half_w, work.top + half_h};
+          break;
+        case 11:  // tile-top-right
+          target_rc = {work.left + half_w, work.top, work.right, work.top + half_h};
+          break;
+        case 12:  // tile-bottom-left
+          target_rc = {work.left, work.top + half_h, work.left + half_w, work.bottom};
+          break;
+        case 13:  // tile-bottom-right
+          target_rc = {work.left + half_w, work.top + half_h, work.right, work.bottom};
+          break;
+      }
+
+      // Compensate for Windows 11 invisible DWM shadow/resize border so tiled edges flush cleanly.
+      RECT win_rc{}, frame_rc{};
+      int pad_l = 0, pad_t = 0, pad_r = 0, pad_b = 0;
+      if (GetWindowRect(hwnd, &win_rc) &&
+          SUCCEEDED(DwmGetWindowAttribute(hwnd, DWMWA_EXTENDED_FRAME_BOUNDS, &frame_rc, sizeof(frame_rc)))) {
+        pad_l = frame_rc.left - win_rc.left;
+        pad_t = frame_rc.top - win_rc.top;
+        pad_r = win_rc.right - frame_rc.right;
+        pad_b = win_rc.bottom - frame_rc.bottom;
+      }
+
+      const int x = target_rc.left - pad_l;
+      const int y = target_rc.top - pad_t;
+      const int w = (target_rc.right - target_rc.left) + pad_l + pad_r;
+      const int h = (target_rc.bottom - target_rc.top) + pad_t + pad_b;
+      SetWindowPos(hwnd, nullptr, x, y, w, h, SWP_NOZORDER | SWP_NOACTIVATE);
+      gg_activate_window(hwnd_raw);
+      return gg::ok_result();
+    }
     default:
       return gg::err_result(ERROR_INVALID_PARAMETER, "unknown window command");
   }
@@ -757,6 +1380,10 @@ GgResult gg_open_system_action(const char* action_utf8, const char* arg_utf8) {
     ShellExecuteW(nullptr, L"open", L"ms-settings:about", nullptr, nullptr, SW_SHOWNORMAL);
     return gg::ok_result();
   }
+  if (action == "system-info") {
+    ShellExecuteW(nullptr, L"open", L"msinfo32.exe", nullptr, nullptr, SW_SHOWNORMAL);
+    return gg::ok_result();
+  }
   if (action == "system-settings") {
     ShellExecuteW(nullptr, L"open", L"ms-settings:", nullptr, nullptr, SW_SHOWNORMAL);
     return gg::ok_result();
@@ -785,6 +1412,47 @@ GgResult gg_open_system_action(const char* action_utf8, const char* arg_utf8) {
     ShellExecuteW(nullptr, L"open", L"ms-settings:display", nullptr, nullptr, SW_SHOWNORMAL);
     return gg::ok_result();
   }
+  if (action == "keyboard-settings") {
+    ShellExecuteW(nullptr, L"open", L"ms-settings:typing", nullptr, nullptr, SW_SHOWNORMAL);
+    return gg::ok_result();
+  }
+  if (action == "datetime-settings") {
+    ShellExecuteW(nullptr, L"open", L"ms-settings:dateandtime", nullptr, nullptr, SW_SHOWNORMAL);
+    return gg::ok_result();
+  }
+  if (action == "nearby-share") {
+    ShellExecuteW(nullptr, L"open", L"ms-settings:nearbysharing", nullptr, nullptr, SW_SHOWNORMAL);
+    return gg::ok_result();
+  }
+  if (action == "focus-settings") {
+    ShellExecuteW(nullptr, L"open", L"ms-settings:quiethours", nullptr, nullptr, SW_SHOWNORMAL);
+    return gg::ok_result();
+  }
+  if (action == "screen-mirroring") {
+    ShellExecuteW(nullptr, L"open", L"DisplaySwitch.exe", nullptr, nullptr, SW_SHOWNORMAL);
+    return gg::ok_result();
+  }
+  if (action == "task-view") {
+    INPUT inputs[4]{};
+    inputs[0].type = INPUT_KEYBOARD;
+    inputs[0].ki.wVk = VK_LWIN;
+    inputs[1].type = INPUT_KEYBOARD;
+    inputs[1].ki.wVk = VK_TAB;
+    inputs[2].type = INPUT_KEYBOARD;
+    inputs[2].ki.wVk = VK_TAB;
+    inputs[2].ki.dwFlags = KEYEVENTF_KEYUP;
+    inputs[3].type = INPUT_KEYBOARD;
+    inputs[3].ki.wVk = VK_LWIN;
+    inputs[3].ki.dwFlags = KEYEVENTF_KEYUP;
+    if (SendInput(4, inputs, sizeof(INPUT)) == 0) {
+      return gg::win32_err(GetLastError(), "SendInput Win+Tab failed");
+    }
+    return gg::ok_result();
+  }
+  if (action == "empty-trash") {
+    SHEmptyRecycleBinW(nullptr, nullptr, 0);
+    return gg::ok_result();
+  }
   if (action == "show-desktop") {
     toggle_desktop_windows();
     return gg::ok_result();
@@ -796,6 +1464,10 @@ GgResult gg_open_system_action(const char* action_utf8, const char* arg_utf8) {
     const std::string key(arg_utf8);
     if (key == "applications") {
       ShellExecuteW(nullptr, L"open", L"explorer.exe", L"shell:AppsFolder", nullptr, SW_SHOWNORMAL);
+      return gg::ok_result();
+    }
+    if (key == "utilities") {
+      ShellExecuteW(nullptr, L"open", L"control.exe", nullptr, nullptr, SW_SHOWNORMAL);
       return gg::ok_result();
     }
     if (key == "computer") {
@@ -816,6 +1488,7 @@ GgResult gg_open_system_action(const char* action_utf8, const char* arg_utf8) {
     else if (key == "desktop") folder_id = FOLDERID_Desktop;
     else if (key == "documents") folder_id = FOLDERID_Documents;
     else if (key == "downloads") folder_id = FOLDERID_Downloads;
+    else if (key == "recents") folder_id = FOLDERID_Recent;
     else {
       return gg::err_result(ERROR_INVALID_PARAMETER, "unsupported folder key");
     }

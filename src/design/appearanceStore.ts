@@ -1,8 +1,29 @@
 import { create } from "zustand";
 import { getNativeBridge } from "../shared/ipc/bridge";
-import type { ShellSettings } from "../shared/ipc/types";
+import {
+  DEFAULT_STATUS_ITEM_ORDER,
+  type MovableStatusItemId,
+  type ShellSettings,
+} from "../shared/ipc/types";
 import { clampUnit, type ResolvedTheme, type ThemePreference } from "./glass.tokens";
 import type { MenuBarAutohideMode } from "./menubar.tokens";
+
+const VALID_STATUS_SET = new Set<MovableStatusItemId>(DEFAULT_STATUS_ITEM_ORDER);
+
+function normalizeStatusOrder(order?: readonly string[]): MovableStatusItemId[] {
+  const out: MovableStatusItemId[] = [];
+  if (Array.isArray(order)) {
+    for (const item of order) {
+      if (VALID_STATUS_SET.has(item as MovableStatusItemId) && !out.includes(item as MovableStatusItemId)) {
+        out.push(item as MovableStatusItemId);
+      }
+    }
+  }
+  for (const fallback of DEFAULT_STATUS_ITEM_ORDER) {
+    if (!out.includes(fallback)) out.push(fallback);
+  }
+  return out;
+}
 
 export interface AppearanceState {
   liquidGlass: number;
@@ -19,12 +40,18 @@ export interface AppearanceState {
   clockUse24h: boolean;
   showClockDate: boolean;
   showDayOfWeek: boolean;
+  flashClockSeparators: boolean;
+  showClockAmPm: boolean;
   showWifi: boolean;
   showBattery: boolean;
   showBatteryPercent: boolean;
   showSound: boolean;
+  showInputSource: boolean;
+  showBluetooth: boolean;
+  showDisplay: boolean;
   showSpotlight: boolean;
   showControlCenter: boolean;
+  statusItemOrder: MovableStatusItemId[];
   wallpaperId: string;
   dockIconSize: number;
   dockMagnification: boolean;
@@ -43,12 +70,18 @@ export interface AppearanceState {
   setClockUse24h: (enabled: boolean) => void;
   setShowClockDate: (enabled: boolean) => void;
   setShowDayOfWeek: (enabled: boolean) => void;
+  setFlashClockSeparators: (enabled: boolean) => void;
+  setShowClockAmPm: (enabled: boolean) => void;
   setShowWifi: (enabled: boolean) => void;
   setShowBattery: (enabled: boolean) => void;
   setShowBatteryPercent: (enabled: boolean) => void;
   setShowSound: (enabled: boolean) => void;
+  setShowInputSource: (enabled: boolean) => void;
+  setShowBluetooth: (enabled: boolean) => void;
+  setShowDisplay: (enabled: boolean) => void;
   setShowSpotlight: (enabled: boolean) => void;
   setShowControlCenter: (enabled: boolean) => void;
+  setStatusItemOrder: (order: MovableStatusItemId[]) => void;
   setWallpaperId: (id: string) => void;
   setDockIconSize: (px: number) => void;
   setDockMagnification: (enabled: boolean) => void;
@@ -79,12 +112,18 @@ function extractShellSettings(s: AppearanceState): ShellSettings {
     clockUse24h: s.clockUse24h,
     showClockDate: s.showClockDate,
     showDayOfWeek: s.showDayOfWeek,
+    flashClockSeparators: s.flashClockSeparators,
+    showClockAmPm: s.showClockAmPm,
     showWifi: s.showWifi,
     showBattery: s.showBattery,
     showBatteryPercent: s.showBatteryPercent,
     showSound: s.showSound,
+    showInputSource: s.showInputSource,
+    showBluetooth: s.showBluetooth,
+    showDisplay: s.showDisplay,
     showSpotlight: s.showSpotlight,
     showControlCenter: s.showControlCenter,
+    statusItemOrder: normalizeStatusOrder(s.statusItemOrder),
     wallpaperId: s.wallpaperId,
   };
 }
@@ -104,12 +143,18 @@ export const useAppearanceStore = create<AppearanceState>((set, get) => ({
   clockUse24h: false,
   showClockDate: true,
   showDayOfWeek: true,
+  flashClockSeparators: false,
+  showClockAmPm: true,
   showWifi: true,
   showBattery: true,
   showBatteryPercent: false,
   showSound: true,
+  showInputSource: true,
+  showBluetooth: false,
+  showDisplay: false,
   showSpotlight: true,
   showControlCenter: true,
+  statusItemOrder: [...DEFAULT_STATUS_ITEM_ORDER],
   wallpaperId: "golden-gate-sunlit",
   dockIconSize: 56,
   dockMagnification: false,
@@ -128,12 +173,18 @@ export const useAppearanceStore = create<AppearanceState>((set, get) => ({
   setClockUse24h: (clockUse24h) => set({ clockUse24h }),
   setShowClockDate: (showClockDate) => set({ showClockDate }),
   setShowDayOfWeek: (showDayOfWeek) => set({ showDayOfWeek }),
+  setFlashClockSeparators: (flashClockSeparators) => set({ flashClockSeparators }),
+  setShowClockAmPm: (showClockAmPm) => set({ showClockAmPm }),
   setShowWifi: (showWifi) => set({ showWifi }),
   setShowBattery: (showBattery) => set({ showBattery }),
   setShowBatteryPercent: (showBatteryPercent) => set({ showBatteryPercent }),
   setShowSound: (showSound) => set({ showSound }),
+  setShowInputSource: (showInputSource) => set({ showInputSource }),
+  setShowBluetooth: (showBluetooth) => set({ showBluetooth }),
+  setShowDisplay: (showDisplay) => set({ showDisplay }),
   setShowSpotlight: (showSpotlight) => set({ showSpotlight }),
   setShowControlCenter: (showControlCenter) => set({ showControlCenter }),
+  setStatusItemOrder: (statusItemOrder) => set({ statusItemOrder: normalizeStatusOrder(statusItemOrder) }),
   setWallpaperId: (wallpaperId) => set({ wallpaperId }),
   setDockIconSize: (px) => set({ dockIconSize: Math.max(16, Math.min(128, Math.round(px))) }),
   setDockMagnification: (dockMagnification) => set({ dockMagnification }),
@@ -153,12 +204,18 @@ export const useAppearanceStore = create<AppearanceState>((set, get) => ({
       clockUse24h: settings.clockUse24h,
       showClockDate: settings.showClockDate,
       showDayOfWeek: settings.showDayOfWeek,
+      flashClockSeparators: settings.flashClockSeparators ?? false,
+      showClockAmPm: settings.showClockAmPm ?? true,
       showWifi: settings.showWifi,
       showBattery: settings.showBattery,
       showBatteryPercent: settings.showBatteryPercent,
       showSound: settings.showSound,
+      showInputSource: settings.showInputSource ?? true,
+      showBluetooth: settings.showBluetooth ?? false,
+      showDisplay: settings.showDisplay ?? false,
       showSpotlight: settings.showSpotlight ?? true,
       showControlCenter: settings.showControlCenter ?? true,
+      statusItemOrder: normalizeStatusOrder(settings.statusItemOrder),
       wallpaperId: settings.wallpaperId || prev.wallpaperId,
     })),
 
@@ -167,6 +224,7 @@ export const useAppearanceStore = create<AppearanceState>((set, get) => ({
     const nextDto: ShellSettings = {
       ...extractShellSettings(prev),
       ...patch,
+      statusItemOrder: normalizeStatusOrder(patch.statusItemOrder ?? prev.statusItemOrder),
     };
     set({
       liquidGlass: clampUnit(nextDto.liquidGlass),
@@ -180,12 +238,18 @@ export const useAppearanceStore = create<AppearanceState>((set, get) => ({
       clockUse24h: nextDto.clockUse24h,
       showClockDate: nextDto.showClockDate,
       showDayOfWeek: nextDto.showDayOfWeek,
+      flashClockSeparators: nextDto.flashClockSeparators ?? false,
+      showClockAmPm: nextDto.showClockAmPm ?? true,
       showWifi: nextDto.showWifi,
       showBattery: nextDto.showBattery,
       showBatteryPercent: nextDto.showBatteryPercent,
       showSound: nextDto.showSound,
+      showInputSource: nextDto.showInputSource ?? true,
+      showBluetooth: nextDto.showBluetooth ?? false,
+      showDisplay: nextDto.showDisplay ?? false,
       showSpotlight: nextDto.showSpotlight ?? true,
       showControlCenter: nextDto.showControlCenter ?? true,
+      statusItemOrder: nextDto.statusItemOrder,
       wallpaperId: nextDto.wallpaperId,
     });
     try {
@@ -223,12 +287,18 @@ export const useAppearanceStore = create<AppearanceState>((set, get) => ({
         clockUse24h: shell.clockUse24h,
         showClockDate: shell.showClockDate,
         showDayOfWeek: shell.showDayOfWeek,
+        flashClockSeparators: shell.flashClockSeparators ?? false,
+        showClockAmPm: shell.showClockAmPm ?? true,
         showWifi: shell.showWifi,
         showBattery: shell.showBattery,
         showBatteryPercent: shell.showBatteryPercent,
         showSound: shell.showSound,
+        showInputSource: shell.showInputSource ?? true,
+        showBluetooth: shell.showBluetooth ?? false,
+        showDisplay: shell.showDisplay ?? false,
         showSpotlight: shell.showSpotlight ?? true,
         showControlCenter: shell.showControlCenter ?? true,
+        statusItemOrder: normalizeStatusOrder(shell.statusItemOrder),
         wallpaperId: shell.wallpaperId || "golden-gate-sunlit",
         syncedFromNative: true,
       });

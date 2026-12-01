@@ -83,6 +83,127 @@ describe("MenuBarStrip Show Desktop corner", () => {
     expect(onTriggerClick).not.toHaveBeenCalled();
   });
 
+  it("renders right-side status items in macOS 27 order with Input Source badge and Control Center pinned before Clock", () => {
+    const { container } = renderStrip();
+    const rightGroup = container.querySelector(".gg-mb-right");
+    expect(rightGroup).toBeTruthy();
+    const keys = Array.from(rightGroup?.querySelectorAll("[data-trigger-key]") ?? []).map((el) =>
+      el.getAttribute("data-trigger-key")
+    );
+    expect(keys).toEqual([
+      "input-source",
+      "sound",
+      "battery",
+      "network",
+      "spotlight",
+      "control-center",
+      "calendar",
+    ]);
+    expect(rightGroup?.querySelector(".gg-mb-input-badge")?.textContent).toBe("EN");
+  });
+
+  it("triggers quick volume step on mouse wheel over Sound icon", () => {
+    const onQuickVolumeStep = vi.fn();
+    const settings = useAppearanceStore.getState().toShellSettingsDto();
+    const status = {
+      hasBattery: true,
+      onAcPower: true,
+      isCharging: true,
+      batteryPercent: 87,
+      batterySecondsRemaining: 14700,
+      networkKind: "wifi" as const,
+      wifiSignal: 88,
+      networkName: "Studio-5G",
+      ipv4: "192.168.1.42",
+      volumeLevel: 0.64,
+      volumeMuted: false,
+      audioDevices: [],
+      username: "Alex",
+      osPrefers24h: false,
+      inputSourceCode: "EN",
+    };
+    const menus = buildMenuBarMenus({
+      frontWindow: null,
+      allWindows: [],
+      recentItems: [],
+      status,
+      themePreference: "light",
+    });
+
+    const { container } = render(
+      <MenuBarStrip
+        menus={menus}
+        settings={settings}
+        theme="light"
+        wallpaperTopLuminance={0.72}
+        status={status}
+        now={new Date(2026, 10, 30, 9, 41)}
+        activeTrigger={null}
+        onTriggerClick={vi.fn()}
+        onTriggerHover={vi.fn()}
+        onQuickVolumeStep={onQuickVolumeStep}
+      />
+    );
+    const soundBtn = container.querySelector('[data-trigger-key="sound"]') as HTMLButtonElement;
+    expect(soundBtn).toBeTruthy();
+    fireEvent.wheel(soundBtn, { deltaY: -100 });
+    expect(onQuickVolumeStep).toHaveBeenCalledWith(0.05);
+    fireEvent.wheel(soundBtn, { deltaY: 100 });
+    expect(onQuickVolumeStep).toHaveBeenCalledWith(-0.05);
+  });
+
+  it("reorders movable status items on Alt+drag and supports native overflow on narrow bars", () => {
+    const onReorderStatusItems = vi.fn();
+    const settings = useAppearanceStore.getState().toShellSettingsDto();
+    const status = {
+      hasBattery: true,
+      onAcPower: true,
+      isCharging: true,
+      batteryPercent: 87,
+      batterySecondsRemaining: 14700,
+      networkKind: "wifi" as const,
+      wifiSignal: 88,
+      networkName: "Studio-5G",
+      ipv4: "192.168.1.42",
+      volumeLevel: 0.64,
+      volumeMuted: false,
+      audioDevices: [],
+      username: "Alex",
+      osPrefers24h: false,
+      inputSourceCode: "EN",
+    };
+    const menus = buildMenuBarMenus({
+      frontWindow: null,
+      allWindows: [],
+      recentItems: [],
+      status,
+      themePreference: "light",
+    });
+
+    const { container } = render(
+      <MenuBarStrip
+        menus={menus}
+        settings={settings}
+        theme="light"
+        wallpaperTopLuminance={0.72}
+        status={status}
+        now={new Date(2026, 10, 30, 9, 41)}
+        activeTrigger={null}
+        onTriggerClick={vi.fn()}
+        onTriggerHover={vi.fn()}
+        onReorderStatusItems={onReorderStatusItems}
+      />
+    );
+
+    const soundBtn = container.querySelector('[data-trigger-key="sound"]') as HTMLButtonElement;
+    fireEvent.pointerDown(soundBtn, { button: 0, altKey: true, clientX: 200 });
+    fireEvent.pointerMove(window, { clientX: 232 });
+    fireEvent.pointerUp(window);
+    expect(onReorderStatusItems).toHaveBeenCalledTimes(1);
+    const nextOrder = onReorderStatusItems.mock.calls[0]?.[0] as string[];
+    expect(nextOrder.indexOf("sound")).toBeGreaterThan(nextOrder.indexOf("battery"));
+  });
+
   it("toggles minimizing and restoring all visible mock windows via show-desktop", async () => {
     const bridge = createMockNativeBridge();
     const initial = await bridge.enumerateWindows(false);

@@ -325,9 +325,9 @@
   font-family: inherit;
   font-size: 13px;
   font-weight: 500;
-  height: 24px;
+  height: 20px;
   padding: 0 9px;
-  border-radius: 6px;
+  border-radius: 999px;
   display: inline-flex;
   align-items: center;
   cursor: pointer;
@@ -346,12 +346,12 @@
 }
 
 .gg-menubar-status-btn {
-  padding: 0 6px;
-  height: 24px;
+  padding: 0 7px;
+  height: 20px;
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  border-radius: 6px;
+  border-radius: 999px;
 }
 
 .gg-menubar-battery-pct {
@@ -410,7 +410,7 @@
   min-height: calc(24px * var(--gg-ui-scale, 1));
   padding: 3px 8px 3px 6px;
   border: none;
-  border-radius: 6px;
+  border-radius: 7px;
   background: transparent;
   color: var(--gg-text-primary);
   font-family: inherit;

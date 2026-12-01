@@ -2,6 +2,7 @@
 
 #include <commctrl.h>
 #include <dwmapi.h>
+#include <ole2.h>
 
 #include <algorithm>
 #include <cstring>
@@ -465,6 +466,53 @@ GgResult gg_clear_window_region(intptr_t hwnd_raw) {
   if (GetWindowRgnBox(hwnd, &existing_rgn_box) != ERROR) {
     SetWindowRgn(hwnd, nullptr, TRUE);
   }
+  return gg::ok_result();
+}
+
+GgResult gg_sync_webview_drop_targets(intptr_t hwnd_raw) {
+  HWND hwnd = reinterpret_cast<HWND>(hwnd_raw);
+  if (!IsWindow(hwnd)) return gg::err_result(ERROR_INVALID_WINDOW_HANDLE, "invalid HWND");
+
+  // Pass 1: find Wry's IDropTarget registered on WebView2's Chrome_WidgetWin_0 host.
+  IDropTarget* wry_target = nullptr;
+  EnumChildWindows(
+      hwnd,
+      [](HWND child, LPARAM lp) -> BOOL {
+        wchar_t cls[128]{};
+        if (GetClassNameW(child, cls, static_cast<int>(std::size(cls))) <= 0) return TRUE;
+        if (std::wcscmp(cls, L"Chrome_WidgetWin_0") == 0) {
+          HANDLE prop = GetPropW(child, L"OleDropTargetInterface");
+          if (prop) {
+            *reinterpret_cast<IDropTarget**>(lp) = reinterpret_cast<IDropTarget*>(prop);
+            return FALSE;
+          }
+        }
+        return TRUE;
+      },
+      reinterpret_cast<LPARAM>(&wry_target));
+
+  if (!wry_target) {
+    return gg::ok_result();
+  }
+
+  // Pass 2: mirror Wry's IDropTarget onto Chrome_WidgetWin_1 and Chrome_RenderWidgetHostHWND
+  // when WebView2 created them without an OLE drop target (e.g. offscreen/hidden startup).
+  EnumChildWindows(
+      hwnd,
+      [](HWND child, LPARAM lp) -> BOOL {
+        wchar_t cls[128]{};
+        if (GetClassNameW(child, cls, static_cast<int>(std::size(cls))) <= 0) return TRUE;
+        if (std::wcscmp(cls, L"Chrome_WidgetWin_1") == 0 ||
+            std::wcscmp(cls, L"Chrome_RenderWidgetHostHWND") == 0) {
+          if (GetPropW(child, L"OleDropTargetInterface") == nullptr) {
+            RevokeDragDrop(child);
+            RegisterDragDrop(child, reinterpret_cast<IDropTarget*>(lp));
+          }
+        }
+        return TRUE;
+      },
+      reinterpret_cast<LPARAM>(wry_target));
+
   return gg::ok_result();
 }
 

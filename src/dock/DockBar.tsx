@@ -1089,7 +1089,7 @@ export function DockBar({
       // 1. Step capsule-level resize / gap / collapse springs
       const sourcePresenceTarget =
         curDrag?.active &&
-        ((curDrag.sourceItem.section === "pinned" && curDrag.clearOfDock) ||
+        (curDrag.clearOfDock ||
           (curDrag.sourceItem.section !== "pinned" && curDrag.overPinnedZone))
           ? 0
           : 1;
@@ -1145,13 +1145,15 @@ export function DockBar({
       }
 
       // 2. Compute drag target layout shifts for all slots & separators
-      const dragMode: "none" | "reorder-pinned" | "promote-running" | "external-pin" =
+      const dragMode: "none" | "reorder-pinned" | "promote-running" | "remove-slot" | "external-pin" =
         curDrag?.active
           ? curDrag.sourceItem.section === "pinned"
             ? "reorder-pinned"
             : curDrag.overPinnedZone
               ? "promote-running"
-              : "none"
+              : curDrag.clearOfDock || dragSourcePresenceRef.current.value < 0.999
+                ? "remove-slot"
+                : "none"
           : curExt.active && curExt.phase === "app-pin"
             ? "external-pin"
             : "none";
@@ -1462,13 +1464,15 @@ export function DockBar({
 
       const curDrag = dragRef.current;
       const curExt = externalDragRef.current;
-      const dragMode: "none" | "reorder-pinned" | "promote-running" | "external-pin" =
+      const dragMode: "none" | "reorder-pinned" | "promote-running" | "remove-slot" | "external-pin" =
         curDrag?.active
           ? curDrag.sourceItem.section === "pinned"
             ? "reorder-pinned"
             : curDrag.overPinnedZone
               ? "promote-running"
-              : "none"
+              : curDrag.clearOfDock || dragSourcePresenceRef.current.value < 0.999
+                ? "remove-slot"
+                : "none"
           : curExt.active && curExt.phase === "app-pin"
             ? "external-pin"
             : "none";
@@ -2025,10 +2029,10 @@ export function DockBar({
       };
 
       const prevClear = cur.clearOfDock;
-      const clear =
-        item.isPinned && item.kind === "app"
-          ? isDragClearOfDock(ev.clientX, ev.clientY, capBox, p.position, p.baseSize)
-          : false;
+      const canRemove = item.kind === "app" && (item.isPinned || item.isRecent);
+      const clear = canRemove
+        ? isDragClearOfDock(ev.clientX, ev.clientY, capBox, p.position, p.baseSize)
+        : false;
       cur.clearOfDock = clear;
 
       const { restCenters } = computeDockRestCenters(p.entries, p.baseSize);
@@ -2070,6 +2074,7 @@ export function DockBar({
         const rawCross = toCrossLift(ev.clientX - cur.startX, ev.clientY - cur.startY, p.position);
         const removeThreshold = Math.max(44, Math.round(p.baseSize * 0.78));
         const inZone =
+          !clear &&
           pointerCenterOffset >= zoneMin &&
           pointerCenterOffset <= zoneMax &&
           rawCross < removeThreshold;
@@ -2130,7 +2135,7 @@ export function DockBar({
       const visualCrossOffset = st?.crossOffset ?? 0;
       const visualScale = st?.extraScale ?? 1;
 
-      if (cur.clearOfDock && item.isPinned) {
+      if (cur.clearOfDock && (item.isPinned || item.isRecent)) {
         const clampedPoofX = Math.max(44, Math.min(window.innerWidth - 44, ev.clientX));
         const clampedPoofY = Math.max(44, Math.min(window.innerHeight - 44, ev.clientY));
         recentlyPoofedSlotIdsRef.current.add(item.slotId);

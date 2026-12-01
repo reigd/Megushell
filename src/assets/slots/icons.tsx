@@ -110,30 +110,49 @@ export function ShellMenuEmblem({ size = 16, ...rest }: IconProps) {
 }
 
 /**
- * Redrawn geometric menu bar status glyphs (1.5px optical stroke, crisp grid-snapped viewBox).
+ * Redrawn geometric menu bar status glyphs (macOS 27 optical strokes, crisp grid-snapped viewBox).
  */
-export function WifiStatusIcon({ size = 16, ...rest }: IconProps) {
+export function WifiStatusIcon({
+  size = 16,
+  signal = 100,
+  offline = false,
+  ...rest
+}: IconProps & { signal?: number; offline?: boolean }) {
+  const outerOpacity = offline ? 0.25 : signal >= 65 ? 1 : 0.28;
+  const midOpacity = offline ? 0.25 : signal >= 35 ? 1 : 0.28;
+  const innerOpacity = offline ? 0.25 : signal >= 10 ? 1 : 0.35;
   return (
     <svg width={size} height={size} viewBox="0 0 18 18" fill="none" aria-hidden="true" {...rest}>
       <path
-        d="M2.25 6.5C6.15 3.15 11.85 3.15 15.75 6.5"
+        d="M2.15 6.45C6.1 3.05 11.9 3.05 15.85 6.45"
         stroke="currentColor"
-        strokeWidth="1.5"
+        strokeOpacity={outerOpacity}
+        strokeWidth="1.55"
         strokeLinecap="round"
       />
       <path
-        d="M4.75 9.25C7.2 7.1 10.8 7.1 13.25 9.25"
+        d="M4.7 9.2C7.18 7.05 10.82 7.05 13.3 9.2"
         stroke="currentColor"
-        strokeWidth="1.5"
+        strokeOpacity={midOpacity}
+        strokeWidth="1.55"
         strokeLinecap="round"
       />
       <path
-        d="M7.25 11.9C8.3 11.0 9.7 11.0 10.75 11.9"
+        d="M7.25 11.88C8.32 10.96 9.68 10.96 10.75 11.88"
         stroke="currentColor"
-        strokeWidth="1.5"
+        strokeOpacity={innerOpacity}
+        strokeWidth="1.55"
         strokeLinecap="round"
       />
-      <circle cx="9" cy="14.2" r="1.2" fill="currentColor" />
+      <circle cx="9" cy="14.2" r="1.25" fill="currentColor" fillOpacity={offline ? 0.3 : 1} />
+      {offline && (
+        <path
+          d="M3.1 14.9L14.9 3.1"
+          stroke="currentColor"
+          strokeWidth="1.6"
+          strokeLinecap="round"
+        />
+      )}
     </svg>
   );
 }
@@ -160,33 +179,42 @@ export function VolumeStatusIcon({
   level = 0.72,
   ...rest
 }: IconProps & { level?: number }) {
-  const showLow = level > 0;
-  const showHigh = level >= 0.48;
+  const showWave1 = level > 0;
+  const showWave2 = level >= 0.34;
+  const showWave3 = level >= 0.67;
   return (
     <svg width={size} height={size} viewBox="0 0 18 18" fill="none" aria-hidden="true" {...rest}>
       <path
-        d="M2.6 7.3H5.2L8.9 4.2V13.8L5.2 10.7H2.6C2.27 10.7 2 10.43 2 10.1V7.9C2 7.57 2.27 7.3 2.6 7.3Z"
+        d="M2.3 7.3H4.75L8.35 4.2V13.8L4.75 10.7H2.3C1.97 10.7 1.7 10.43 1.7 10.1V7.9C1.7 7.57 1.97 7.3 2.3 7.3Z"
         fill="currentColor"
       />
-      {showLow && (
+      {showWave1 && (
         <path
-          d="M11.35 6.8C12.2 7.95 12.2 10.05 11.35 11.2"
+          d="M10.45 7.25C11.1 8.15 11.1 9.85 10.45 10.75"
           stroke="currentColor"
-          strokeWidth="1.45"
+          strokeWidth="1.4"
           strokeLinecap="round"
         />
       )}
-      {showHigh && (
+      {showWave2 && (
         <path
-          d="M13.5 5.0C15.05 7.2 15.05 10.8 13.5 13.0"
+          d="M12.45 5.8C13.55 7.45 13.55 10.55 12.45 12.2"
           stroke="currentColor"
-          strokeWidth="1.45"
+          strokeWidth="1.4"
           strokeLinecap="round"
         />
       )}
-      {!showLow && (
+      {showWave3 && (
         <path
-          d="M11.5 6.8L15.2 11.2M15.2 6.8L11.5 11.2"
+          d="M14.45 4.35C16.05 6.8 16.05 11.2 14.45 13.65"
+          stroke="currentColor"
+          strokeWidth="1.4"
+          strokeLinecap="round"
+        />
+      )}
+      {!showWave1 && (
+        <path
+          d="M10.9 6.8L15.1 11.2M15.1 6.8L10.9 11.2"
           stroke="currentColor"
           strokeWidth="1.45"
           strokeLinecap="round"
@@ -200,31 +228,113 @@ export function BatteryStatusIcon({
   size = 22,
   percent = 84,
   charging = false,
+  onAcPower = false,
   ...rest
-}: IconProps & { percent?: number; charging?: boolean }) {
+}: IconProps & { percent?: number; charging?: boolean; onAcPower?: boolean }) {
   const clamped = Math.max(4, Math.min(100, percent));
-  const fillWidth = !charging && clamped >= 98 ? 15.2 : Math.round((clamped / 100) * 14.5 * 10) / 10;
+  const fillWidth = !charging && clamped >= 98 ? 15.4 : Math.round((clamped / 100) * 14.8 * 10) / 10;
+  const fillColor = charging
+    ? "#30d158"
+    : clamped <= 20
+      ? "#ff3b30"
+      : "currentColor";
   return (
     <svg width={size} height={Math.round((size * 14) / 22)} viewBox="0 0 24 14" fill="none" aria-hidden="true" {...rest}>
       <rect
-        x="1.2"
-        y="2.1"
-        width="18.6"
-        height="9.8"
-        rx="2.6"
+        x="1.1"
+        y="1.9"
+        width="18.8"
+        height="10.2"
+        rx="2.9"
         stroke="currentColor"
-        strokeOpacity="0.82"
-        strokeWidth="1.35"
+        strokeOpacity="0.55"
+        strokeWidth="1.25"
       />
-      <rect x="3.0" y="4.0" width={fillWidth} height="6.0" rx="1.2" fill="currentColor" />
-      <path d="M21.2 5.2C21.85 5.35 22.3 6.1 22.3 7C22.3 7.9 21.85 8.65 21.2 8.8V5.2Z" fill="currentColor" fillOpacity="0.82" />
+      <rect x="2.8" y="3.7" width={fillWidth} height="6.6" rx="1.45" fill={fillColor} />
+      <path d="M21.2 5.15C21.85 5.32 22.35 6.08 22.35 7C22.35 7.92 21.85 8.68 21.2 8.85V5.15Z" fill="currentColor" fillOpacity="0.55" />
       {charging && (
         <path
-          d="M11.2 3.4L8.6 7.2H10.7L9.8 10.6L12.6 6.8H10.5L11.2 3.4Z"
-          fill="var(--gg-battery-bolt, #ffd60a)"
+          d="M11.35 2.75L8.25 7.3H10.55L9.55 11.25L12.75 6.7H10.45L11.35 2.75Z"
+          fill="#ffffff"
+          stroke="rgba(0,0,0,0.35)"
+          strokeWidth="0.45"
+          strokeLinejoin="round"
         />
       )}
+      {!charging && onAcPower && clamped >= 98 && (
+        <circle cx="10.5" cy="7" r="1.4" fill="var(--gg-battery-plug, #ffffff)" fillOpacity="0.88" />
+      )}
     </svg>
+  );
+}
+
+export function BluetoothStatusIcon({
+  size = 15,
+  enabled = true,
+  connected = false,
+  ...rest
+}: IconProps & { enabled?: boolean; connected?: boolean }) {
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 18 18"
+      fill="none"
+      aria-hidden="true"
+      style={{ opacity: enabled ? 1 : 0.42, ...(rest.style ?? {}) }}
+      {...rest}
+    >
+      <path
+        d="M5.1 5.6L12.7 12.1L9.0 15.4V2.6L12.7 5.9L5.1 12.4"
+        stroke="currentColor"
+        strokeWidth="1.45"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+      {connected && (
+        <>
+          <circle cx="2.75" cy="9" r="1.05" fill="currentColor" />
+          <circle cx="15.25" cy="9" r="1.05" fill="currentColor" />
+        </>
+      )}
+    </svg>
+  );
+}
+
+export function DisplayStatusIcon({ size = 15, ...rest }: IconProps) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 18 18" fill="none" aria-hidden="true" {...rest}>
+      <circle cx="9" cy="9" r="3.1" fill="currentColor" />
+      <path
+        d="M9 2.2V3.8M9 14.2V15.8M2.2 9H3.8M14.2 9H15.8M4.2 4.2L5.35 5.35M12.65 12.65L13.8 13.8M13.8 4.2L12.65 5.35M5.35 12.65L4.2 13.8"
+        stroke="currentColor"
+        strokeWidth="1.45"
+        strokeLinecap="round"
+      />
+    </svg>
+  );
+}
+
+export function OverflowStatusIcon({ size = 14, ...rest }: IconProps) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 18 18" fill="none" aria-hidden="true" {...rest}>
+      <path
+        d="M4.2 5.2L8.0 9.0L4.2 12.8M9.8 5.2L13.6 9.0L9.8 12.8"
+        stroke="currentColor"
+        strokeWidth="1.65"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </svg>
+  );
+}
+
+export function InputSourceBadge({ code = "EN" }: { code?: string }) {
+  const clean = (code || "EN").trim().toUpperCase().slice(0, 3) || "EN";
+  return (
+    <span className="gg-mb-input-badge" aria-hidden="true">
+      {clean}
+    </span>
   );
 }
 
@@ -248,6 +358,153 @@ export function SpotlightStatusIcon({ size = 15, ...rest }: IconProps) {
     <svg width={size} height={size} viewBox="0 0 18 18" fill="none" aria-hidden="true" {...rest}>
       <circle cx="7.8" cy="7.8" r="4.8" stroke="currentColor" strokeWidth="1.6" />
       <path d="M11.4 11.4L15.4 15.4" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" />
+    </svg>
+  );
+}
+
+export function NearbyShareIcon({ size = 18, ...rest }: IconProps) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 20 20" fill="none" aria-hidden="true" {...rest}>
+      <circle cx="10" cy="11.2" r="1.4" fill="currentColor" />
+      <path
+        d="M7.6 13.6A3.4 3.4 0 1 1 12.4 13.6"
+        stroke="currentColor"
+        strokeWidth="1.55"
+        strokeLinecap="round"
+      />
+      <path
+        d="M5.5 15.6A6.1 6.1 0 1 1 14.5 15.6"
+        stroke="currentColor"
+        strokeWidth="1.55"
+        strokeLinecap="round"
+      />
+      <path
+        d="M3.4 17.6A8.8 8.8 0 1 1 16.6 17.6"
+        stroke="currentColor"
+        strokeWidth="1.5"
+        strokeLinecap="round"
+      />
+    </svg>
+  );
+}
+
+export function StageManagerIcon({ size = 22, ...rest }: IconProps) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 22 22" fill="none" aria-hidden="true" {...rest}>
+      <rect x="3.1" y="4.9" width="2.4" height="3.1" rx="0.9" fill="currentColor" />
+      <rect x="3.1" y="9.45" width="2.4" height="3.1" rx="0.9" fill="currentColor" />
+      <rect x="3.1" y="14.0" width="2.4" height="3.1" rx="0.9" fill="currentColor" />
+      <rect
+        x="7.4"
+        y="5.0"
+        width="11.4"
+        height="12.0"
+        rx="2.6"
+        stroke="currentColor"
+        strokeWidth="1.75"
+      />
+    </svg>
+  );
+}
+
+export function ScreenMirroringIcon({ size = 22, ...rest }: IconProps) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 22 22" fill="none" aria-hidden="true" {...rest}>
+      <path
+        d="M7.2 14.2H5.1C3.88 14.2 2.9 13.22 2.9 12.0V6.2C2.9 4.98 3.88 4.0 5.1 4.0H12.9C14.12 4.0 15.1 4.98 15.1 6.2V7.8"
+        stroke="currentColor"
+        strokeWidth="1.75"
+        strokeLinecap="round"
+      />
+      <rect
+        x="7.3"
+        y="8.0"
+        width="11.8"
+        height="9.6"
+        rx="2.3"
+        stroke="currentColor"
+        strokeWidth="1.75"
+      />
+    </svg>
+  );
+}
+
+export function AppearanceToggleIcon({ size = 22, ...rest }: IconProps) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 22 22" fill="none" aria-hidden="true" {...rest}>
+      <circle cx="11" cy="11" r="7.4" stroke="currentColor" strokeWidth="1.75" />
+      <path d="M11 3.6A7.4 7.4 0 0 0 11 18.4V3.6Z" fill="currentColor" />
+    </svg>
+  );
+}
+
+export function DesktopToggleIcon({ size = 22, ...rest }: IconProps) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 22 22" fill="none" aria-hidden="true" {...rest}>
+      <rect
+        x="3.0"
+        y="4.8"
+        width="16.0"
+        height="12.4"
+        rx="2.5"
+        stroke="currentColor"
+        strokeWidth="1.75"
+      />
+      <rect x="5.4" y="13.1" width="11.2" height="2.1" rx="1.05" fill="currentColor" />
+      <line x1="6.4" y1="8.2" x2="15.6" y2="8.2" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+    </svg>
+  );
+}
+
+export function AudioOutputIcon({ size = 16, ...rest }: IconProps) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 18 18" fill="none" aria-hidden="true" {...rest}>
+      <path
+        d="M5.7 11.4A4.0 4.0 0 1 1 12.3 11.4"
+        stroke="currentColor"
+        strokeWidth="1.35"
+        strokeLinecap="round"
+      />
+      <path
+        d="M3.4 13.0A6.8 6.8 0 1 1 14.6 13.0"
+        stroke="currentColor"
+        strokeWidth="1.35"
+        strokeLinecap="round"
+      />
+      <path d="M9 9.7L12.6 14.3H5.4L9 9.7Z" fill="currentColor" />
+    </svg>
+  );
+}
+
+export function MediaPrevIcon({ size = 18, ...rest }: IconProps) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 20 20" fill="none" aria-hidden="true" {...rest}>
+      <path d="M9.7 5.3V14.7L3.1 10.0L9.7 5.3ZM16.8 5.3V14.7L10.2 10.0L16.8 5.3Z" fill="currentColor" />
+    </svg>
+  );
+}
+
+export function MediaNextIcon({ size = 18, ...rest }: IconProps) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 20 20" fill="none" aria-hidden="true" {...rest}>
+      <path d="M3.2 5.3L9.8 10.0L3.2 14.7V5.3ZM10.3 5.3L16.9 10.0L10.3 14.7V5.3Z" fill="currentColor" />
+    </svg>
+  );
+}
+
+export function MediaPlayIcon({ size = 20, ...rest }: IconProps) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 20 20" fill="none" aria-hidden="true" {...rest}>
+      <path d="M6.2 4.3L15.8 10.0L6.2 15.7V4.3Z" fill="currentColor" />
+    </svg>
+  );
+}
+
+export function MediaPauseIcon({ size = 20, ...rest }: IconProps) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 20 20" fill="none" aria-hidden="true" {...rest}>
+      <rect x="5.4" y="4.5" width="3.2" height="11.0" rx="1.1" fill="currentColor" />
+      <rect x="11.4" y="4.5" width="3.2" height="11.0" rx="1.1" fill="currentColor" />
     </svg>
   );
 }

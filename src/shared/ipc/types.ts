@@ -59,6 +59,13 @@ export interface BackdropBlurSpec {
   saturation: number;
 }
 
+export interface BackdropBlurRectsSpec {
+  enabled: boolean;
+  rects: RegionRect[];
+  blurSigma: number;
+  saturation: number;
+}
+
 export interface TrackedWindow {
   hwnd: number;
   pid: number;
@@ -213,6 +220,7 @@ export interface DockMenuActionEvent {
     | "force-quit"
     | "stop-background"
     | "toggle-pin"
+    | "remove-recent"
     | "toggle-open-at-login"
     | "show-in-explorer"
     | "activate-window"
@@ -247,9 +255,25 @@ export interface ResolvedDropApp {
 
 export type SettingsPaneId = "appearance" | "dock" | "menubar" | "customization";
 export type PowerDialogKind = "restart" | "shutdown" | "logoff";
-export type WindowCommandKind = "minimize" | "zoom" | "bring-all" | "show-all";
+export type WindowCommandKind =
+  | "minimize"
+  | "zoom"
+  | "bring-all"
+  | "show-all"
+  | "tile-fill"
+  | "tile-center"
+  | "tile-left"
+  | "tile-right"
+  | "tile-top"
+  | "tile-bottom"
+  | "tile-top-left"
+  | "tile-top-right"
+  | "tile-bottom-left"
+  | "tile-bottom-right";
+
 export type SystemActionKind =
   | "about-pc"
+  | "system-info"
   | "system-settings"
   | "store"
   | "network-settings"
@@ -257,6 +281,13 @@ export type SystemActionKind =
   | "sound-settings"
   | "bluetooth-settings"
   | "display-settings"
+  | "keyboard-settings"
+  | "datetime-settings"
+  | "nearby-share"
+  | "task-view"
+  | "screen-mirroring"
+  | "focus-settings"
+  | "empty-trash"
   | "show-desktop"
   | "open-folder"
   | "open-path"
@@ -265,6 +296,25 @@ export type SystemActionKind =
   | "logoff"
   | "restart"
   | "shutdown";
+
+export type MovableStatusItemId =
+  | "bluetooth"
+  | "display"
+  | "input-source"
+  | "sound"
+  | "battery"
+  | "network"
+  | "spotlight";
+
+export const DEFAULT_STATUS_ITEM_ORDER: MovableStatusItemId[] = [
+  "bluetooth",
+  "display",
+  "input-source",
+  "sound",
+  "battery",
+  "network",
+  "spotlight",
+];
 
 export interface ShellSettings {
   version: number;
@@ -279,12 +329,18 @@ export interface ShellSettings {
   clockUse24h: boolean;
   showClockDate: boolean;
   showDayOfWeek: boolean;
+  flashClockSeparators: boolean;
+  showClockAmPm: boolean;
   showWifi: boolean;
   showBattery: boolean;
   showBatteryPercent: boolean;
   showSound: boolean;
+  showInputSource: boolean;
+  showBluetooth: boolean;
+  showDisplay: boolean;
   showSpotlight: boolean;
   showControlCenter: boolean;
+  statusItemOrder: MovableStatusItemId[];
   wallpaperId: string;
 }
 
@@ -294,6 +350,27 @@ export interface AudioDevice {
   isDefault: boolean;
   isMuted: boolean;
   volume: number;
+}
+
+export interface InputSourceEntry {
+  hkl: string;
+  code: string;
+  name: string;
+  isActive: boolean;
+}
+
+export interface BluetoothDeviceEntry {
+  name: string;
+  connected: boolean;
+  address: string;
+}
+
+export interface MediaStatusSnapshot {
+  active: boolean;
+  playing: boolean;
+  title: string;
+  artist: string;
+  app: string;
 }
 
 export interface SystemStatusSnapshot {
@@ -311,6 +388,16 @@ export interface SystemStatusSnapshot {
   audioDevices: AudioDevice[];
   username: string;
   osPrefers24h: boolean;
+  inputSourceCode?: string;
+  inputSourceName?: string;
+  inputSources?: InputSourceEntry[];
+  bluetoothAvailable?: boolean;
+  bluetoothEnabled?: boolean;
+  bluetoothDevices?: BluetoothDeviceEntry[];
+  brightnessSupported?: boolean;
+  brightnessPercent?: number;
+  media?: MediaStatusSnapshot;
+  nearbyShareMode?: number;
 }
 
 export interface RecentItemEntry {
@@ -339,6 +426,10 @@ export type ShellPopoverKind =
   | "network"
   | "battery"
   | "sound"
+  | "display"
+  | "bluetooth"
+  | "input-source"
+  | "overflow"
   | "control-center"
   | "spotlight";
 
@@ -355,6 +446,7 @@ export interface ShellPopoverPayload {
   targetPid?: number;
   altHeld?: boolean;
   showHelpSearch?: boolean;
+  overflowItems?: MovableStatusItemId[];
   menuSnapshot?: unknown;
   statusSnapshot?: SystemStatusSnapshot;
   settingsSnapshot?: ShellSettings;
@@ -376,6 +468,7 @@ export interface NativeBridge {
   captureBlurredWallpaper(monitorIndex: number, blurRadius: number): Promise<BlurredWallpaperResult>;
   setWindowClickThroughRects(windowLabel: string, rects: RegionRect[]): Promise<void>;
   syncWindowBackdropBlur(windowLabel: string, spec: BackdropBlurSpec): Promise<void>;
+  syncWindowBackdropBlurRects(windowLabel: string, spec: BackdropBlurRectsSpec): Promise<void>;
   toggleOverlaySpike(visible: boolean, useDwmFallback: boolean): Promise<OverlaySpikeStatus>;
   getForegroundHwnd(): Promise<number>;
   setMenuKeyboardHook(enabled: boolean, swallowNavKeys: boolean): Promise<void>;
@@ -426,6 +519,10 @@ export interface NativeBridge {
   sampleMonitorTopLuminance(monitorIndex: number, stripHeightPx: number): Promise<number>;
   querySystemStatus(): Promise<SystemStatusSnapshot>;
   setMasterVolume(level: number, muted: boolean): Promise<void>;
+  setDefaultAudioDevice(deviceId: string): Promise<void>;
+  setKeyboardLayout(targetHwnd: number, hkl: string): Promise<void>;
+  setDisplayBrightness(percent: number): Promise<void>;
+  mediaControl(action: "toggle" | "next" | "previous"): Promise<void>;
   enumerateRecentItems(): Promise<RecentItemEntry[]>;
   sendAppShortcut(
     targetHwnd: number,

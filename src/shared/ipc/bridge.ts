@@ -3,6 +3,7 @@ import { listen } from "@tauri-apps/api/event";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { createMockNativeBridge } from "./mockNative";
 import type {
+  BackdropBlurRectsSpec,
   BackdropBlurSpec,
   BackendError,
   BackgroundAppProcess,
@@ -72,6 +73,8 @@ function createTauriNativeBridge(): NativeBridge {
       callCommand<void>("set_window_click_through_rects", { windowLabel, rects }),
     syncWindowBackdropBlur: (windowLabel: string, spec: BackdropBlurSpec) =>
       callCommand<void>("sync_window_backdrop_blur", { windowLabel, spec }),
+    syncWindowBackdropBlurRects: (windowLabel: string, spec: BackdropBlurRectsSpec) =>
+      callCommand<void>("sync_window_backdrop_blur_rects", { windowLabel, spec }),
     toggleOverlaySpike: (visible: boolean, useDwmFallback: boolean) =>
       callCommand<OverlaySpikeStatus>("toggle_overlay_spike", { visible, useDwmFallback }),
     getForegroundHwnd: () => callCommand<number>("get_foreground_hwnd"),
@@ -192,6 +195,14 @@ function createTauriNativeBridge(): NativeBridge {
     querySystemStatus: () => callCommand<SystemStatusSnapshot>("query_system_status"),
     setMasterVolume: (level: number, muted: boolean) =>
       callCommand<void>("set_master_volume", { level, muted }),
+    setDefaultAudioDevice: (deviceId: string) =>
+      callCommand<void>("set_default_audio_device", { deviceId }),
+    setKeyboardLayout: (targetHwnd: number, hkl: string) =>
+      callCommand<void>("set_keyboard_layout", { targetHwnd, hkl }),
+    setDisplayBrightness: (percent: number) =>
+      callCommand<void>("set_display_brightness", { percent }),
+    mediaControl: (action: "toggle" | "next" | "previous") =>
+      callCommand<void>("media_control", { action }),
     enumerateRecentItems: () => callCommand<RecentItemEntry[]>("enumerate_recent_items"),
     sendAppShortcut: (
       targetHwnd: number,

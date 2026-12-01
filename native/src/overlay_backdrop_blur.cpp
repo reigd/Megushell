@@ -209,13 +209,19 @@ struct GaussianBlurD2DEffect : winrt::implements<
   }
 };
 
-struct DesiredBlurSpec {
-  bool enabled = false;
+struct BlurShapeRect {
   int32_t screen_x = 0;
   int32_t screen_y = 0;
   int32_t width = 0;
   int32_t height = 0;
   int32_t radius_px = 0;
+  bool operator==(const BlurShapeRect&) const noexcept = default;
+};
+
+struct DesiredBlurSpec {
+  bool enabled = false;
+  bool multi_rect = false;
+  std::vector<BlurShapeRect> rects;
   float sigma_px = 0.0f;
   float saturation = 1.0f;
 };
@@ -229,16 +235,23 @@ struct AppliedBlurSnapshot {
   float sigma_px = 0.0f;
 };
 
+struct BlurShapeVisual {
+  wuc::SpriteVisual visual{nullptr};
+  wuc::CompositionRoundedRectangleGeometry clip_geom{nullptr};
+};
+
 struct BlurCompanionEntry {
   HWND owner_hwnd = nullptr;
   HWND blur_hwnd = nullptr;
   HWND mag_hwnd = nullptr;
   wucd::DesktopWindowTarget target{nullptr};
-  wuc::SpriteVisual visual{nullptr};
-  wuc::CompositionRoundedRectangleGeometry clip_geom{nullptr};
+  wuc::ContainerVisual root_visual{nullptr};
+  std::vector<BlurShapeVisual> shape_visuals;
   wuc::CompositionEffectBrush brush{nullptr};
 
   bool active = false;
+  bool applied_multi_rect = false;
+  std::vector<BlurShapeRect> applied_rects;
   int32_t alloc_x = 0;
   int32_t alloc_y = 0;
   int32_t alloc_w = 0;
@@ -251,7 +264,6 @@ struct BlurCompanionEntry {
   int32_t applied_y = 0;
   int32_t applied_w = -1;
   int32_t applied_h = -1;
-  int32_t applied_r = -1;
   float applied_sigma = -1.0f;
   float applied_sat = -1.0f;
   std::vector<HWND> last_excluded;
@@ -306,41 +318,64 @@ LRESULT CALLBACK blur_companion_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPA
   }
 }
 
-void compute_inset_rect(
-    const DesiredBlurSpec& spec,
-    int32_t& out_x,
-    int32_t& out_y,
-    int32_t& out_w,
-    int32_t& out_h,
-    int32_t& out_r) noexcept {
-  if (spec.radius_px > 0) {
+void compute_inset_rect(const BlurShapeRect& in, BlurShapeRect& out) noexcept {
+  if (in.radius_px > 0) {
     // Inset rounded capsules by 1 px so owner's anti-aliased WebView2 rim & outer shadow cover the edge.
-    out_x = spec.screen_x + 1;
-    out_y = spec.screen_y + 1;
-    out_w = (std::max)(4, spec.width - 2);
-    out_h = (std::max)(4, spec.height - 2);
-    const int32_t max_r = (std::min)(out_w, out_h) / 2;
-    out_r = (std::max)(0, (std::min)(spec.radius_px - 1, max_r));
+    out.screen_x = in.screen_x + 1;
+    out.screen_y = in.screen_y + 1;
+    out.width = (std::max)(4, in.width - 2);
+    out.height = (std::max)(4, in.height - 2);
+    const int32_t max_r = (std::min)(out.width, out.height) / 2;
+    out.radius_px = (std::max)(0, (std::min)(in.radius_px - 1, max_r));
   } else {
-    out_x = spec.screen_x;
-    out_y = spec.screen_y;
-    out_w = (std::max)(4, spec.width);
-    out_h = (std::max)(4, spec.height);
-    out_r = 0;
+    out.screen_x = in.screen_x;
+    out.screen_y = in.screen_y;
+    out.width = (std::max)(4, in.width);
+    out.height = (std::max)(4, in.height);
+    out.radius_px = 0;
   }
 }
 
 void compute_companion_alloc_bounds(
-    const DesiredBlurSpec& spec,
-    int32_t bx,
-    int32_t by,
-    int32_t bw,
-    int32_t bh,
+    bool multi_rect,
+    const BlurShapeRect& first_inset,
+    int32_t bbox_x,
+    int32_t bbox_y,
+    int32_t bbox_w,
+    int32_t bbox_h,
     int32_t& out_ax,
     int32_t& out_ay,
     int32_t& out_aw,
     int32_t& out_ah) noexcept {
-  if (spec.radius_px <= 0) {
+  if (multi_rect) {
+    const POINT center_pt{bbox_x + bbox_w / 2, bbox_y + bbox_h / 2};
+    HMONITOR hmon = MonitorFromPoint(center_pt, MONITOR_DEFAULTTONEAREST);
+    MONITORINFO mi{};
+    mi.cbSize = sizeof(mi);
+    if (!hmon || !GetMonitorInfoW(hmon, &mi)) {
+      out_ax = bbox_x - 24;
+      out_ay = bbox_y - 24;
+      out_aw = bbox_w + 48;
+      out_ah = bbox_h + 48;
+      return;
+    }
+    const int32_t pad = 24;
+    const int32_t raw_l = (std::max)(static_cast<int32_t>(mi.rcMonitor.left), bbox_x - pad);
+    const int32_t raw_t = (std::max)(static_cast<int32_t>(mi.rcMonitor.top), bbox_y - pad);
+    const int32_t raw_r = (std::min)(static_cast<int32_t>(mi.rcMonitor.right), bbox_x + bbox_w + pad);
+    const int32_t raw_b = (std::min)(static_cast<int32_t>(mi.rcMonitor.bottom), bbox_y + bbox_h + pad);
+    out_ax = (std::min)(bbox_x, raw_l);
+    out_ay = (std::min)(bbox_y, raw_t);
+    out_aw = (std::max)(bbox_w, raw_r - out_ax);
+    out_ah = (std::max)(bbox_h, raw_b - out_ay);
+    return;
+  }
+
+  const int32_t bx = first_inset.screen_x;
+  const int32_t by = first_inset.screen_y;
+  const int32_t bw = first_inset.width;
+  const int32_t bh = first_inset.height;
+  if (first_inset.radius_px <= 0) {
     out_ax = bx;
     out_ay = by;
     out_aw = bw;
@@ -418,6 +453,8 @@ void hide_companion(BlurCompanionEntry& comp) {
 
 void destroy_companion(BlurCompanionEntry& comp) {
   comp.active = false;
+  comp.applied_multi_rect = false;
+  comp.applied_rects.clear();
   comp.alloc_x = 0;
   comp.alloc_y = 0;
   comp.alloc_w = 0;
@@ -428,17 +465,23 @@ void destroy_companion(BlurCompanionEntry& comp) {
   comp.rgn_b = -1;
   comp.applied_w = -1;
   comp.applied_h = -1;
-  comp.applied_r = -1;
-  if (comp.visual) {
-    comp.visual.Clip(nullptr);
-    comp.visual.Brush(nullptr);
-    comp.visual = nullptr;
+  comp.applied_sigma = -1.0f;
+  comp.applied_sat = -1.0f;
+  for (auto& sv : comp.shape_visuals) {
+    if (sv.visual) {
+      sv.visual.Clip(nullptr);
+      sv.visual.Brush(nullptr);
+    }
+  }
+  comp.shape_visuals.clear();
+  if (comp.root_visual) {
+    comp.root_visual.Children().RemoveAll();
+    comp.root_visual = nullptr;
   }
   if (comp.target) {
     comp.target.Root(nullptr);
     comp.target = nullptr;
   }
-  comp.clip_geom = nullptr;
   comp.brush = nullptr;
   if (comp.mag_hwnd && IsWindow(comp.mag_hwnd)) {
     DestroyWindow(comp.mag_hwnd);
@@ -457,7 +500,8 @@ bool ensure_companion_created(
     int32_t ay,
     int32_t aw,
     int32_t ah) {
-  if (comp.blur_hwnd && IsWindow(comp.blur_hwnd) && comp.mag_hwnd && IsWindow(comp.mag_hwnd) && comp.target) {
+  if (comp.blur_hwnd && IsWindow(comp.blur_hwnd) && comp.mag_hwnd && IsWindow(comp.mag_hwnd) && comp.target &&
+      comp.root_visual) {
     return true;
   }
   destroy_companion(comp);
@@ -523,21 +567,15 @@ bool ensure_companion_created(
     auto brush = rt.effect_factory.CreateBrush();
     brush.SetSourceParameter(L"Backdrop", rt.backdrop_brush);
 
-    auto clip_geom = rt.compositor.CreateRoundedRectangleGeometry();
-    clip_geom.Size({static_cast<float>(aw), static_cast<float>(ah)});
-    auto clip = rt.compositor.CreateGeometricClip(clip_geom);
-
-    auto visual = rt.compositor.CreateSpriteVisual();
-    visual.Size({static_cast<float>(aw), static_cast<float>(ah)});
-    visual.Brush(brush);
-    visual.Clip(clip);
-    target.Root(visual);
+    auto root_visual = rt.compositor.CreateContainerVisual();
+    root_visual.Size({static_cast<float>(aw), static_cast<float>(ah)});
+    target.Root(root_visual);
 
     comp.blur_hwnd = blur_hwnd;
     comp.mag_hwnd = mag_hwnd;
     comp.target = std::move(target);
-    comp.visual = std::move(visual);
-    comp.clip_geom = std::move(clip_geom);
+    comp.root_visual = std::move(root_visual);
+    comp.shape_visuals.clear();
     comp.brush = std::move(brush);
     comp.alloc_x = ax;
     comp.alloc_y = ay;
@@ -549,7 +587,7 @@ bool ensure_companion_created(
     comp.rgn_b = -1;
     comp.applied_w = -1;
     comp.applied_h = -1;
-    comp.applied_r = -1;
+    comp.applied_rects.clear();
     return true;
   } catch (...) {
     DestroyWindow(blur_hwnd);
@@ -632,57 +670,101 @@ void process_sync_on_worker(BackdropBlurRuntime& rt) {
     auto& comp = rt.companions[owner];
     comp.owner_hwnd = owner;
 
-    if (!spec.enabled || spec.width < 4 || spec.height < 4 || spec.sigma_px <= 0.1f || !IsWindowVisible(owner)) {
+    if (!spec.enabled || spec.rects.empty() || spec.sigma_px <= 0.1f || !IsWindowVisible(owner)) {
       hide_companion(comp);
       continue;
     }
 
-    int32_t bx = 0, by = 0, bw = 0, bh = 0, br = 0;
-    compute_inset_rect(spec, bx, by, bw, bh, br);
+    std::vector<BlurShapeRect> inset_rects;
+    inset_rects.reserve(spec.rects.size());
+    int32_t bbox_l = 0, bbox_t = 0, bbox_r = 0, bbox_b = 0;
+    for (const auto& raw_r : spec.rects) {
+      if (raw_r.width < 4 || raw_r.height < 4) continue;
+      BlurShapeRect ir{};
+      compute_inset_rect(raw_r, ir);
+      if (inset_rects.empty()) {
+        bbox_l = ir.screen_x;
+        bbox_t = ir.screen_y;
+        bbox_r = ir.screen_x + ir.width;
+        bbox_b = ir.screen_y + ir.height;
+      } else {
+        bbox_l = (std::min)(bbox_l, ir.screen_x);
+        bbox_t = (std::min)(bbox_t, ir.screen_y);
+        bbox_r = (std::max)(bbox_r, ir.screen_x + ir.width);
+        bbox_b = (std::max)(bbox_b, ir.screen_y + ir.height);
+      }
+      inset_rects.push_back(ir);
+    }
+    if (inset_rects.empty()) {
+      hide_companion(comp);
+      continue;
+    }
+
+    const int32_t bbox_w = bbox_r - bbox_l;
+    const int32_t bbox_h = bbox_b - bbox_t;
 
     const bool fits_alloc =
         comp.blur_hwnd && IsWindow(comp.blur_hwnd) && comp.mag_hwnd && IsWindow(comp.mag_hwnd) && comp.target &&
-        bx >= comp.alloc_x && by >= comp.alloc_y &&
-        bx + bw <= comp.alloc_x + comp.alloc_w &&
-        by + bh <= comp.alloc_y + comp.alloc_h;
+        comp.root_visual &&
+        bbox_l >= comp.alloc_x && bbox_t >= comp.alloc_y &&
+        bbox_r <= comp.alloc_x + comp.alloc_w &&
+        bbox_b <= comp.alloc_y + comp.alloc_h;
     if (!fits_alloc) {
       destroy_companion(comp);
       int32_t ax = 0, ay = 0, aw = 0, ah = 0;
-      compute_companion_alloc_bounds(spec, bx, by, bw, bh, ax, ay, aw, ah);
+      compute_companion_alloc_bounds(
+          spec.multi_rect, inset_rects[0], bbox_l, bbox_t, bbox_w, bbox_h, ax, ay, aw, ah);
       if (!ensure_companion_created(rt, comp, ax, ay, aw, ah)) {
         hide_companion(comp);
         continue;
       }
     }
 
-    const bool size_changed = comp.applied_w != bw || comp.applied_h != bh;
-    const bool pos_changed = comp.applied_x != bx || comp.applied_y != by;
-    const bool radius_changed = comp.applied_r != br;
     const bool was_inactive = !comp.active;
-    const bool region_changed = pos_changed || size_changed || radius_changed || was_inactive;
+    const bool region_changed =
+        was_inactive || comp.applied_multi_rect != spec.multi_rect || comp.applied_rects != inset_rects;
 
     bool rgn_updated = false;
     if (region_changed) {
-      const int32_t rel_x = bx - comp.alloc_x;
-      const int32_t rel_y = by - comp.alloc_y;
-      comp.visual.Offset({static_cast<float>(rel_x), static_cast<float>(rel_y), 0.0f});
-      comp.visual.Size({static_cast<float>(bw), static_cast<float>(bh)});
-      comp.clip_geom.Offset({0.0f, 0.0f});
-      comp.clip_geom.Size({static_cast<float>(bw), static_cast<float>(bh)});
-      comp.clip_geom.CornerRadius({static_cast<float>(br), static_cast<float>(br)});
+      while (comp.shape_visuals.size() > inset_rects.size()) {
+        auto& back = comp.shape_visuals.back();
+        if (back.visual) {
+          comp.root_visual.Children().Remove(back.visual);
+          back.visual.Clip(nullptr);
+          back.visual.Brush(nullptr);
+        }
+        comp.shape_visuals.pop_back();
+      }
+      while (comp.shape_visuals.size() < inset_rects.size()) {
+        auto clip_geom = rt.compositor.CreateRoundedRectangleGeometry();
+        auto clip = rt.compositor.CreateGeometricClip(clip_geom);
+        auto visual = rt.compositor.CreateSpriteVisual();
+        visual.Brush(comp.brush);
+        visual.Clip(clip);
+        comp.root_visual.Children().InsertAtTop(visual);
+        comp.shape_visuals.push_back(BlurShapeVisual{std::move(visual), std::move(clip_geom)});
+      }
 
-      if (br > 0) {
-        const int32_t pad_x = (bw >= bh) ? 220 : 6;
-        const int32_t pad_y = (bw >= bh) ? 6 : 220;
-        const int32_t need_l = (std::max)(0, rel_x - 24);
-        const int32_t need_r = (std::min)(comp.alloc_w, rel_x + bw + 24);
-        const int32_t need_t = (std::max)(0, rel_y - 2);
-        const int32_t need_b = (std::min)(comp.alloc_h, rel_y + bh + 2);
-        if (comp.rgn_l < 0 || need_l < comp.rgn_l || need_r > comp.rgn_r || need_t < comp.rgn_t || need_b > comp.rgn_b) {
-          const int32_t new_l = (std::max)(0, rel_x - pad_x);
-          const int32_t new_t = (std::max)(0, rel_y - pad_y);
-          const int32_t new_r = (std::min)(comp.alloc_w, rel_x + bw + pad_x);
-          const int32_t new_b = (std::min)(comp.alloc_h, rel_y + bh + pad_y);
+      for (size_t i = 0; i < inset_rects.size(); ++i) {
+        const auto& ir = inset_rects[i];
+        auto& sv = comp.shape_visuals[i];
+        const int32_t rel_x = ir.screen_x - comp.alloc_x;
+        const int32_t rel_y = ir.screen_y - comp.alloc_y;
+        sv.visual.Offset({static_cast<float>(rel_x), static_cast<float>(rel_y), 0.0f});
+        sv.visual.Size({static_cast<float>(ir.width), static_cast<float>(ir.height)});
+        sv.clip_geom.Offset({0.0f, 0.0f});
+        sv.clip_geom.Size({static_cast<float>(ir.width), static_cast<float>(ir.height)});
+        sv.clip_geom.CornerRadius({static_cast<float>(ir.radius_px), static_cast<float>(ir.radius_px)});
+      }
+
+      const int32_t rel_x = bbox_l - comp.alloc_x;
+      const int32_t rel_y = bbox_t - comp.alloc_y;
+      if (spec.multi_rect) {
+        const int32_t new_l = (std::max)(0, rel_x - 12);
+        const int32_t new_t = (std::max)(0, rel_y - 12);
+        const int32_t new_r = (std::min)(comp.alloc_w, rel_x + bbox_w + 12);
+        const int32_t new_b = (std::min)(comp.alloc_h, rel_y + bbox_h + 12);
+        if (comp.rgn_l != new_l || comp.rgn_t != new_t || comp.rgn_r != new_r || comp.rgn_b != new_b) {
           HRGN rgn = CreateRectRgn(new_l, new_t, new_r, new_b);
           if (rgn && SetWindowRgn(comp.blur_hwnd, rgn, FALSE)) {
             comp.rgn_l = new_l;
@@ -694,14 +776,37 @@ void process_sync_on_worker(BackdropBlurRuntime& rt) {
             DeleteObject(rgn);
           }
         }
-      } else if (bw < comp.alloc_w || bh < comp.alloc_h || rel_x != 0 || rel_y != 0) {
-        if (comp.rgn_l != rel_x || comp.rgn_t != rel_y || comp.rgn_r != rel_x + bw || comp.rgn_b != rel_y + bh) {
-          HRGN rgn = CreateRectRgn(rel_x, rel_y, rel_x + bw, rel_y + bh);
+      } else if (inset_rects[0].radius_px > 0) {
+        const int32_t pad_x = (bbox_w >= bbox_h) ? 220 : 6;
+        const int32_t pad_y = (bbox_w >= bbox_h) ? 6 : 220;
+        const int32_t need_l = (std::max)(0, rel_x - 24);
+        const int32_t need_r = (std::min)(comp.alloc_w, rel_x + bbox_w + 24);
+        const int32_t need_t = (std::max)(0, rel_y - 2);
+        const int32_t need_b = (std::min)(comp.alloc_h, rel_y + bbox_h + 2);
+        if (comp.rgn_l < 0 || need_l < comp.rgn_l || need_r > comp.rgn_r || need_t < comp.rgn_t || need_b > comp.rgn_b) {
+          const int32_t new_l = (std::max)(0, rel_x - pad_x);
+          const int32_t new_t = (std::max)(0, rel_y - pad_y);
+          const int32_t new_r = (std::min)(comp.alloc_w, rel_x + bbox_w + pad_x);
+          const int32_t new_b = (std::min)(comp.alloc_h, rel_y + bbox_h + pad_y);
+          HRGN rgn = CreateRectRgn(new_l, new_t, new_r, new_b);
+          if (rgn && SetWindowRgn(comp.blur_hwnd, rgn, FALSE)) {
+            comp.rgn_l = new_l;
+            comp.rgn_t = new_t;
+            comp.rgn_r = new_r;
+            comp.rgn_b = new_b;
+            rgn_updated = true;
+          } else if (rgn) {
+            DeleteObject(rgn);
+          }
+        }
+      } else if (bbox_w < comp.alloc_w || bbox_h < comp.alloc_h || rel_x != 0 || rel_y != 0) {
+        if (comp.rgn_l != rel_x || comp.rgn_t != rel_y || comp.rgn_r != rel_x + bbox_w || comp.rgn_b != rel_y + bbox_h) {
+          HRGN rgn = CreateRectRgn(rel_x, rel_y, rel_x + bbox_w, rel_y + bbox_h);
           if (rgn && SetWindowRgn(comp.blur_hwnd, rgn, FALSE)) {
             comp.rgn_l = rel_x;
             comp.rgn_t = rel_y;
-            comp.rgn_r = rel_x + bw;
-            comp.rgn_b = rel_y + bh;
+            comp.rgn_r = rel_x + bbox_w;
+            comp.rgn_b = rel_y + bbox_h;
             rgn_updated = true;
           } else if (rgn) {
             DeleteObject(rgn);
@@ -726,11 +831,12 @@ void process_sync_on_worker(BackdropBlurRuntime& rt) {
       comp.applied_sat = spec.saturation;
     }
 
-    comp.applied_x = bx;
-    comp.applied_y = by;
-    comp.applied_w = bw;
-    comp.applied_h = bh;
-    comp.applied_r = br;
+    comp.applied_multi_rect = spec.multi_rect;
+    comp.applied_rects = std::move(inset_rects);
+    comp.applied_x = bbox_l;
+    comp.applied_y = bbox_t;
+    comp.applied_w = bbox_w;
+    comp.applied_h = bbox_h;
     comp.active = true;
 
     if (was_inactive) {
@@ -1093,6 +1199,45 @@ void shutdown_backdrop_blur_runtime() noexcept {
 
 }  // namespace gg
 
+namespace {
+
+GgResult sync_backdrop_blur_spec(HWND owner, DesiredBlurSpec spec) {
+  ensure_runtime_started();
+
+  auto& rt = blur_rt();
+  HWND msg_target = nullptr;
+  uint64_t wait_gen = 0;
+  bool should_wait = false;
+  bool init_failed = false;
+  {
+    std::lock_guard<std::mutex> lk(rt.mtx);
+    if (rt.stop_requested) {
+      return gg::ok_result();
+    }
+    auto snap_it = rt.applied_snapshots.find(owner);
+    const bool already_active =
+        (snap_it != rt.applied_snapshots.end() && snap_it->second.active);
+    should_wait = (spec.enabled && !already_active) || (!spec.enabled && already_active);
+    init_failed = rt.init_failed;
+    rt.desired_specs[owner] = std::move(spec);
+    wait_gen = ++rt.requested_sync_gen;
+    msg_target = rt.msg_hwnd;
+  }
+  rt.last_activity_ms.store(GetTickCount64(), std::memory_order_relaxed);
+  if (msg_target && !rt.sync_msg_queued.exchange(true, std::memory_order_acq_rel)) {
+    PostMessageW(msg_target, WM_GG_BLUR_SYNC, 0, 0);
+  }
+  if (should_wait && !init_failed) {
+    std::unique_lock<std::mutex> lk(rt.mtx);
+    rt.sync_cv.wait_for(lk, std::chrono::milliseconds(120), [&rt, wait_gen]() {
+      return rt.completed_sync_gen >= wait_gen || rt.stop_requested;
+    });
+  }
+  return gg::ok_result();
+}
+
+}  // namespace
+
 extern "C" {
 
 GgResult gg_sync_window_backdrop_blur(
@@ -1110,48 +1255,59 @@ GgResult gg_sync_window_backdrop_blur(
     return gg::err_result(ERROR_INVALID_WINDOW_HANDLE, "invalid owner HWND");
   }
 
-  ensure_runtime_started();
-
   DesiredBlurSpec spec{};
-  spec.enabled = enabled != 0 && width >= 4 && height >= 4 && blur_sigma_px > 0.1f;
-  spec.screen_x = screen_x;
-  spec.screen_y = screen_y;
-  spec.width = (std::max)(0, (std::min)(8192, width));
-  spec.height = (std::max)(0, (std::min)(8192, height));
-  spec.radius_px = (std::max)(0, radius_px);
+  spec.multi_rect = false;
   spec.sigma_px = (std::max)(0.0f, (std::min)(64.0f, blur_sigma_px));
   spec.saturation = (std::max)(0.0f, (std::min)(3.0f, saturation));
-
-  auto& rt = blur_rt();
-  HWND msg_target = nullptr;
-  uint64_t wait_gen = 0;
-  bool should_wait = false;
-  bool init_failed = false;
-  {
-    std::lock_guard<std::mutex> lk(rt.mtx);
-    if (rt.stop_requested) {
-      return gg::ok_result();
-    }
-    auto snap_it = rt.applied_snapshots.find(owner);
-    const bool already_active =
-        (snap_it != rt.applied_snapshots.end() && snap_it->second.active);
-    should_wait = spec.enabled && !already_active;
-    init_failed = rt.init_failed;
-    rt.desired_specs[owner] = spec;
-    wait_gen = ++rt.requested_sync_gen;
-    msg_target = rt.msg_hwnd;
-  }
-  rt.last_activity_ms.store(GetTickCount64(), std::memory_order_relaxed);
-  if (msg_target && !rt.sync_msg_queued.exchange(true, std::memory_order_acq_rel)) {
-    PostMessageW(msg_target, WM_GG_BLUR_SYNC, 0, 0);
-  }
-  if (should_wait && !init_failed) {
-    std::unique_lock<std::mutex> lk(rt.mtx);
-    rt.sync_cv.wait_for(lk, std::chrono::milliseconds(120), [&rt, wait_gen]() {
-      return rt.completed_sync_gen >= wait_gen || rt.stop_requested;
+  const int32_t w = (std::max)(0, (std::min)(8192, width));
+  const int32_t h = (std::max)(0, (std::min)(8192, height));
+  spec.enabled = enabled != 0 && w >= 4 && h >= 4 && spec.sigma_px > 0.1f;
+  if (spec.enabled) {
+    spec.rects.push_back(BlurShapeRect{
+        screen_x,
+        screen_y,
+        w,
+        h,
+        (std::max)(0, radius_px),
     });
   }
-  return gg::ok_result();
+  return sync_backdrop_blur_spec(owner, std::move(spec));
+}
+
+GgResult gg_sync_window_backdrop_blur_rects(
+    intptr_t owner_hwnd_raw,
+    uint8_t enabled,
+    const GgRegionRect* screen_rects,
+    uint32_t rect_count,
+    float blur_sigma_px,
+    float saturation) {
+  HWND owner = reinterpret_cast<HWND>(owner_hwnd_raw);
+  if (!owner || !IsWindow(owner)) {
+    return gg::err_result(ERROR_INVALID_WINDOW_HANDLE, "invalid owner HWND");
+  }
+
+  DesiredBlurSpec spec{};
+  spec.multi_rect = true;
+  spec.sigma_px = (std::max)(0.0f, (std::min)(64.0f, blur_sigma_px));
+  spec.saturation = (std::max)(0.0f, (std::min)(3.0f, saturation));
+  if (enabled != 0 && screen_rects != nullptr && rect_count > 0 && spec.sigma_px > 0.1f) {
+    const uint32_t limit = (std::min)(rect_count, uint32_t(32));
+    spec.rects.reserve(limit);
+    for (uint32_t i = 0; i < limit; ++i) {
+      const int32_t w = (std::max)(0, (std::min)(8192, screen_rects[i].width));
+      const int32_t h = (std::max)(0, (std::min)(8192, screen_rects[i].height));
+      if (w < 4 || h < 4) continue;
+      spec.rects.push_back(BlurShapeRect{
+          screen_rects[i].x,
+          screen_rects[i].y,
+          w,
+          h,
+          (std::max)(0, screen_rects[i].radius),
+      });
+    }
+    spec.enabled = !spec.rects.empty();
+  }
+  return sync_backdrop_blur_spec(owner, std::move(spec));
 }
 
 GgResult gg_get_window_backdrop_blur_state(

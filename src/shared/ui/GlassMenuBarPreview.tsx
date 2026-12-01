@@ -108,13 +108,13 @@ export function GlassMenuBarPreview({
           <VolumeStatusIcon size={15} level={0.72} />
         </button>
 
-        <span className="gg-menubar-status-btn" title={useEthernetIcon ? "Ethernet Connected" : "Wi-Fi Connected"}>
-          {useEthernetIcon ? <EthernetStatusIcon size={16} /> : <WifiStatusIcon size={16} />}
-        </span>
-
         <span className="gg-menubar-status-btn gg-menubar-battery" title="Battery 84%">
           <span className="gg-menubar-battery-pct">84%</span>
           <BatteryStatusIcon size={22} percent={84} />
+        </span>
+
+        <span className="gg-menubar-status-btn" title={useEthernetIcon ? "Ethernet Connected" : "Wi-Fi Connected"}>
+          {useEthernetIcon ? <EthernetStatusIcon size={16} /> : <WifiStatusIcon size={16} signal={92} />}
         </span>
 
         <span className="gg-menubar-status-btn" title="Spotlight">

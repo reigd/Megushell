@@ -1236,4 +1236,164 @@ describe("DockBar backdrop mode", () => {
     spyPerf.mockRestore();
     vi.useRealTimers();
   });
+
+  it("allows dragging recent apps in the right section out of Dock to Remove with smooth shrink", () => {
+    vi.useFakeTimers();
+    let nowMs = 3000;
+    const rafQueue: Array<{ id: number; cb: FrameRequestCallback }> = [];
+    let rafId = 1;
+    const spyPerf = vi.spyOn(performance, "now").mockImplementation(() => nowMs);
+    const spyRaf = vi.spyOn(window, "requestAnimationFrame").mockImplementation((cb) => {
+      const id = rafId++;
+      rafQueue.push({ id, cb });
+      return id;
+    });
+    const spyCaf = vi.spyOn(window, "cancelAnimationFrame").mockImplementation((id) => {
+      const idx = rafQueue.findIndex((q) => q.id === id);
+      if (idx >= 0) rafQueue.splice(idx, 1);
+    });
+    const flushFrames = (count: number, stepMs = 16) => {
+      for (let i = 0; i < count; i += 1) {
+        nowMs += stepMs;
+        const batch = rafQueue.splice(0, rafQueue.length);
+        for (const item of batch) item.cb(nowMs);
+      }
+    };
+
+    const restRect = { left: 100, top: 800, width: 320, height: 83, right: 420, bottom: 883 };
+    const spyRect = vi
+      .spyOn(HTMLElement.prototype, "getBoundingClientRect")
+      .mockImplementation(function (this: HTMLElement) {
+        if (this.classList.contains("gg-dock-glass-backing")) {
+          const leftExpand = parseFloat(this.style.left || "0") || 0;
+          const rightExpand = parseFloat(this.style.right || "0") || 0;
+          return {
+            left: restRect.left + leftExpand,
+            top: restRect.top,
+            width: restRect.width - leftExpand - rightExpand,
+            height: restRect.height,
+            right: restRect.right - rightExpand,
+            bottom: restRect.bottom,
+          } as DOMRect;
+        }
+        return restRect as DOMRect;
+      });
+
+    const recentItem: DockRenderEntry = {
+      type: "item",
+      item: {
+        slotId: "recent:notes",
+        kind: "app",
+        section: "running",
+        label: "Notes",
+        exePath: "C:\\Apps\\notes.exe",
+        aumid: "",
+        args: "",
+        iconKey: "notes",
+        iconDataUrl: null,
+        iconFullBleed: true,
+        isPinned: false,
+        isRecent: true,
+        indicator: "none",
+        isForeground: false,
+        isFlashing: false,
+        windows: [],
+        pids: [],
+      },
+    };
+    const pinnedItem: DockRenderEntry = {
+      type: "item",
+      item: {
+        slotId: "pin:safari",
+        kind: "app",
+        section: "pinned",
+        label: "Safari",
+        exePath: "C:\\Apps\\safari.exe",
+        aumid: "",
+        args: "",
+        iconKey: "browser",
+        iconDataUrl: null,
+        iconFullBleed: true,
+        isPinned: true,
+        isRecent: false,
+        indicator: "none",
+        isForeground: false,
+        isFlashing: false,
+        windows: [],
+        pids: [],
+      },
+    };
+
+    const onClickSlot = vi.fn();
+    const onRemovePinned = vi.fn();
+
+    const { container } = render(
+      <DockBar
+        entries={[
+          BASE_ENTRIES[0]!,
+          pinnedItem,
+          BASE_ENTRIES[1]!,
+          recentItem,
+          { type: "separator", id: "sep-right" },
+          BASE_ENTRIES[2]!,
+        ]}
+        settings={{ ...BASE_SETTINGS, iconSize: 64, magnificationEnabled: false }}
+        slider={0.5}
+        theme="dark"
+        reduceTransparency={false}
+        reduceMotion={false}
+        launchingSlotIds={new Set()}
+        flashingSlotIds={new Set()}
+        poofs={[]}
+        isFullscreenHidden={false}
+        isD3dExclusive={false}
+        activeMenu={null}
+        onDismissMenu={() => {}}
+        onClickSlot={onClickSlot}
+        onOpenContextMenu={() => {}}
+        onMenuAction={() => {}}
+        onDropFiles={() => {}}
+        onReorderPinned={() => {}}
+        onRemovePinned={onRemovePinned}
+      />
+    );
+
+    const backing = container.querySelector(".gg-dock-glass-backing") as HTMLElement;
+    const notesBtn = container.querySelector('button[aria-label="Notes"]') as HTMLElement;
+
+    // 1. Drag recent item upward past Remove threshold -> shows "Remove" and smoothly shrinks capsule
+    act(() => {
+      fireEvent.pointerDown(notesBtn, { button: 0, pointerId: 2, clientX: 300, clientY: 842 });
+      fireEvent.pointerMove(window, { pointerId: 2, clientX: 300, clientY: 720 });
+      flushFrames(20);
+    });
+    expect(container.querySelector(".gg-dock-remove-pill")?.textContent).toBe("Remove");
+    expect(backing.getBoundingClientRect().width).toBeLessThan(restRect.width - 40);
+
+    // 2. Pull back into Dock -> capsule smoothly expands back to rest width
+    act(() => {
+      fireEvent.pointerMove(window, { pointerId: 2, clientX: 300, clientY: 842 });
+      flushFrames(25);
+    });
+    expect(backing.getBoundingClientRect().width).toBeCloseTo(restRect.width, 0);
+
+    // 3. Drag up clear of Dock again and release -> removes recent item without launching
+    act(() => {
+      fireEvent.pointerMove(window, { pointerId: 2, clientX: 300, clientY: 710 });
+      flushFrames(10);
+      fireEvent.pointerUp(window, { pointerId: 2, clientX: 300, clientY: 710 });
+      fireEvent.click(notesBtn);
+      flushFrames(10);
+    });
+
+    expect(onRemovePinned).toHaveBeenCalledTimes(1);
+    expect(onRemovePinned.mock.calls[0]?.[0]?.slotId).toBe("recent:notes");
+    expect(onClickSlot).not.toHaveBeenCalled();
+
+    spyRect.mockRestore();
+    spyCaf.mockRestore();
+    spyRaf.mockRestore();
+    spyPerf.mockRestore();
+    vi.useRealTimers();
+  });
 });

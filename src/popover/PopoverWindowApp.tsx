@@ -1,16 +1,19 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { resolveEffectiveTheme, useAppearanceStore } from "../design/appearanceStore";
+import { resolveGlassMaterial } from "../design/glass.tokens";
 import { MENUBAR_METRICS } from "../design/menubar.tokens";
 import { DockContextMenu } from "../dock/DockContextMenu";
 import { MacMenuPanel } from "../menubar/MacMenuPanel";
 import { executeMenuAction } from "../menubar/menuExecutor";
-import { MenuBarStatusPopover } from "../menubar/MenuBarPopovers";
+import { MenuBarStatusPopover, type FloatingGlassTileRect } from "../menubar/MenuBarPopovers";
 import type { MenuActionDescriptor, TopMenuDefinition, TopMenuKey } from "../menubar/menuTypes";
 import { getNativeBridge } from "../shared/ipc/bridge";
 import type {
   DockContextMenuPayload,
   DockMenuActionEvent,
+  MovableStatusItemId,
   RegionRect,
+  ShellPopoverKind,
   ShellPopoverPayload,
   SystemActionKind,
   SystemStatusSnapshot,
@@ -31,6 +34,16 @@ const FALLBACK_STATUS: SystemStatusSnapshot = {
   audioDevices: [],
   username: "User",
   osPrefers24h: false,
+  inputSourceCode: "EN",
+  inputSourceName: "English (US)",
+  inputSources: [],
+  bluetoothAvailable: false,
+  bluetoothEnabled: false,
+  bluetoothDevices: [],
+  brightnessSupported: false,
+  brightnessPercent: 100,
+  media: { active: false, playing: false, title: "", artist: "", app: "" },
+  nearbyShareMode: 0,
 };
 
 export function PopoverWindowApp() {
@@ -45,6 +58,8 @@ export function PopoverWindowApp() {
   const openedAtRef = useRef<number>(0);
   const statusPopoverWrapRef = useRef<HTMLDivElement | null>(null);
   const lastRectSigRef = useRef<string>("");
+  const lastBlurRectsSigRef = useRef<string>("");
+  const ccCssRectsRef = useRef<FloatingGlassTileRect[]>([]);
   const shellPayloadRef = useRef<ShellPopoverPayload | null>(null);
   shellPayloadRef.current = shellPayload;
 
@@ -59,6 +74,78 @@ export function PopoverWindowApp() {
       void bridge.setWindowClickThroughRects("popover", rects).catch(() => {});
     },
     [bridge]
+  );
+
+  const syncControlCenterBlurAndRects = useCallback(
+    (cssRects: FloatingGlassTileRect[], payload: ShellPopoverPayload | null) => {
+      if (!bridge.isNative) return;
+      if (!payload || payload.kind !== "control-center") {
+        if (lastBlurRectsSigRef.current !== "disabled") {
+          lastBlurRectsSigRef.current = "disabled";
+          void bridge
+            .syncWindowBackdropBlurRects("popover", {
+              enabled: false,
+              rects: [],
+              blurSigma: 0,
+              saturation: 1,
+            })
+            .catch(() => {});
+        }
+        return;
+      }
+
+      const dpr = payload._hostRect?.scale || window.devicePixelRatio || 1;
+      const hostLeft = payload._hostRect?.left ?? 0;
+      const hostTop = payload._hostRect?.top ?? 0;
+      const localRects: RegionRect[] = cssRects.map((r) => ({
+        x: Math.max(0, Math.floor(r.left * dpr)),
+        y: Math.max(0, Math.floor(r.top * dpr)),
+        width: Math.ceil(r.width * dpr),
+        height: Math.ceil(r.height * dpr),
+        radius: Math.round(r.radius * dpr),
+      }));
+      pushClickThroughRects(localRects);
+
+      const mat = resolveGlassMaterial({
+        slider: store.liquidGlass,
+        theme: effectiveTheme,
+        reduceTransparency: store.reduceTransparency,
+        kind: "dock",
+      });
+      const blurSigma = Math.round(mat.backdropBlurSigmaPx * dpr * 100) / 100;
+      const enabled = mat.refractionEnabled && mat.backdropBlurSigmaPx > 0.1 && localRects.length > 0;
+      const screenRects: RegionRect[] = enabled
+        ? localRects.map((r) => ({
+            x: hostLeft + r.x,
+            y: hostTop + r.y,
+            width: r.width,
+            height: r.height,
+            radius: r.radius,
+          }))
+        : [];
+      const sig = enabled
+        ? `on|${screenRects.map((r) => `${r.x},${r.y},${r.width},${r.height},${r.radius}`).join("|")}|${blurSigma}|${mat.backdropSaturation}`
+        : "disabled";
+      if (sig === lastBlurRectsSigRef.current) return;
+      lastBlurRectsSigRef.current = sig;
+      void bridge
+        .syncWindowBackdropBlurRects("popover", {
+          enabled,
+          rects: screenRects,
+          blurSigma: enabled ? blurSigma : 0,
+          saturation: mat.backdropSaturation,
+        })
+        .catch(() => {});
+    },
+    [bridge, effectiveTheme, pushClickThroughRects, store.liquidGlass, store.reduceTransparency]
+  );
+
+  const handleCcFloatingRects = useCallback(
+    (rects: FloatingGlassTileRect[]) => {
+      ccCssRectsRef.current = rects;
+      syncControlCenterBlurAndRects(rects, shellPayloadRef.current);
+    },
+    [syncControlCenterBlurAndRects]
   );
 
   const dismiss = useCallback(() => {
@@ -208,9 +295,38 @@ export function PopoverWindowApp() {
     }
   }, [dockPayload, shellPayload]);
 
-  // Report exact clickable bounds for right-side & Spotlight status popovers
+  // Keep native multi-rect backdrop blur synced with Control Center lifecycle and appearance settings
   useEffect(() => {
-    if (!shellPayload || shellPayload.kind === "menubar-menu") return;
+    if (!shellPayload || shellPayload.kind !== "control-center") {
+      ccCssRectsRef.current = [];
+      syncControlCenterBlurAndRects([], null);
+      return;
+    }
+    if (ccCssRectsRef.current.length > 0) {
+      syncControlCenterBlurAndRects(ccCssRectsRef.current, shellPayload);
+    }
+  }, [shellPayload, syncControlCenterBlurAndRects]);
+
+  useEffect(() => {
+    return () => {
+      if (bridge.isNative) {
+        void bridge
+          .syncWindowBackdropBlurRects("popover", {
+            enabled: false,
+            rects: [],
+            blurSigma: 0,
+            saturation: 1,
+          })
+          .catch(() => {});
+      }
+    };
+  }, [bridge]);
+
+  // Report exact clickable bounds for single-panel right-side & Spotlight status popovers
+  useEffect(() => {
+    if (!shellPayload || shellPayload.kind === "menubar-menu" || shellPayload.kind === "control-center") {
+      return;
+    }
     const el = statusPopoverWrapRef.current;
     if (!el) return;
     const dpr = shellPayload._hostRect?.scale || window.devicePixelRatio || 1;
@@ -451,9 +567,16 @@ export function PopoverWindowApp() {
     );
   }
 
-  // 3) M3 Right-Side & Spotlight Popovers (Calendar, Network, Battery, Sound, Control Center, Spotlight)
+  // 3) M3 Right-Side & Spotlight Popovers (Calendar, Network, Battery, Sound, Display, Bluetooth, Input Source, Overflow, Control Center, Spotlight)
   if (shellPayload && shellPayload.kind !== "menubar-menu") {
     const isSpotlight = shellPayload.kind === "spotlight";
+    const dpr = shellPayload._hostRect?.scale || window.devicePixelRatio || 1;
+    const hostLeft = shellPayload._hostRect?.left ?? 0;
+    const hostWidthCss = shellPayload._hostRect?.width ? shellPayload._hostRect.width / dpr : 380;
+    const anchorRightCss = shellPayload._hostRect
+      ? (shellPayload.anchorScreenRight - hostLeft) / dpr
+      : hostWidthCss - 28;
+    const rightOffsetCss = Math.max(8, Math.min(hostWidthCss - 120, Math.round(hostWidthCss - anchorRightCss)));
     const statusPosStyle: React.CSSProperties = isSpotlight
       ? {
           position: "absolute",
@@ -463,12 +586,13 @@ export function PopoverWindowApp() {
         }
       : {
           position: "absolute",
-          right: "28px",
+          right: `${rightOffsetCss}px`,
           top: "6px",
         };
 
     return (
       <div
+        className={effectiveTheme === "dark" ? "gg-theme-dark" : "gg-theme-light"}
         style={{
           width: "100vw",
           height: "100vh",
@@ -487,14 +611,85 @@ export function PopoverWindowApp() {
             reduceTransparency={store.reduceTransparency}
             reduceMotion={store.reduceMotion}
             backdrop={shellPayload._backdrop ?? null}
+            glassBackdropMode={
+              shellPayload.kind === "control-center" && bridge.isNative
+                ? "native-transparent"
+                : "dom-refraction"
+            }
             status={liveStatus}
             settings={store.toShellSettingsDto()}
+            overflowItems={shellPayload.overflowItems}
             trackedWindows={shellPayload.trackedWindows}
             recentItems={shellPayload.recentItems}
             menus={(shellPayload.menuSnapshot as TopMenuDefinition[] | undefined) ?? []}
+            onFloatingGlassRectsChange={
+              shellPayload.kind === "control-center" ? handleCcFloatingRects : undefined
+            }
             onVolumeChange={(level, muted) => {
               setLiveStatus((prev) => ({ ...prev, volumeLevel: level, volumeMuted: muted }));
               void bridge.setMasterVolume(level, muted);
+            }}
+            onSelectAudioDevice={(deviceId) => {
+              setLiveStatus((prev) => {
+                const hit = prev.audioDevices.find((d) => d.id === deviceId);
+                return {
+                  ...prev,
+                  volumeLevel: hit ? hit.volume : prev.volumeLevel,
+                  volumeMuted: hit ? hit.isMuted : prev.volumeMuted,
+                  audioDevices: prev.audioDevices.map((d) => ({ ...d, isDefault: d.id === deviceId })),
+                };
+              });
+              void bridge.setDefaultAudioDevice(deviceId).then(() =>
+                bridge.querySystemStatus().then((fresh) => setLiveStatus(fresh)).catch(() => {})
+              );
+            }}
+            onBrightnessChange={(percent) => {
+              setLiveStatus((prev) => ({ ...prev, brightnessPercent: percent }));
+              void bridge.setDisplayBrightness(percent);
+            }}
+            onSelectInputSource={(hkl) => {
+              const targetHwnd = shellPayload.targetHwnd ?? 0;
+              setLiveStatus((prev) => {
+                const hit = prev.inputSources?.find((s) => s.hkl === hkl);
+                return {
+                  ...prev,
+                  inputSourceCode: hit?.code ?? prev.inputSourceCode,
+                  inputSourceName: hit?.name ?? prev.inputSourceName,
+                  inputSources: (prev.inputSources ?? []).map((s) => ({
+                    ...s,
+                    isActive: s.hkl === hkl,
+                  })),
+                };
+              });
+              void bridge.setKeyboardLayout(targetHwnd, hkl).then(() => {
+                dismiss();
+              });
+            }}
+            onMediaControl={(action) => {
+              void bridge.mediaControl(action).then(() => {
+                window.setTimeout(() => {
+                  void bridge.querySystemStatus().then((fresh) => setLiveStatus(fresh)).catch(() => {});
+                }, 120);
+              });
+            }}
+            onOpenOverflowItem={(id: MovableStatusItemId) => {
+              const kindMap: Record<MovableStatusItemId, ShellPopoverKind> = {
+                bluetooth: "bluetooth",
+                display: "display",
+                "input-source": "input-source",
+                sound: "sound",
+                battery: "battery",
+                network: "network",
+                spotlight: "spotlight",
+              };
+              const nextKind = kindMap[id];
+              const nextPayload: ShellPopoverPayload = {
+                ...shellPayload,
+                kind: nextKind,
+              };
+              setShellPayload(nextPayload);
+              void bridge.openShellPopover(nextPayload);
+              void bridge.setMenuInteractionWatch(true, nextKind === "spotlight");
             }}
             onUpdateShellSettings={(patch) => void store.persistShellPatch(patch)}
             onOpenSystemAction={(action: SystemActionKind) => {

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { DockPinRecord, RecentItemEntry, SystemStatusSnapshot, TrackedWindow } from "../shared/ipc/types";
 import { buildMenuBarMenus } from "./menuGeometry";
-import { buildSpotlightResults } from "./spotlightSearch";
+import { buildSpotlightResults, evaluateSpotlightMath } from "./spotlightSearch";
 
 const MOCK_STATUS: SystemStatusSnapshot = {
   hasBattery: true,
@@ -146,5 +146,33 @@ describe("spotlightSearch", () => {
       menus,
     });
     expect(menuHits.some((r) => r.category === "Menu" && r.title === "Zoom In")).toBe(true);
+  });
+
+  it("evaluates safe arithmetic expressions and supports Spotlight category filters", () => {
+    expect(evaluateSpotlightMath("1920 / 2")).toBe("960");
+    expect(evaluateSpotlightMath("(24 + 8) * 3")).toBe("96");
+    expect(evaluateSpotlightMath("10 / 0")).toBeNull();
+    expect(evaluateSpotlightMath("window.alert(1)")).toBeNull();
+
+    const calcHits = buildSpotlightResults({
+      query: "(24 + 8) * 3",
+      windows: WINDOWS,
+      pinnedApps: PINNED_APPS,
+      recentItems: RECENT_ITEMS,
+      menus,
+    });
+    expect(calcHits[0]?.category).toBe("Calculator");
+    expect(calcHits[0]?.title).toBe("= 96");
+
+    const settingsOnly = buildSpotlightResults({
+      query: "",
+      windows: WINDOWS,
+      pinnedApps: PINNED_APPS,
+      recentItems: RECENT_ITEMS,
+      menus,
+      filterTab: "settings",
+    });
+    expect(settingsOnly.length).toBeGreaterThan(0);
+    expect(settingsOnly.every((r) => r.category === "Settings")).toBe(true);
   });
 });

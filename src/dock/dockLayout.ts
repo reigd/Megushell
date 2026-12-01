@@ -540,7 +540,7 @@ export function computeDragVisualCrossOffset(params: {
 export function computeDockDragShifts(params: {
   entries: readonly DockRenderEntry[];
   baseSize: number;
-  mode: "none" | "reorder-pinned" | "promote-running" | "external-pin";
+  mode: "none" | "reorder-pinned" | "promote-running" | "remove-slot" | "external-pin";
   sourceSlotId?: string | null;
   targetPinnedIndex?: number;
   sourcePresence?: number;
@@ -625,6 +625,32 @@ export function computeDockDragShifts(params: {
       }
     }
 
+    return {
+      itemTargetShifts,
+      separatorTargetShifts,
+      spanDelta: collapsePx === 0 ? 0 : -collapsePx,
+    };
+  }
+
+  if (mode === "remove-slot") {
+    if (sourceEntryIndex < 0) {
+      return { itemTargetShifts, separatorTargetShifts, spanDelta: 0 };
+    }
+    const collapsePx = (1 - presence) * slotPitch;
+    for (let i = 0; i < entries.length; i += 1) {
+      const e = entries[i]!;
+      let shift = 0;
+      if (i < sourceEntryIndex) {
+        shift = 0.5 * collapsePx;
+      } else if (i > sourceEntryIndex) {
+        shift = -0.5 * collapsePx;
+      }
+      if (e.type === "separator") {
+        separatorTargetShifts.set(e.id, shift);
+      } else {
+        itemTargetShifts.set(e.item.slotId, shift);
+      }
+    }
     return {
       itemTargetShifts,
       separatorTargetShifts,

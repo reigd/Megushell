@@ -1,5 +1,6 @@
-import type {
-  BackdropBlurSpec,
+import {
+  DEFAULT_STATUS_ITEM_ORDER,
+  type BackdropBlurSpec,
   BackgroundAppProcess,
   BlurredWallpaperResult,
   CursorAndModifiers,
@@ -175,12 +176,18 @@ export function createMockNativeBridge(): NativeBridge {
     clockUse24h: false,
     showClockDate: true,
     showDayOfWeek: true,
+    flashClockSeparators: false,
+    showClockAmPm: true,
     showWifi: true,
     showBattery: true,
     showBatteryPercent: false,
     showSound: true,
+    showInputSource: true,
+    showBluetooth: false,
+    showDisplay: false,
     showSpotlight: true,
     showControlCenter: true,
+    statusItemOrder: [...DEFAULT_STATUS_ITEM_ORDER],
     wallpaperId: "golden-gate-sunlit",
   };
   let mockSystemStatus: SystemStatusSnapshot = {
@@ -213,6 +220,28 @@ export function createMockNativeBridge(): NativeBridge {
     ],
     username: "Alex",
     osPrefers24h: false,
+    inputSourceCode: "EN",
+    inputSourceName: "English (US)",
+    inputSources: [
+      { hkl: "0x04090409", code: "EN", name: "English (US)", isActive: true },
+      { hkl: "0x04190419", code: "RU", name: "Russian", isActive: false },
+    ],
+    bluetoothAvailable: true,
+    bluetoothEnabled: true,
+    bluetoothDevices: [
+      { name: "AirPods Pro", connected: true, address: "A4:83:E7:19:44:10" },
+      { name: "Magic Mouse", connected: true, address: "D8:BB:2C:71:99:02" },
+    ],
+    brightnessSupported: true,
+    brightnessPercent: 78,
+    media: {
+      active: true,
+      playing: true,
+      title: "Midnight in San Francisco",
+      artist: "Golden Gate Quartet",
+      app: "Music",
+    },
+    nearbyShareMode: 1,
   };
   const mockRecentItems: RecentItemEntry[] = [
     {
@@ -400,6 +429,10 @@ export function createMockNativeBridge(): NativeBridge {
     },
 
     async syncWindowBackdropBlur(_windowLabel: string, _spec: BackdropBlurSpec): Promise<void> {
+      // No-op in web sandbox.
+    },
+
+    async syncWindowBackdropBlurRects(_windowLabel: string, _spec: unknown): Promise<void> {
       // No-op in web sandbox.
     },
 
@@ -769,6 +802,61 @@ export function createMockNativeBridge(): NativeBridge {
       };
     },
 
+    async setDefaultAudioDevice(deviceId: string): Promise<void> {
+      const found = mockSystemStatus.audioDevices.find((d) => d.id === deviceId);
+      if (!found) return;
+      mockSystemStatus = {
+        ...mockSystemStatus,
+        volumeLevel: found.volume,
+        volumeMuted: found.isMuted,
+        audioDevices: mockSystemStatus.audioDevices.map((d) => ({
+          ...d,
+          isDefault: d.id === deviceId,
+        })),
+      };
+    },
+
+    async setKeyboardLayout(_targetHwnd: number, hkl: string): Promise<void> {
+      const list = mockSystemStatus.inputSources ?? [];
+      const hit = list.find((s) => s.hkl === hkl);
+      if (!hit) return;
+      mockSystemStatus = {
+        ...mockSystemStatus,
+        inputSourceCode: hit.code,
+        inputSourceName: hit.name,
+        inputSources: list.map((s) => ({ ...s, isActive: s.hkl === hkl })),
+      };
+    },
+
+    async setDisplayBrightness(percent: number): Promise<void> {
+      const clamped = Math.max(0, Math.min(100, Math.round(percent)));
+      mockSystemStatus = {
+        ...mockSystemStatus,
+        brightnessSupported: true,
+        brightnessPercent: clamped,
+      };
+    },
+
+    async mediaControl(action: "toggle" | "next" | "previous"): Promise<void> {
+      const cur = mockSystemStatus.media;
+      if (!cur) return;
+      if (action === "toggle") {
+        mockSystemStatus = {
+          ...mockSystemStatus,
+          media: { ...cur, active: true, playing: !cur.playing },
+        };
+        return;
+      }
+      const nextTrack =
+        action === "next"
+          ? { title: "Bay Bridge Dawn", artist: "Marin Synth Ensemble" }
+          : { title: "Midnight in San Francisco", artist: "Golden Gate Quartet" };
+      mockSystemStatus = {
+        ...mockSystemStatus,
+        media: { ...cur, ...nextTrack, active: true, playing: true },
+      };
+    },
+
     async enumerateRecentItems(): Promise<RecentItemEntry[]> {
       return [...mockRecentItems];
     },
@@ -809,6 +897,10 @@ export function createMockNativeBridge(): NativeBridge {
       if (command === "show-all") {
         mockWindows = mockWindows.map((w) => ({ ...w, isMinimized: false }));
         emitWin("minimizeend", fgHwnd);
+        return;
+      }
+      if (command.startsWith("tile-")) {
+        await this.activateWindow(hwnd);
       }
     },
 

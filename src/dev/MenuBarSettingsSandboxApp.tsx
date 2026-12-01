@@ -7,13 +7,19 @@ import { useDockController } from "../dock/useDockController";
 import { MacMenuPanel } from "../menubar/MacMenuPanel";
 import { executeMenuAction } from "../menubar/menuExecutor";
 import { buildMenuBarMenus, resolveMenuBarAutohideState } from "../menubar/menuGeometry";
-import { MenuBarStatusPopover } from "../menubar/MenuBarPopovers";
+import { MenuBarStatusPopover, type StatusPopoverKind } from "../menubar/MenuBarPopovers";
 import { MenuBarStrip, type BarTriggerKey } from "../menubar/MenuBarStrip";
 import { ForceQuitDialogView, PowerConfirmDialogView } from "../menubar/SystemDialogs";
 import type { MenuActionDescriptor } from "../menubar/menuTypes";
 import { SettingsShellView } from "../settings/SettingsWindowApp";
 import { getNativeBridge } from "../shared/ipc/bridge";
-import type { PowerDialogKind, RecentItemEntry, SettingsPaneId, SystemStatusSnapshot } from "../shared/ipc/types";
+import type {
+  MovableStatusItemId,
+  PowerDialogKind,
+  RecentItemEntry,
+  SettingsPaneId,
+  SystemStatusSnapshot,
+} from "../shared/ipc/types";
 import type { WorkspaceTab } from "./DevWorkspace";
 
 const SANDBOX_FALLBACK_STATUS: SystemStatusSnapshot = {
@@ -46,6 +52,28 @@ const SANDBOX_FALLBACK_STATUS: SystemStatusSnapshot = {
   ],
   username: "Alex",
   osPrefers24h: false,
+  inputSourceCode: "EN",
+  inputSourceName: "English (US)",
+  inputSources: [
+    { hkl: "0x04090409", code: "EN", name: "English (US)", isActive: true },
+    { hkl: "0x04190419", code: "RU", name: "Russian", isActive: false },
+  ],
+  bluetoothAvailable: true,
+  bluetoothEnabled: true,
+  bluetoothDevices: [
+    { name: "AirPods Pro", connected: true, address: "A4:83:E7:19:44:10" },
+    { name: "Magic Mouse", connected: true, address: "D8:BB:2C:71:99:02" },
+  ],
+  brightnessSupported: true,
+  brightnessPercent: 78,
+  media: {
+    active: true,
+    playing: true,
+    title: "Midnight in San Francisco",
+    artist: "Golden Gate Quartet",
+    app: "Music",
+  },
+  nearbyShareMode: 1,
 };
 
 function readInitialSandboxOverrides() {
@@ -78,6 +106,10 @@ function readInitialSandboxOverrides() {
     "network",
     "battery",
     "sound",
+    "display",
+    "bluetooth",
+    "input-source",
+    "overflow",
     "control-center",
     "spotlight",
   ];
@@ -121,6 +153,8 @@ export function MenuBarSettingsSandboxApp({
 
   const [activeTrigger, setActiveTrigger] = useState<BarTriggerKey | null>(initialOverrides.openTrigger);
   const [triggerOffsetLeft, setTriggerOffsetLeft] = useState<number>(8);
+  const [triggerOffsetRight, setTriggerOffsetRight] = useState<number>(12);
+  const [sandboxOverflowItems, setSandboxOverflowItems] = useState<MovableStatusItemId[]>([]);
   const [altHeld, setAltHeld] = useState(false);
   const [stageFullscreen, setStageFullscreen] = useState<"none" | "fs" | "d3d">("none");
   const [edgeHovered, setEdgeHovered] = useState(false);
@@ -175,6 +209,10 @@ export function MenuBarSettingsSandboxApp({
     activeTrigger === "network" ||
     activeTrigger === "battery" ||
     activeTrigger === "sound" ||
+    activeTrigger === "display" ||
+    activeTrigger === "bluetooth" ||
+    activeTrigger === "input-source" ||
+    activeTrigger === "overflow" ||
     activeTrigger === "control-center" ||
     activeTrigger === "spotlight";
 
@@ -237,28 +275,39 @@ export function MenuBarSettingsSandboxApp({
     const sr = stageEl.getBoundingClientRect();
     const br = el.getBoundingClientRect();
     setTriggerOffsetLeft(Math.max(8, Math.round(br.left - sr.left)));
+    setTriggerOffsetRight(Math.max(8, Math.round(sr.right - br.right)));
   }, []);
 
   // Re-align dropdown offset when initialized from URL (?openMenu=...) or cycled via keyboard
   useEffect(() => {
-    if (!activeTrigger || isStatusPopover) return;
+    if (!activeTrigger) return;
     const stageEl = stageRef.current;
     if (!stageEl) return;
     const btn = stageEl.querySelector<HTMLButtonElement>(`[data-trigger-key="${activeTrigger}"]`);
     if (btn) positionTrigger(btn);
-  }, [activeTrigger, isStatusPopover, menus, positionTrigger]);
+  }, [activeTrigger, menus, positionTrigger]);
 
-  const handleTriggerClick = (key: BarTriggerKey, el: HTMLButtonElement) => {
+  const handleTriggerClick = (
+    key: BarTriggerKey,
+    el: HTMLButtonElement,
+    overflowItems?: MovableStatusItemId[]
+  ) => {
     if (activeTrigger === key) {
       setActiveTrigger(null);
       return;
     }
+    if (overflowItems) setSandboxOverflowItems(overflowItems);
     positionTrigger(el);
     setActiveTrigger(key);
   };
 
-  const handleTriggerHover = (key: BarTriggerKey, el: HTMLButtonElement) => {
+  const handleTriggerHover = (
+    key: BarTriggerKey,
+    el: HTMLButtonElement,
+    overflowItems?: MovableStatusItemId[]
+  ) => {
     if (activeTrigger !== null && activeTrigger !== key) {
+      if (overflowItems) setSandboxOverflowItems(overflowItems);
       positionTrigger(el);
       setActiveTrigger(key);
     }
@@ -313,7 +362,7 @@ export function MenuBarSettingsSandboxApp({
       return;
     }
     const next = !nativeBarsOpen;
-    const indices = await bridge.ensureMenuBarOverlayWindows(next, 28);
+    const indices = await bridge.ensureMenuBarOverlayWindows(next, 24);
     setNativeBarsOpen(next);
     setToast(
       next
@@ -428,7 +477,7 @@ export function MenuBarSettingsSandboxApp({
             backgroundImage: `url("${wallpaper.dataUrl}")`,
             backgroundSize: "cover",
             backgroundPosition: "center",
-            minHeight: 475,
+            minHeight: 790,
           }}
           onMouseDown={(e) => {
             if (e.target === e.currentTarget && activeTrigger) {
@@ -445,7 +494,7 @@ export function MenuBarSettingsSandboxApp({
             }
           }}
         >
-          <div style={{ position: "relative", zIndex: 12 }}>
+          <div style={{ position: "relative", zIndex: 45 }}>
             <MenuBarStrip
               menus={menus}
               settings={settings}
@@ -458,6 +507,24 @@ export function MenuBarSettingsSandboxApp({
               forceShowBatteryInPreview
               onTriggerClick={handleTriggerClick}
               onTriggerHover={handleTriggerHover}
+              onReorderStatusItems={(nextOrder) => {
+                void appearance.persistShellPatch({ statusItemOrder: nextOrder });
+                setToast("Reordered Menu Bar status icons");
+              }}
+              onQuickVolumeStep={(delta) => {
+                const base = status.volumeMuted ? 0 : status.volumeLevel;
+                const next = Math.max(0, Math.min(1, Math.round((base + delta) * 20) / 20));
+                const muted = next === 0;
+                setStatus((prev) => ({ ...prev, volumeLevel: next, volumeMuted: muted }));
+                void bridge.setMasterVolume(next, muted);
+                setToast(`Output volume: ${muted ? "Muted" : `${Math.round(next * 100)}%`}`);
+              }}
+              onQuickBrightnessStep={(delta) => {
+                const next = Math.max(0, Math.min(100, Math.round((status.brightnessPercent ?? 80) + delta)));
+                setStatus((prev) => ({ ...prev, brightnessPercent: next }));
+                void bridge.setDisplayBrightness(next);
+                setToast(`Display brightness: ${next}%`);
+              }}
               onShowDesktop={() => {
                 setActiveTrigger(null);
                 void bridge
@@ -511,32 +578,25 @@ export function MenuBarSettingsSandboxApp({
                         top: 34,
                         left: "50%",
                         transform: "translateX(-50%)",
-                        zIndex: 30,
+                        zIndex: 45,
                       }
                     : {
                         position: "absolute",
                         top: 30,
-                        right: 12,
-                        zIndex: 30,
+                        right: Math.min(Math.max(8, triggerOffsetRight), Math.max(8, stageWidth - 340)),
+                        zIndex: 45,
                       }
                 }
               >
                 <MenuBarStatusPopover
-                  kind={
-                    activeTrigger as
-                      | "calendar"
-                      | "network"
-                      | "battery"
-                      | "sound"
-                      | "control-center"
-                      | "spotlight"
-                  }
+                  kind={activeTrigger as StatusPopoverKind}
                   slider={appearance.liquidGlass}
                   theme={effectiveTheme}
                   reduceTransparency={appearance.reduceTransparency}
                   reduceMotion={appearance.reduceMotion}
                   status={status}
                   settings={settings}
+                  overflowItems={sandboxOverflowItems}
                   trackedWindows={dock.windows}
                   recentItems={recentItems}
                   menus={menus}
@@ -548,6 +608,53 @@ export function MenuBarSettingsSandboxApp({
                     }));
                     void bridge.setMasterVolume(level, muted);
                     setToast(`Output volume: ${muted ? "Muted" : `${Math.round(level * 100)}%`}`);
+                  }}
+                  onSelectAudioDevice={(deviceId) => {
+                    setStatus((prev) => {
+                      const hit = prev.audioDevices.find((d) => d.id === deviceId);
+                      return {
+                        ...prev,
+                        volumeLevel: hit ? hit.volume : prev.volumeLevel,
+                        volumeMuted: hit ? hit.isMuted : prev.volumeMuted,
+                        audioDevices: prev.audioDevices.map((d) => ({
+                          ...d,
+                          isDefault: d.id === deviceId,
+                        })),
+                      };
+                    });
+                    void bridge.setDefaultAudioDevice(deviceId);
+                    setToast("Switched default audio output device");
+                  }}
+                  onBrightnessChange={(percent) => {
+                    setStatus((prev) => ({ ...prev, brightnessPercent: percent }));
+                    void bridge.setDisplayBrightness(percent);
+                    setToast(`Display brightness: ${percent}%`);
+                  }}
+                  onSelectInputSource={(hkl) => {
+                    setStatus((prev) => {
+                      const hit = prev.inputSources?.find((s) => s.hkl === hkl);
+                      return {
+                        ...prev,
+                        inputSourceCode: hit?.code ?? prev.inputSourceCode,
+                        inputSourceName: hit?.name ?? prev.inputSourceName,
+                        inputSources: (prev.inputSources ?? []).map((s) => ({
+                          ...s,
+                          isActive: s.hkl === hkl,
+                        })),
+                      };
+                    });
+                    void bridge.setKeyboardLayout(frontWindow?.hwnd ?? 0, hkl);
+                    setActiveTrigger(null);
+                    setToast("Switched keyboard input source");
+                  }}
+                  onMediaControl={(action) => {
+                    void bridge.mediaControl(action).then(() =>
+                      bridge.querySystemStatus().then((st) => setStatus((prev) => ({ ...prev, media: st.media })))
+                    );
+                    setToast(`Media control: ${action}`);
+                  }}
+                  onOpenOverflowItem={(id) => {
+                    setActiveTrigger(id);
                   }}
                   onUpdateShellSettings={(patch) => void appearance.persistShellPatch(patch)}
                   onOpenSystemAction={(act) => {

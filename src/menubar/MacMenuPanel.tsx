@@ -109,11 +109,14 @@ export function MacMenuPanel({
 
   const submenuFrame = useMemo(() => {
     if (!openSubmenuParent?.submenu) return null;
-    const subHeight = openSubmenuParent.submenu.length * 25 + 14;
+    const subHeight = openSubmenuParent.submenu.reduce(
+      (acc, n) => acc + (n.kind === "separator" ? 9 : n.kind === "section-header" ? 20 : 25),
+      14
+    );
     return computeSubmenuFrame(
       { left: anchorLeftCss, top: anchorTopCss, width: panelWidth, height: 320 },
       anchorTopCss + openSubTriggerTop,
-      230,
+      236,
       subHeight,
       boundsCss
     );
@@ -457,6 +460,14 @@ export function MacMenuPanel({
                 return <div key={item.id} className="gg-menu-separator" role="separator" />;
               }
 
+              if (item.kind === "section-header") {
+                return (
+                  <div key={item.id} className="gg-menu-section-header" role="presentation">
+                    {item.label}
+                  </div>
+                );
+              }
+
               if (item.kind === "search-header") {
                 return (
                   <div key={item.id} className="gg-menu-search-header">
@@ -573,7 +584,7 @@ export function MacMenuPanel({
             theme={theme}
             reduceTransparency={reduceTransparency}
             kind="menu"
-            width={230}
+            width={236}
             borderRadius={MENUBAR_METRICS.menuRadius}
             padding={MENUBAR_METRICS.menuPadding}
             backdrop={backdrop}
@@ -582,6 +593,13 @@ export function MacMenuPanel({
               {openSubmenuParent.submenu.map((subItem, sIdx) => {
                 if (subItem.kind === "separator") {
                   return <div key={subItem.id} className="gg-menu-separator" role="separator" />;
+                }
+                if (subItem.kind === "section-header") {
+                  return (
+                    <div key={subItem.id} className="gg-menu-section-header" role="presentation">
+                      {subItem.label}
+                    </div>
+                  );
                 }
                 const subSelected = !subItem.disabled && (subHighlightIdx === sIdx || blinkingId === subItem.id);
                 return (

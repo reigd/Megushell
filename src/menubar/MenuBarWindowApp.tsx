@@ -5,6 +5,7 @@ import { getNativeBridge } from "../shared/ipc/bridge";
 import type {
   BackdropBlurSpec,
   MonitorSnapshot,
+  MovableStatusItemId,
   RecentItemEntry,
   RegionRect,
   SystemStatusSnapshot,
@@ -29,6 +30,15 @@ const EMPTY_STATUS: SystemStatusSnapshot = {
   audioDevices: [],
   username: "User",
   osPrefers24h: false,
+  inputSourceCode: "EN",
+  inputSourceName: "English (US)",
+  inputSources: [],
+  bluetoothAvailable: false,
+  bluetoothEnabled: false,
+  bluetoothDevices: [],
+  brightnessSupported: false,
+  brightnessPercent: 100,
+  media: { active: false, playing: false, title: "", artist: "", app: "" },
 };
 
 function parseMonitorIndex(): number {
@@ -144,6 +154,14 @@ export function MenuBarWindowApp() {
             if (alive) checkFullscreen();
           }, 60);
         }
+        if (ev.kind === "foreground") {
+          void bridge
+            .querySystemStatus()
+            .then((sysStatus) => {
+              if (alive) setStatus(sysStatus);
+            })
+            .catch(() => {});
+        }
         if (ev.kind === "layout") return;
         void bridge
           .enumerateWindows(false)
@@ -199,7 +217,7 @@ export function MenuBarWindowApp() {
 
     const telemetryTick = window.setInterval(() => {
       void refreshSystemTelemetry();
-    }, 10000);
+    }, 5000);
 
     return () => {
       alive = false;
@@ -217,10 +235,10 @@ export function MenuBarWindowApp() {
     };
   }, [bridge, monitorIndex, refreshSystemTelemetry]);
 
-  // Minute-aligned clock updates unless seconds display is active (saves 60x idle ticks)
+  // Minute-aligned clock updates unless seconds display or separator flashing is active (saves 60x idle ticks)
   useEffect(() => {
     setNow(new Date());
-    if (store.showClockSeconds) {
+    if (store.showClockSeconds || (store.flashClockSeparators && !store.reduceMotion)) {
       const id = window.setInterval(() => setNow(new Date()), 1000);
       return () => window.clearInterval(id);
     }
@@ -239,7 +257,7 @@ export function MenuBarWindowApp() {
       window.clearTimeout(timeoutId);
       if (intervalId !== null) window.clearInterval(intervalId);
     };
-  }, [store.showClockSeconds]);
+  }, [store.flashClockSeparators, store.reduceMotion, store.showClockSeconds]);
 
   const frontWindow = useMemo(
     () => windows.find((w) => w.isForeground && !w.isMinimized) ?? windows.find((w) => !w.isMinimized) ?? null,
@@ -371,7 +389,11 @@ export function MenuBarWindowApp() {
   }, [bridge, windowLabel]);
 
   const openTrigger = useCallback(
-    async (key: BarTriggerKey, el: HTMLButtonElement) => {
+    async (
+      key: BarTriggerKey,
+      el: HTMLButtonElement,
+      overflowItems?: MovableStatusItemId[]
+    ) => {
       const rect = el.getBoundingClientRect();
       const dpr = window.devicePixelRatio || 1;
       const monLeft = monitor?.left ?? 0;
@@ -430,6 +452,7 @@ export function MenuBarWindowApp() {
         targetHwnd: frontWindow?.hwnd ?? 0,
         altHeld: cursorAlt,
         showHelpSearch: key === "help",
+        overflowItems,
         menuSnapshot: freshMenus,
         statusSnapshot: freshStatus,
         settingsSnapshot: store.toShellSettingsDto(),
@@ -441,20 +464,56 @@ export function MenuBarWindowApp() {
     [bridge, frontWindow, monitor, monitorIndex, recentItems, status, store, windows]
   );
 
-  const handleTriggerClick = (key: BarTriggerKey, el: HTMLButtonElement) => {
+  const handleTriggerClick = (
+    key: BarTriggerKey,
+    el: HTMLButtonElement,
+    overflowItems?: MovableStatusItemId[]
+  ) => {
     if (activeTrigger === key) {
       setActiveTrigger(null);
       void bridge.closeShellPopover();
       return;
     }
-    void openTrigger(key, el);
+    void openTrigger(key, el, overflowItems);
   };
 
-  const handleTriggerHover = (key: BarTriggerKey, el: HTMLButtonElement) => {
+  const handleTriggerHover = (
+    key: BarTriggerKey,
+    el: HTMLButtonElement,
+    overflowItems?: MovableStatusItemId[]
+  ) => {
     if (activeTrigger !== null && activeTrigger !== key) {
-      void openTrigger(key, el);
+      void openTrigger(key, el, overflowItems);
     }
   };
+
+  const handleReorderStatusItems = useCallback(
+    (nextOrder: MovableStatusItemId[]) => {
+      void store.persistShellPatch({ statusItemOrder: nextOrder });
+    },
+    [store]
+  );
+
+  const handleQuickVolumeStep = useCallback(
+    (delta: number) => {
+      const base = status.volumeMuted ? 0 : status.volumeLevel;
+      const next = Math.max(0, Math.min(1, Math.round((base + delta) * 20) / 20));
+      const muted = next === 0;
+      setStatus((prev) => ({ ...prev, volumeLevel: next, volumeMuted: muted }));
+      void bridge.setMasterVolume(next, muted).catch(() => {});
+    },
+    [bridge, status.volumeLevel, status.volumeMuted]
+  );
+
+  const handleQuickBrightnessStep = useCallback(
+    (delta: number) => {
+      if (!status.brightnessSupported) return;
+      const next = Math.max(0, Math.min(100, Math.round((status.brightnessPercent ?? 80) + delta)));
+      setStatus((prev) => ({ ...prev, brightnessPercent: next }));
+      void bridge.setDisplayBrightness(next).catch(() => {});
+    },
+    [bridge, status.brightnessPercent, status.brightnessSupported]
+  );
 
   const handleShowDesktop = useCallback(() => {
     if (activeTriggerRef.current !== null) {
@@ -496,6 +555,9 @@ export function MenuBarWindowApp() {
         onTriggerClick={handleTriggerClick}
         onTriggerHover={handleTriggerHover}
         onShowDesktop={handleShowDesktop}
+        onReorderStatusItems={handleReorderStatusItems}
+        onQuickVolumeStep={handleQuickVolumeStep}
+        onQuickBrightnessStep={handleQuickBrightnessStep}
       />
     </div>
   );

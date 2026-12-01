@@ -17,6 +17,7 @@ add_library(shellcore STATIC
   src/window_tracker_and_icons.cpp
   src/dock_shell.cpp
   src/menubar_shell.cpp
+  src/media_smtc.cpp
 )
 
 target_include_directories(shellcore

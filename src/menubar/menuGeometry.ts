@@ -271,15 +271,56 @@ export function resolveMenuBarAutohideState(params: {
 const KNOWN_APP_NAMES: Record<string, string> = {
   "explorer.exe": "Finder",
   "code.exe": "Visual Studio Code",
+  "cursor.exe": "Cursor",
+  "antigravity.exe": "Antigravity",
+  "devenv.exe": "Visual Studio",
   "windowsterminal.exe": "Terminal",
   "wt.exe": "Terminal",
+  "powershell.exe": "Terminal",
+  "pwsh.exe": "Terminal",
+  "cmd.exe": "Command Prompt",
   "chrome.exe": "Google Chrome",
   "msedge.exe": "Microsoft Edge",
   "firefox.exe": "Firefox",
+  "brave.exe": "Brave Browser",
+  "opera.exe": "Opera",
+  "vivaldi.exe": "Vivaldi",
+  "arc.exe": "Arc",
+  "zen.exe": "Zen Browser",
   "notepad.exe": "TextEdit",
+  "notepad++.exe": "Notepad++",
+  "sublime_text.exe": "Sublime Text",
   "spotify.exe": "Music",
-  "powershell.exe": "Terminal",
-  "pwsh.exe": "Terminal",
+  "discord.exe": "Discord",
+  "telegram.exe": "Telegram",
+  "slack.exe": "Slack",
+  "ms-teams.exe": "Microsoft Teams",
+  "teams.exe": "Microsoft Teams",
+  "steam.exe": "Steam",
+  "steamwebhelper.exe": "Steam",
+  "obsidian.exe": "Obsidian",
+  "notion.exe": "Notion",
+  "figma.exe": "Figma",
+  "blender.exe": "Blender",
+  "vlc.exe": "VLC",
+  "obs64.exe": "OBS Studio",
+  "winword.exe": "Microsoft Word",
+  "excel.exe": "Microsoft Excel",
+  "powerpnt.exe": "PowerPoint",
+  "outlook.exe": "Outlook",
+  "olk.exe": "Outlook",
+  "taskmgr.exe": "Activity Monitor",
+  "calc.exe": "Calculator",
+  "calculatorapp.exe": "Calculator",
+  "mspaint.exe": "Paint",
+  "snippingtool.exe": "Screenshot",
+  "systemsettings.exe": "System Settings",
+  "idea64.exe": "IntelliJ IDEA",
+  "webstorm64.exe": "WebStorm",
+  "pycharm64.exe": "PyCharm",
+  "rider64.exe": "Rider",
+  "clion64.exe": "CLion",
+  "ggshell.exe": "GGShell",
 };
 
 export function resolveFrontmostAppDisplayName(frontWindow: TrackedWindow | null): string {
@@ -291,7 +332,12 @@ export function resolveFrontmostAppDisplayName(frontWindow: TrackedWindow | null
   if (exeName) {
     const raw = exeName.replace(/\.exe$/i, "");
     if (raw.length > 0) {
-      return raw.charAt(0).toUpperCase() + raw.slice(1);
+      const cleaned = raw
+        .split(/[-_.\s]+/)
+        .filter(Boolean)
+        .map((part) => part.charAt(0).toUpperCase() + part.slice(1))
+        .join(" ");
+      return cleaned || raw.charAt(0).toUpperCase() + raw.slice(1);
     }
   }
   const cleanTitle = frontWindow.title.trim();
@@ -310,6 +356,7 @@ export function formatMenuBarClockParts(
     showClockDate: boolean;
     clockUse24h: boolean;
     showClockSeconds: boolean;
+    showClockAmPm?: boolean;
   }
 ): FormattedClockParts {
   const parts: string[] = [];
@@ -319,12 +366,15 @@ export function formatMenuBarClockParts(
   if (opts.showClockDate) {
     parts.push(now.toLocaleDateString("en-US", { month: "short", day: "numeric" }));
   }
-  const timePart = now.toLocaleTimeString("en-US", {
+  let timePart = now.toLocaleTimeString("en-US", {
     hour: "numeric",
     minute: "2-digit",
     second: opts.showClockSeconds ? "2-digit" : undefined,
     hour12: !opts.clockUse24h,
   });
+  if (!opts.clockUse24h && opts.showClockAmPm === false) {
+    timePart = timePart.replace(/\s*(AM|PM)$/i, "");
+  }
 
   return {
     datePart: parts.join(" "),
@@ -339,6 +389,7 @@ export function formatMenuBarClock(
     showClockDate: boolean;
     clockUse24h: boolean;
     showClockSeconds: boolean;
+    showClockAmPm?: boolean;
   }
 ): string {
   const { datePart, timePart } = formatMenuBarClockParts(now, opts);
@@ -387,17 +438,40 @@ export function buildMenuBarMenus(params: BuildMenuBarParams): TopMenuDefinition
   const targetHwnd = frontWindow?.hwnd ?? 0;
   const targetPid = frontWindow?.pid ?? 0;
   const appName = resolveFrontmostAppDisplayName(frontWindow);
-  const canSendShortcuts = targetHwnd !== 0 && appName !== "Finder";
+  const isFinder = appName === "Finder";
+  const canSendShortcuts = targetHwnd !== 0 && !isFinder;
 
+  const recentApps = recentItems.filter((item) => item.isApp).slice(0, 5);
+  const recentDocs = recentItems.filter((item) => !item.isApp).slice(0, 6);
   const recentSubmenu: MenuItemNode[] =
-    recentItems.length > 0
-      ? recentItems.slice(0, 8).map((item, idx) => ({
-          id: `recent-${idx}`,
-          kind: "item",
-          label: item.label,
-          badge: item.isApp ? "App" : undefined,
-          action: { type: "system-action", action: "open-path", arg: item.path },
-        }))
+    recentApps.length > 0 || recentDocs.length > 0
+      ? [
+          ...(recentApps.length > 0
+            ? [
+                { id: "recent-hdr-apps", kind: "section-header" as const, label: "Applications" },
+                ...recentApps.map((item, idx) => ({
+                  id: `recent-app-${idx}`,
+                  kind: "item" as const,
+                  label: item.label,
+                  action: { type: "system-action" as const, action: "open-path" as const, arg: item.path },
+                })),
+              ]
+            : []),
+          ...(recentApps.length > 0 && recentDocs.length > 0
+            ? [{ id: "recent-sep-groups", kind: "separator" as const }]
+            : []),
+          ...(recentDocs.length > 0
+            ? [
+                { id: "recent-hdr-docs", kind: "section-header" as const, label: "Documents" },
+                ...recentDocs.map((item, idx) => ({
+                  id: `recent-doc-${idx}`,
+                  kind: "item" as const,
+                  label: item.label,
+                  action: { type: "system-action" as const, action: "open-path" as const, arg: item.path },
+                })),
+              ]
+            : []),
+        ]
       : [
           {
             id: "recent-empty",
@@ -407,6 +481,7 @@ export function buildMenuBarMenus(params: BuildMenuBarParams): TopMenuDefinition
           },
         ];
 
+  const userDisplayName = status.username || "User";
   const appleMenu: TopMenuDefinition = {
     key: "apple",
     title: "Shell",
@@ -418,19 +493,20 @@ export function buildMenuBarMenus(params: BuildMenuBarParams): TopMenuDefinition
         label: "About This PC",
         altLabel: "System Information...",
         action: { type: "system-action", action: "about-pc" },
+        altAction: { type: "system-action", action: "system-info" },
       },
       { id: "apple-sep-1", kind: "separator" },
-      {
-        id: "apple-gg-settings",
-        kind: "item",
-        label: "GGShell Settings...",
-        action: { type: "open-settings", pane: "appearance" },
-      },
       {
         id: "apple-sys-settings",
         kind: "item",
         label: "System Settings...",
         action: { type: "system-action", action: "system-settings" },
+      },
+      {
+        id: "apple-gg-settings",
+        kind: "item",
+        label: "GGShell Settings...",
+        action: { type: "open-settings", pane: "appearance" },
       },
       { id: "apple-sep-2", kind: "separator" },
       {
@@ -444,6 +520,7 @@ export function buildMenuBarMenus(params: BuildMenuBarParams): TopMenuDefinition
         id: "apple-force-quit",
         kind: "item",
         label: "Force Quit...",
+        altLabel: canSendShortcuts ? `Force Quit ${appName}...` : "Force Quit...",
         shortcut: { alt: true, win: true, key: "⎋" },
         action: { type: "open-force-quit" },
       },
@@ -479,7 +556,8 @@ export function buildMenuBarMenus(params: BuildMenuBarParams): TopMenuDefinition
       {
         id: "apple-logout",
         kind: "item",
-        label: `Log Out ${status.username || "User"}...`,
+        label: `Log Out ${userDisplayName}...`,
+        altLabel: `Log Out ${userDisplayName}`,
         shortcut: { shift: true, win: true, key: "Q" },
         action: { type: "power-dialog", kind: "logoff" },
       },
@@ -493,91 +571,188 @@ export function buildMenuBarMenus(params: BuildMenuBarParams): TopMenuDefinition
     ],
   };
 
-  const appMenu: TopMenuDefinition = {
-    key: "app",
-    title: appName,
-    isBold: true,
-    items: [
-      {
-        id: "app-about",
-        kind: "item",
-        label: `About ${appName}`,
-        action: { type: "system-action", action: "about-pc" },
-      },
-      { id: "app-sep-1", kind: "separator" },
-      {
-        id: "app-settings",
-        kind: "item",
-        label: "Settings...",
-        shortcut: { win: true, key: "," },
-        action: canSendShortcuts
-          ? {
-              type: "shortcut",
-              targetHwnd,
-              ctrl: true,
-              alt: false,
-              shift: false,
-              win: false,
-              vkCode: 0xbc,
-              label: "Settings",
-            }
-          : { type: "open-settings", pane: "appearance" },
-      },
-      { id: "app-sep-2", kind: "separator" },
-      {
-        id: "app-hide",
-        kind: "item",
-        label: `Hide ${appName}`,
-        shortcut: { win: true, key: "H" },
-        disabled: targetPid === 0,
-        action: { type: "hide-app", pid: targetPid },
-      },
-      {
-        id: "app-hide-others",
-        kind: "item",
-        label: "Hide Others",
-        shortcut: { alt: true, win: true, key: "H" },
-        disabled: allWindows.length <= 1,
-        action: { type: "hide-others", keepPid: targetPid },
-      },
-      {
-        id: "app-show-all",
-        kind: "item",
-        label: "Show All",
-        disabled: !allWindows.some((w) => w.isMinimized),
-        action: { type: "window-cmd", command: "show-all" },
-      },
-      { id: "app-sep-3", kind: "separator" },
-      {
-        id: "app-quit",
-        kind: "item",
-        label: `Quit ${appName}`,
-        altLabel: `Force Quit ${appName}...`,
-        shortcut: { win: true, key: "Q" },
-        altShortcut: { alt: true, win: true, key: "Q" },
-        disabled: targetPid === 0 || appName === "Finder",
-        danger: false,
-        action: { type: "quit-app", pid: targetPid, force: false },
-        altAction: { type: "quit-app", pid: targetPid, force: true },
-      },
-    ],
-  };
+  const appMenu: TopMenuDefinition = isFinder
+    ? {
+        key: "app",
+        title: "Finder",
+        isBold: true,
+        items: [
+          {
+            id: "app-about",
+            kind: "item",
+            label: "About Finder",
+            action: { type: "system-action", action: "about-pc" },
+          },
+          { id: "app-sep-1", kind: "separator" },
+          {
+            id: "app-settings",
+            kind: "item",
+            label: "Settings...",
+            shortcut: { win: true, key: "," },
+            action: { type: "open-settings", pane: "dock" },
+          },
+          { id: "app-sep-finder-trash", kind: "separator" },
+          {
+            id: "app-empty-trash",
+            kind: "item",
+            label: "Empty Trash...",
+            shortcut: { shift: true, win: true, key: "⌫" },
+            action: { type: "system-action", action: "empty-trash" },
+          },
+          { id: "app-sep-2", kind: "separator" },
+          {
+            id: "app-hide",
+            kind: "item",
+            label: "Hide Finder",
+            shortcut: { win: true, key: "H" },
+            disabled: targetPid === 0,
+            action: { type: "hide-app", pid: targetPid },
+          },
+          {
+            id: "app-hide-others",
+            kind: "item",
+            label: "Hide Others",
+            shortcut: { alt: true, win: true, key: "H" },
+            disabled: allWindows.length <= 1,
+            action: { type: "hide-others", keepPid: targetPid },
+          },
+          {
+            id: "app-show-all",
+            kind: "item",
+            label: "Show All",
+            disabled: !allWindows.some((w) => w.isMinimized),
+            action: { type: "window-cmd", command: "show-all" },
+          },
+        ],
+      }
+    : {
+        key: "app",
+        title: appName,
+        isBold: true,
+        items: [
+          {
+            id: "app-about",
+            kind: "item",
+            label: `About ${appName}`,
+            action: { type: "system-action", action: "about-pc" },
+          },
+          { id: "app-sep-1", kind: "separator" },
+          {
+            id: "app-settings",
+            kind: "item",
+            label: "Settings...",
+            shortcut: { win: true, key: "," },
+            action: canSendShortcuts
+              ? {
+                  type: "shortcut",
+                  targetHwnd,
+                  ctrl: true,
+                  alt: false,
+                  shift: false,
+                  win: false,
+                  vkCode: 0xbc,
+                  label: "Settings",
+                }
+              : { type: "open-settings", pane: "appearance" },
+          },
+          { id: "app-sep-2", kind: "separator" },
+          {
+            id: "app-hide",
+            kind: "item",
+            label: `Hide ${appName}`,
+            shortcut: { win: true, key: "H" },
+            disabled: targetPid === 0,
+            action: { type: "hide-app", pid: targetPid },
+          },
+          {
+            id: "app-hide-others",
+            kind: "item",
+            label: "Hide Others",
+            shortcut: { alt: true, win: true, key: "H" },
+            disabled: allWindows.length <= 1,
+            action: { type: "hide-others", keepPid: targetPid },
+          },
+          {
+            id: "app-show-all",
+            kind: "item",
+            label: "Show All",
+            disabled: !allWindows.some((w) => w.isMinimized),
+            action: { type: "window-cmd", command: "show-all" },
+          },
+          { id: "app-sep-3", kind: "separator" },
+          {
+            id: "app-quit",
+            kind: "item",
+            label: `Quit ${appName}`,
+            altLabel: `Force Quit ${appName}...`,
+            shortcut: { win: true, key: "Q" },
+            altShortcut: { alt: true, win: true, key: "Q" },
+            disabled: targetPid === 0,
+            danger: false,
+            action: { type: "quit-app", pid: targetPid, force: false },
+            altAction: { type: "quit-app", pid: targetPid, force: true },
+          },
+        ],
+      };
 
-  const fileMenu: TopMenuDefinition = {
-    key: "file",
-    title: "File",
-    items: [
-      mappedShortcutItem("file-new-window", "New Window", targetHwnd, { win: true, key: "N" }, { ctrl: true, vkCode: 0x4e }),
-      mappedShortcutItem("file-new-tab", "New Tab", targetHwnd, { win: true, key: "T" }, { ctrl: true, vkCode: 0x54 }),
-      mappedShortcutItem("file-open", "Open...", targetHwnd, { win: true, key: "O" }, { ctrl: true, vkCode: 0x4f }),
-      { id: "file-sep-1", kind: "separator" },
-      mappedShortcutItem("file-close-window", "Close Window", targetHwnd, { win: true, key: "W" }, { ctrl: true, vkCode: 0x57 }),
-      mappedShortcutItem("file-save", "Save", targetHwnd, { win: true, key: "S" }, { ctrl: true, vkCode: 0x53 }),
-      mappedShortcutItem("file-save-as", "Save As...", targetHwnd, { shift: true, win: true, key: "S" }, { ctrl: true, shift: true, vkCode: 0x53 }),
-      { id: "file-sep-2", kind: "separator" },
-      mappedShortcutItem("file-print", "Print...", targetHwnd, { win: true, key: "P" }, { ctrl: true, vkCode: 0x50 }),
-    ],
-  };
+  const fileMenu: TopMenuDefinition = isFinder
+    ? {
+        key: "file",
+        title: "File",
+        items: [
+          {
+            id: "file-new-finder",
+            kind: "item",
+            label: "New Finder Window",
+            shortcut: { win: true, key: "N" },
+            action: { type: "system-action", action: "open-folder", arg: "home" },
+          },
+          {
+            id: "file-open-desktop",
+            kind: "item",
+            label: "Open Desktop",
+            shortcut: { shift: true, win: true, key: "D" },
+            action: { type: "system-action", action: "open-folder", arg: "desktop" },
+          },
+          {
+            id: "file-open-downloads",
+            kind: "item",
+            label: "Open Downloads",
+            shortcut: { alt: true, win: true, key: "L" },
+            action: { type: "system-action", action: "open-folder", arg: "downloads" },
+          },
+          {
+            id: "file-open-documents",
+            kind: "item",
+            label: "Open Documents",
+            shortcut: { shift: true, win: true, key: "O" },
+            action: { type: "system-action", action: "open-folder", arg: "documents" },
+          },
+          { id: "file-sep-finder", kind: "separator" },
+          {
+            id: "file-empty-trash",
+            kind: "item",
+            label: "Empty Trash...",
+            shortcut: { shift: true, win: true, key: "⌫" },
+            action: { type: "system-action", action: "empty-trash" },
+          },
+        ],
+      }
+    : {
+        key: "file",
+        title: "File",
+        items: [
+          mappedShortcutItem("file-new-window", "New Window", targetHwnd, { win: true, key: "N" }, { ctrl: true, vkCode: 0x4e }),
+          mappedShortcutItem("file-new-tab", "New Tab", targetHwnd, { win: true, key: "T" }, { ctrl: true, vkCode: 0x54 }),
+          mappedShortcutItem("file-open", "Open...", targetHwnd, { win: true, key: "O" }, { ctrl: true, vkCode: 0x4f }),
+          { id: "file-sep-1", kind: "separator" },
+          mappedShortcutItem("file-close-window", "Close Window", targetHwnd, { win: true, key: "W" }, { ctrl: true, vkCode: 0x57 }),
+          mappedShortcutItem("file-save", "Save", targetHwnd, { win: true, key: "S" }, { ctrl: true, vkCode: 0x53 }),
+          mappedShortcutItem("file-save-as", "Save As...", targetHwnd, { shift: true, win: true, key: "S" }, { ctrl: true, shift: true, vkCode: 0x53 }),
+          { id: "file-sep-2", kind: "separator" },
+          mappedShortcutItem("file-print", "Print...", targetHwnd, { win: true, key: "P" }, { ctrl: true, vkCode: 0x50 }),
+        ],
+      };
 
   const editMenu: TopMenuDefinition = {
     key: "edit",
@@ -683,6 +858,97 @@ export function buildMenuBarMenus(params: BuildMenuBarParams): TopMenuDefinition
         disabled: !targetHwnd,
         action: { type: "window-cmd", command: "zoom", hwnd: targetHwnd },
       },
+      {
+        id: "win-fill",
+        kind: "item",
+        label: "Fill",
+        disabled: !targetHwnd,
+        action: { type: "window-cmd", command: "tile-fill", hwnd: targetHwnd },
+      },
+      {
+        id: "win-center",
+        kind: "item",
+        label: "Center",
+        disabled: !targetHwnd,
+        action: { type: "window-cmd", command: "tile-center", hwnd: targetHwnd },
+      },
+      { id: "win-sep-tile", kind: "separator" },
+      {
+        id: "win-move-resize",
+        kind: "item",
+        label: "Move & Resize",
+        disabled: !targetHwnd,
+        submenu: [
+          { id: "tile-hdr-halves", kind: "section-header", label: "Halves" },
+          {
+            id: "tile-left",
+            kind: "item",
+            label: "Left",
+            shortcut: { ctrl: true, win: true, key: "←" },
+            action: { type: "window-cmd", command: "tile-left", hwnd: targetHwnd },
+          },
+          {
+            id: "tile-right",
+            kind: "item",
+            label: "Right",
+            shortcut: { ctrl: true, win: true, key: "→" },
+            action: { type: "window-cmd", command: "tile-right", hwnd: targetHwnd },
+          },
+          {
+            id: "tile-top",
+            kind: "item",
+            label: "Top",
+            shortcut: { ctrl: true, win: true, key: "↑" },
+            action: { type: "window-cmd", command: "tile-top", hwnd: targetHwnd },
+          },
+          {
+            id: "tile-bottom",
+            kind: "item",
+            label: "Bottom",
+            shortcut: { ctrl: true, win: true, key: "↓" },
+            action: { type: "window-cmd", command: "tile-bottom", hwnd: targetHwnd },
+          },
+          { id: "tile-sep-quarters", kind: "separator" },
+          { id: "tile-hdr-quarters", kind: "section-header", label: "Quarters" },
+          {
+            id: "tile-top-left",
+            kind: "item",
+            label: "Top Left",
+            action: { type: "window-cmd", command: "tile-top-left", hwnd: targetHwnd },
+          },
+          {
+            id: "tile-top-right",
+            kind: "item",
+            label: "Top Right",
+            action: { type: "window-cmd", command: "tile-top-right", hwnd: targetHwnd },
+          },
+          {
+            id: "tile-bottom-left",
+            kind: "item",
+            label: "Bottom Left",
+            action: { type: "window-cmd", command: "tile-bottom-left", hwnd: targetHwnd },
+          },
+          {
+            id: "tile-bottom-right",
+            kind: "item",
+            label: "Bottom Right",
+            action: { type: "window-cmd", command: "tile-bottom-right", hwnd: targetHwnd },
+          },
+          { id: "tile-sep-full", kind: "separator" },
+          {
+            id: "tile-sub-fill",
+            kind: "item",
+            label: "Fill",
+            action: { type: "window-cmd", command: "tile-fill", hwnd: targetHwnd },
+          },
+          {
+            id: "tile-sub-center",
+            kind: "item",
+            label: "Center",
+            action: { type: "window-cmd", command: "tile-center", hwnd: targetHwnd },
+          },
+        ],
+      },
       { id: "win-sep-1", kind: "separator" },
       {
         id: "win-bring-all",
@@ -716,72 +982,85 @@ export function buildMenuBarMenus(params: BuildMenuBarParams): TopMenuDefinition
     ],
   };
 
-  const goMenu: TopMenuDefinition | null =
-    appName === "Finder"
-      ? {
-          key: "go",
-          title: "Go",
-          items: [
-            {
-              id: "go-desktop",
-              kind: "item",
-              label: "Desktop",
-              shortcut: { shift: true, win: true, key: "D" },
-              action: { type: "system-action", action: "open-folder", arg: "desktop" },
-            },
-            {
-              id: "go-documents",
-              kind: "item",
-              label: "Documents",
-              shortcut: { shift: true, win: true, key: "O" },
-              action: { type: "system-action", action: "open-folder", arg: "documents" },
-            },
-            {
-              id: "go-downloads",
-              kind: "item",
-              label: "Downloads",
-              shortcut: { alt: true, win: true, key: "L" },
-              action: { type: "system-action", action: "open-folder", arg: "downloads" },
-            },
-            {
-              id: "go-home",
-              kind: "item",
-              label: "Home",
-              shortcut: { shift: true, win: true, key: "H" },
-              action: { type: "system-action", action: "open-folder", arg: "home" },
-            },
-            { id: "go-sep-1", kind: "separator" },
-            {
-              id: "go-applications",
-              kind: "item",
-              label: "Applications",
-              shortcut: { shift: true, win: true, key: "A" },
-              action: { type: "system-action", action: "open-folder", arg: "applications" },
-            },
-            {
-              id: "go-computer",
-              kind: "item",
-              label: "Computer",
-              shortcut: { shift: true, win: true, key: "C" },
-              action: { type: "system-action", action: "open-folder", arg: "computer" },
-            },
-            {
-              id: "go-network",
-              kind: "item",
-              label: "Network",
-              shortcut: { shift: true, win: true, key: "K" },
-              action: { type: "system-action", action: "open-folder", arg: "network" },
-            },
-            { id: "go-sep-2", kind: "separator" },
-            {
-              id: "go-trash",
-              kind: "item",
-              label: "Recycle Bin",
-              action: { type: "system-action", action: "open-folder", arg: "trash" },
-            },
-          ],
-        }
-      : null;
+  const goMenu: TopMenuDefinition | null = isFinder
+    ? {
+        key: "go",
+        title: "Go",
+        items: [
+          {
+            id: "go-recents",
+            kind: "item",
+            label: "Recents",
+            shortcut: { shift: true, win: true, key: "F" },
+            action: { type: "system-action", action: "open-folder", arg: "recents" },
+          },
+          {
+            id: "go-documents",
+            kind: "item",
+            label: "Documents",
+            shortcut: { shift: true, win: true, key: "O" },
+            action: { type: "system-action", action: "open-folder", arg: "documents" },
+          },
+          {
+            id: "go-desktop",
+            kind: "item",
+            label: "Desktop",
+            shortcut: { shift: true, win: true, key: "D" },
+            action: { type: "system-action", action: "open-folder", arg: "desktop" },
+          },
+          {
+            id: "go-downloads",
+            kind: "item",
+            label: "Downloads",
+            shortcut: { alt: true, win: true, key: "L" },
+            action: { type: "system-action", action: "open-folder", arg: "downloads" },
+          },
+          {
+            id: "go-home",
+            kind: "item",
+            label: "Home",
+            shortcut: { shift: true, win: true, key: "H" },
+            action: { type: "system-action", action: "open-folder", arg: "home" },
+          },
+          { id: "go-sep-1", kind: "separator" },
+          {
+            id: "go-applications",
+            kind: "item",
+            label: "Applications",
+            shortcut: { shift: true, win: true, key: "A" },
+            action: { type: "system-action", action: "open-folder", arg: "applications" },
+          },
+          {
+            id: "go-utilities",
+            kind: "item",
+            label: "Utilities",
+            shortcut: { shift: true, win: true, key: "U" },
+            action: { type: "system-action", action: "open-folder", arg: "utilities" },
+          },
+          {
+            id: "go-computer",
+            kind: "item",
+            label: "Computer",
+            shortcut: { shift: true, win: true, key: "C" },
+            action: { type: "system-action", action: "open-folder", arg: "computer" },
+          },
+          {
+            id: "go-network",
+            kind: "item",
+            label: "Network",
+            shortcut: { shift: true, win: true, key: "K" },
+            action: { type: "system-action", action: "open-folder", arg: "network" },
+          },
+          { id: "go-sep-2", kind: "separator" },
+          {
+            id: "go-trash",
+            kind: "item",
+            label: "Recycle Bin",
+            action: { type: "system-action", action: "open-folder", arg: "trash" },
+          },
+        ],
+      }
+    : null;
 
   return goMenu
     ? [appleMenu, appMenu, fileMenu, editMenu, viewMenu, goMenu, windowMenu, helpMenu]

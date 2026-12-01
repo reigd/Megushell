@@ -18,12 +18,14 @@
   color-scheme: light;
   --gg-emblem-cutout: rgba(255, 255, 255, 0.72);
   --gg-battery-bolt: #0a84ff;
+  --gg-battery-plug: #ffffff;
 }
 
 .gg-theme-dark {
   color-scheme: dark;
   --gg-emblem-cutout: rgba(0, 0, 0, 0.45);
   --gg-battery-bolt: #ffd60a;
+  --gg-battery-plug: #111622;
 }
 
 /* Override ReactBits GlassSurface base padding so capsules/menus control exact geometry */

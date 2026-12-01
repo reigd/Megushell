@@ -34,7 +34,7 @@ export type MenuActionDescriptor =
 
 export interface MenuItemNode {
   id: string;
-  kind: "item" | "separator" | "search-header";
+  kind: "item" | "separator" | "search-header" | "section-header";
   label?: string;
   altLabel?: string;
   shortcut?: ShortcutSpec;

@@ -176,6 +176,15 @@ export function DockContextMenu({
         action: "toggle-pin",
         checked: payload.isPinned,
       },
+      ...(!payload.isPinned && !payload.isRunning
+        ? [
+            {
+              id: "opt-remove-recent",
+              label: "Remove from Dock",
+              action: "remove-recent" as const,
+            },
+          ]
+        : []),
       {
         id: "opt-login",
         label: "Open at Login",

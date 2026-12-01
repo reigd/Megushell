@@ -71,6 +71,15 @@ pub struct BackdropBlurSpecDto {
     pub saturation: f32,
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BackdropBlurRectsSpecDto {
+    pub enabled: bool,
+    pub rects: Vec<RegionRectDto>,
+    pub blur_sigma: f32,
+    pub saturation: f32,
+}
+
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TrackedWindowDto {
@@ -329,6 +338,14 @@ pub fn set_window_click_through_rects(
     };
     // SAFETY: `hwnd` belongs to an active Tauri window and `ptr` has `count` elements.
     let res = unsafe { ffi::gg_set_window_click_through_rects(hwnd, ptr, count) };
+    if window_label == "dock" && count > 0 {
+        let dock_win = win.clone();
+        let _ = win.run_on_main_thread(move || {
+            let _ = dock_win;
+            // SAFETY: `hwnd` belongs to the active Dock window on the main UI thread.
+            let _ = unsafe { ffi::gg_sync_webview_drop_targets(hwnd) };
+        });
+    }
     ffi::check_result(res)
 }
 
@@ -362,6 +379,59 @@ pub async fn sync_window_backdrop_blur(
             spec.width.max(0),
             spec.height.max(0),
             spec.radius.max(0),
+            sigma,
+            saturation,
+        )
+    };
+    ffi::check_result(res)
+}
+
+#[tauri::command]
+pub async fn sync_window_backdrop_blur_rects(
+    app: AppHandle,
+    window_label: String,
+    spec: BackdropBlurRectsSpecDto,
+) -> AppResult<()> {
+    let win = app
+        .get_webview_window(&window_label)
+        .ok_or_else(|| AppError::Invalid(format!("unknown window label: {window_label}")))?;
+    let hwnd = hwnd_from_webview(&win)?;
+    let sigma = if spec.blur_sigma.is_finite() {
+        spec.blur_sigma.clamp(0.0, 64.0)
+    } else {
+        0.0
+    };
+    let saturation = if spec.saturation.is_finite() {
+        spec.saturation.clamp(0.0, 3.0)
+    } else {
+        1.0
+    };
+    let native_rects: Vec<ffi::GgRegionRect> = spec
+        .rects
+        .into_iter()
+        .filter(|r| r.width > 0 && r.height > 0)
+        .take(32)
+        .map(|r| ffi::GgRegionRect {
+            x: r.x,
+            y: r.y,
+            width: r.width,
+            height: r.height,
+            radius: r.radius.max(0),
+        })
+        .collect();
+    let count = u32::try_from(native_rects.len()).unwrap_or(0);
+    let ptr = if count == 0 {
+        std::ptr::null()
+    } else {
+        native_rects.as_ptr()
+    };
+    // SAFETY: `hwnd` belongs to an active Tauri window; `ptr` points to `count` rects.
+    let res = unsafe {
+        ffi::gg_sync_window_backdrop_blur_rects(
+            hwnd,
+            u8::from(spec.enabled && count > 0),
+            ptr,
+            count,
             sigma,
             saturation,
         )
@@ -1354,13 +1424,26 @@ pub fn ensure_dock_overlay_window_internal(
     let win = match app.get_webview_window("dock") {
         Some(existing) => existing,
         None => {
+            let scale = read_monitors_internal()
+                .ok()
+                .and_then(|mons| {
+                    mons.iter()
+                        .find(|m| {
+                            left >= m.left && left < m.right && top >= m.top && top < m.bottom
+                        })
+                        .or_else(|| mons.iter().find(|m| m.is_primary))
+                        .or_else(|| mons.first())
+                        .map(|m| (m.dpi_x as f64 / 96.0).max(1.0))
+                })
+                .unwrap_or(1.0);
             let built = WebviewWindowBuilder::new(
                 app,
                 "dock",
                 WebviewUrl::App("index.html?window=dock".into()),
             )
             .title("GGShell Dock")
-            .inner_size(safe_w as f64, safe_h as f64)
+            .position(left as f64 / scale, top as f64 / scale)
+            .inner_size(safe_w as f64 / scale, safe_h as f64 / scale)
             .resizable(false)
             .transparent(true)
             .decorations(false)
@@ -1369,11 +1452,11 @@ pub fn ensure_dock_overlay_window_internal(
             .focused(false)
             .focusable(false)
             .shadow(false)
-            .visible(false)
+            .visible(true)
             .build()?;
 
             let hwnd = hwnd_from_webview(&built)?;
-            // SAFETY: Configure WS_EX_NOACTIVATE + WS_EX_TOOLWINDOW before showing.
+            // SAFETY: Configure WS_EX_NOACTIVATE + WS_EX_TOOLWINDOW before positioning.
             let res = unsafe { ffi::gg_make_window_non_activating(hwnd, 1) };
             ffi::check_result(res)?;
             built
@@ -1383,6 +1466,8 @@ pub fn ensure_dock_overlay_window_internal(
     let hwnd = hwnd_from_webview(&win)?;
     // SAFETY: Positions non-activating Dock window without stealing focus.
     let res = unsafe { ffi::gg_position_window(hwnd, left, top, safe_w, safe_h, 1, 1) };
+    // SAFETY: Ensure WebView2 child HWNDs inherit Wry's OLE drop target.
+    let _ = unsafe { ffi::gg_sync_webview_drop_targets(hwnd) };
     ffi::check_result(res)
 }
 
@@ -1471,10 +1556,12 @@ pub(crate) fn capture_popover_backdrop_json(
         return None;
     }
 
-    if popover_win.is_visible().unwrap_or(false) {
-        if let Ok(hwnd) = hwnd_from_webview(popover_win) {
-            // SAFETY: Reposition with `show = 0` hides the existing popover cleanly without focus loss.
-            unsafe {
+    if let Ok(hwnd) = hwnd_from_webview(popover_win) {
+        let was_visible = popover_win.is_visible().unwrap_or(false);
+        // SAFETY: Clear any prior companion blur before sampling and hide visible popover without focus loss.
+        unsafe {
+            let _ = ffi::gg_sync_window_backdrop_blur(hwnd, 0, 0, 0, 0, 0, 0, 0.0, 1.0);
+            if was_visible {
                 let _ =
                     ffi::gg_position_window(hwnd, left, top, width.max(64), height.max(64), 0, 0);
                 ffi::gg_dwm_flush_frame();
@@ -1656,8 +1743,11 @@ pub fn close_popover_window(app: AppHandle, state: tauri::State<'_, AppState>) -
     }
     if let Some(win) = app.get_webview_window("popover") {
         let hwnd = hwnd_from_webview(&win)?;
-        // SAFETY: Hide non-activating popover cleanly.
-        let _ = unsafe { ffi::gg_position_window(hwnd, 0, 0, 1, 1, 0, 0) };
+        // SAFETY: Disable companion blur and hide non-activating popover cleanly.
+        unsafe {
+            let _ = ffi::gg_sync_window_backdrop_blur(hwnd, 0, 0, 0, 0, 0, 0, 0.0, 1.0);
+            let _ = ffi::gg_position_window(hwnd, 0, 0, 1, 1, 0, 0);
+        }
     }
     let _ = app.emit("ggshell://shell-popover-closed", ());
     Ok(())

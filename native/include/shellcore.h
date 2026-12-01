@@ -115,6 +115,7 @@ GgResult gg_release_glass_gpu(void);
 GgResult gg_make_window_non_activating(intptr_t hwnd, uint8_t hide_from_taskbar);
 GgResult gg_set_window_click_through_rects(intptr_t hwnd, const GgRegionRect* rects, uint32_t count);
 GgResult gg_clear_window_region(intptr_t hwnd);
+GgResult gg_sync_webview_drop_targets(intptr_t hwnd);
 GgResult gg_get_window_click_through_bounds(
     intptr_t hwnd,
     int32_t* out_left,
@@ -132,6 +133,13 @@ GgResult gg_sync_window_backdrop_blur(
     int32_t width,
     int32_t height,
     int32_t radius_px,
+    float blur_sigma_px,
+    float saturation);
+GgResult gg_sync_window_backdrop_blur_rects(
+    intptr_t owner_hwnd,
+    uint8_t enabled,
+    const GgRegionRect* screen_rects,
+    uint32_t rect_count,
     float blur_sigma_px,
     float saturation);
 GgResult gg_get_window_backdrop_blur_state(
@@ -291,6 +299,20 @@ typedef struct GgSystemStatus {
   char audio_devices_json[1024];
   char username[128];
   uint8_t os_prefers_24h;
+  char input_source_code[16];
+  char input_source_name[64];
+  char input_sources_json[1024];
+  uint8_t bluetooth_available;
+  uint8_t bluetooth_enabled;
+  char bluetooth_devices_json[1024];
+  uint8_t brightness_supported;
+  uint8_t brightness_percent;
+  uint8_t media_active;
+  uint8_t media_playing;
+  char media_title[160];
+  char media_artist[128];
+  char media_app[64];
+  uint8_t nearby_share_mode;  // 0 = off, 1 = my devices, 2 = everyone nearby
 } GgSystemStatus;
 
 typedef struct GgRecentItem {
@@ -312,6 +334,10 @@ GgResult gg_set_menu_outside_click_watch(
     void* user_data);
 GgResult gg_query_system_status(GgSystemStatus* out_status);
 GgResult gg_set_master_volume(float level, uint8_t muted);
+GgResult gg_set_default_audio_device(const char* device_id_utf8);
+GgResult gg_set_keyboard_layout(intptr_t target_hwnd, uint64_t hkl_value);
+GgResult gg_set_display_brightness(uint8_t percent);
+GgResult gg_media_control(uint32_t action);
 GgResult gg_send_shortcut_to_hwnd(
     intptr_t hwnd,
     uint8_t ctrl,
