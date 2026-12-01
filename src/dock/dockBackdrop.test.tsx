@@ -12,7 +12,10 @@ vi.hoisted(() => {
 });
 
 import type { DockSettingsState } from "../shared/ipc/types";
+import * as bridgeModule from "../shared/ipc/bridge";
+import { createMockNativeBridge } from "../shared/ipc/mockNative";
 import { DockBar } from "./DockBar";
+import { DockWindowApp } from "./DockWindowApp";
 import type { DockRenderEntry } from "./dockTypes";
 
 const BASE_SETTINGS: DockSettingsState = {
@@ -452,5 +455,140 @@ describe("DockBar backdrop mode", () => {
     spyRaf.mockRestore();
     spyPerf.mockRestore();
     vi.useRealTimers();
+  });
+
+  it("prefers live backingRef rect over stale capsule calculation so companion blur matches transparent rim 1:1", () => {
+    const restCapsule = { left: 100, top: 80, width: 320, height: 75, right: 420, bottom: 155 };
+    const expandedBacking = { left: 72, top: 80, width: 376, height: 75, right: 448, bottom: 155 };
+    const origGetRect = HTMLElement.prototype.getBoundingClientRect;
+    const spyRect = vi
+      .spyOn(HTMLElement.prototype, "getBoundingClientRect")
+      .mockImplementation(function (this: HTMLElement) {
+        if (this.classList.contains("gg-dock-glass-backing")) {
+          return expandedBacking as DOMRect;
+        }
+        return restCapsule as DOMRect;
+      });
+
+    const onGlassCapsule = vi.fn();
+    render(
+      <DockBar
+        entries={BASE_ENTRIES}
+        settings={BASE_SETTINGS}
+        slider={0.5}
+        theme="dark"
+        reduceTransparency={false}
+        reduceMotion={false}
+        launchingSlotIds={new Set()}
+        flashingSlotIds={new Set()}
+        poofs={[]}
+        isFullscreenHidden={false}
+        isD3dExclusive={false}
+        activeMenu={null}
+        onDismissMenu={() => {}}
+        onClickSlot={() => {}}
+        onOpenContextMenu={() => {}}
+        onMenuAction={() => {}}
+        onDropFiles={() => {}}
+        onReorderPinned={() => {}}
+        onRemovePinned={() => {}}
+        onGlassCapsuleRectChange={onGlassCapsule}
+      />
+    );
+
+    expect(onGlassCapsule.mock.calls.at(-1)?.[0]).toEqual({
+      x: 72,
+      y: 80,
+      width: 376,
+      height: 75,
+      radius: 25,
+    });
+    expect(origGetRect).toBeDefined();
+    spyRect.mockRestore();
+  });
+
+  it("coalesces rapid in-flight backdrop blur IPC updates and flushes the latest settled rect", async () => {
+    const baseBridge = createMockNativeBridge();
+    const pendingResolvers: Array<() => void> = [];
+    const sentSpecs: Array<{ x: number; width: number }> = [];
+    const mockBridge = {
+      ...baseBridge,
+      isNative: true,
+      getMonitors: vi.fn().mockResolvedValue([
+        {
+          index: 0,
+          devicePath: "\\\\.\\DISPLAY1",
+          left: 0,
+          top: 0,
+          right: 1920,
+          bottom: 1080,
+          workLeft: 0,
+          workTop: 0,
+          workRight: 1920,
+          workBottom: 1032,
+          dpiX: 96,
+          dpiY: 96,
+          isPrimary: true,
+          wallpaperPosition: 0,
+          bgColorRgb: 0,
+        },
+      ]),
+      ensureDockOverlayWindow: vi.fn().mockResolvedValue(undefined),
+      setWindowClickThroughRects: vi.fn().mockResolvedValue(undefined),
+      syncWindowBackdropBlur: vi.fn().mockImplementation((_label: string, spec: { x: number; width: number }) => {
+        sentSpecs.push({ x: spec.x, width: spec.width });
+        return new Promise<void>((resolve) => {
+          pendingResolvers.push(resolve);
+        });
+      }),
+    };
+    const spyBridge = vi.spyOn(bridgeModule, "getNativeBridge").mockReturnValue(mockBridge);
+
+    let step = 0;
+    const rects = [
+      { left: 260, top: 200, width: 390, height: 83, right: 650, bottom: 283 },
+      { left: 240, top: 200, width: 430, height: 83, right: 670, bottom: 283 },
+      { left: 225, top: 200, width: 460, height: 83, right: 685, bottom: 283 },
+    ];
+    const spyRect = vi
+      .spyOn(HTMLElement.prototype, "getBoundingClientRect")
+      .mockImplementation(() => rects[Math.min(step, rects.length - 1)]! as DOMRect);
+
+    render(<DockWindowApp />);
+
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    // Only 1 blur IPC call should be in flight at once while we dispatch rapid resizes
+    expect(sentSpecs.length).toBe(1);
+
+    await act(async () => {
+      step = 1;
+      window.dispatchEvent(new Event("resize"));
+      step = 2;
+      window.dispatchEvent(new Event("resize"));
+      await Promise.resolve();
+    });
+
+    // Still only 1 in-flight call; intermediate frame 1 was dropped in favor of latest frame 2
+    expect(mockBridge.syncWindowBackdropBlur).toHaveBeenCalledTimes(1);
+
+    // Resolve first IPC -> coalescer immediately dispatches only the latest frame (width=460)
+    await act(async () => {
+      pendingResolvers.shift()?.();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(sentSpecs).toEqual([
+      { x: 260, width: 390 },
+      { x: 225, width: 460 },
+    ]);
+
+    spyRect.mockRestore();
+    spyBridge.mockRestore();
   });
 });

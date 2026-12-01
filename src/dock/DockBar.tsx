@@ -200,6 +200,7 @@ export function DockBar({
     null
   );
   const totalDeltaRef = useRef<number>(0);
+  const lastReportedDeltaRef = useRef<number>(0);
   const pointerPosRef = useRef<{ x: number; y: number; inside: boolean }>({
     x: 0,
     y: 0,
@@ -240,6 +241,8 @@ export function DockBar({
     reduceMotion,
     animateOpening: settings.animateOpeningApplications,
     hasActiveMenu: Boolean(activeMenu),
+    isDockHidden,
+    isHiddenMode,
     launchingSlotIds,
     flashingSlotIds,
   });
@@ -253,6 +256,8 @@ export function DockBar({
     reduceMotion,
     animateOpening: settings.animateOpeningApplications,
     hasActiveMenu: Boolean(activeMenu),
+    isDockHidden,
+    isHiddenMode,
     launchingSlotIds,
     flashingSlotIds,
   };
@@ -343,13 +348,24 @@ export function DockBar({
         if (reduceTransparency) {
           onGlassCapsuleRectChange(null);
         } else {
-          const liveRaw = cap.getBoundingClientRect();
-          const liveRect = {
-            left: liveRaw.left - (vertical ? 0 : halfDelta),
-            top: liveRaw.top - (vertical ? halfDelta : 0),
-            width: liveRaw.width + (vertical ? 0 : halfDelta * 2),
-            height: liveRaw.height + (vertical ? halfDelta * 2 : 0),
-          };
+          const backingRaw = backingRef.current?.getBoundingClientRect();
+          const hasLiveBacking = Boolean(backingRaw && backingRaw.width > 0 && backingRaw.height > 0);
+          const liveRect = hasLiveBacking && backingRaw
+            ? {
+                left: backingRaw.left,
+                top: backingRaw.top,
+                width: backingRaw.width,
+                height: backingRaw.height,
+              }
+            : (() => {
+                const liveRaw = cap.getBoundingClientRect();
+                return {
+                  left: liveRaw.left - (vertical ? 0 : halfDelta),
+                  top: liveRaw.top - (vertical ? halfDelta : 0),
+                  width: liveRaw.width + (vertical ? 0 : halfDelta * 2),
+                  height: liveRaw.height + (vertical ? halfDelta * 2 : 0),
+                };
+              })();
           const clamped = clampRectToViewport(liveRect, window.innerWidth, window.innerHeight);
           if (!clamped) {
             onGlassCapsuleRectChange(null);
@@ -500,6 +516,17 @@ export function DockBar({
       lastTime = now;
 
       const p = latestPropsRef.current;
+      if (!p.isHiddenMode && !p.isDockHidden) {
+        const freshCap = capsuleRef.current?.getBoundingClientRect();
+        if (freshCap && freshCap.width > 0 && freshCap.height > 0) {
+          restCapRectRef.current = {
+            left: freshCap.left,
+            top: freshCap.top,
+            width: freshCap.width,
+            height: freshCap.height,
+          };
+        }
+      }
       const capRect = restCapRectRef.current ?? measureRestCapsuleRect();
       if (!capRect) return;
       const capCenter = p.vertical
@@ -704,12 +731,27 @@ export function DockBar({
 
       const backingNode = backingRef.current;
       if (backingNode) {
-        backingNode.style.transform =
-          xform.totalDelta < 0.02
-            ? ""
-            : p.vertical
-              ? `scale3d(1, ${xform.backingScale.toFixed(5)}, 1)`
-              : `scale3d(${xform.backingScale.toFixed(5)}, 1, 1)`;
+        if (xform.totalDelta < 0.02) {
+          backingNode.style.left = "0px";
+          backingNode.style.right = "0px";
+          backingNode.style.top = "0px";
+          backingNode.style.bottom = "0px";
+          backingNode.style.transform = "";
+        } else if (p.vertical) {
+          const expand = `${(-xform.totalDelta * 0.5).toFixed(2)}px`;
+          backingNode.style.top = expand;
+          backingNode.style.bottom = expand;
+          backingNode.style.left = "0px";
+          backingNode.style.right = "0px";
+          backingNode.style.transform = "";
+        } else {
+          const expand = `${(-xform.totalDelta * 0.5).toFixed(2)}px`;
+          backingNode.style.left = expand;
+          backingNode.style.right = expand;
+          backingNode.style.top = "0px";
+          backingNode.style.bottom = "0px";
+          backingNode.style.transform = "";
+        }
       }
 
       const hitShieldNode = hitShieldRef.current;
@@ -750,7 +792,12 @@ export function DockBar({
         syncHoverPillPosition(hoveredSlotIdRef.current);
       }
 
-      if ((onClickThroughRectsChange || onGlassCapsuleRectChange) && (anyMoving || pointerPosRef.current.inside)) {
+      const deltaChanged = Math.abs(xform.totalDelta - lastReportedDeltaRef.current) > 0.01;
+      if (
+        (onClickThroughRectsChange || onGlassCapsuleRectChange) &&
+        (anyMoving || pointerPosRef.current.inside || deltaChanged)
+      ) {
+        lastReportedDeltaRef.current = xform.totalDelta;
         reportRegions(xform.totalDelta);
       }
 

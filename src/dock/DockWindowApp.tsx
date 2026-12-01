@@ -30,6 +30,11 @@ export function DockWindowApp() {
   const lastAppBarSigRef = useRef<string>("");
   const lastCapsuleRectRef = useRef<RegionRect | null>(null);
   const lastBlurSigRef = useRef<string>("");
+  const rectsInFlightRef = useRef<boolean>(false);
+  const pendingClickRectsRef = useRef<RegionRect[] | null>(null);
+  const blurInFlightRef = useRef<boolean>(false);
+  const pendingBlurSpecRef = useRef<BackdropBlurSpec | null>(null);
+  const unmountedRef = useRef<boolean>(false);
   const winBoundsRef = useRef<DockWindowBounds | null>(null);
   winBoundsRef.current = winBounds;
 
@@ -59,11 +64,29 @@ export function DockWindowApp() {
 
     const syncMonitorAndSystem = async () => {
       try {
-        await useAppearanceStore.getState().syncFromSystem();
-        const mons = await bridge.getMonitors();
+        const [, mons] = await Promise.all([
+          useAppearanceStore.getState().syncFromSystem(),
+          bridge.getMonitors(),
+        ]);
         if (!alive) return;
         const primary = mons.find((m) => m.isPrimary) ?? mons[0] ?? null;
-        setMonitor(primary);
+        setMonitor((prev) =>
+          prev &&
+          primary &&
+          prev.index === primary.index &&
+          prev.left === primary.left &&
+          prev.top === primary.top &&
+          prev.right === primary.right &&
+          prev.bottom === primary.bottom &&
+          prev.workLeft === primary.workLeft &&
+          prev.workTop === primary.workTop &&
+          prev.workRight === primary.workRight &&
+          prev.workBottom === primary.workBottom &&
+          prev.dpiX === primary.dpiX &&
+          prev.dpiY === primary.dpiY
+            ? prev
+            : primary
+        );
       } catch {
         // Non-fatal fallback
       }
@@ -82,7 +105,8 @@ export function DockWindowApp() {
 
   // Synchronize Dock overlay HWND bounds + AppBar reservation cleanly with Monitor & Settings
   useEffect(() => {
-    if (!dock.ready || !monitor || !bridge.isNative) return;
+    if (!monitor || !bridge.isNative) return;
+    let alive = true;
     const scale = Math.max(1, (monitor.dpiX || 96) / 96);
     const thickLogical = settings.iconSize + 24;
     const peakLogical = settings.magnificationEnabled
@@ -116,11 +140,26 @@ export function DockWindowApp() {
               height: monitor.bottom - monitor.top,
             };
 
-    setWinBounds(bounds);
     const boundsSig = `${bounds.left},${bounds.top},${bounds.width},${bounds.height}`;
     if (boundsSig !== lastBoundsSigRef.current) {
-      lastBoundsSigRef.current = boundsSig;
-      void bridge.ensureDockOverlayWindow(true, bounds).catch(() => {});
+      void bridge
+        .ensureDockOverlayWindow(true, bounds)
+        .then(() => {
+          if (!alive) return;
+          lastBoundsSigRef.current = boundsSig;
+          setWinBounds(bounds);
+          requestAnimationFrame(() => {
+            if (alive) window.dispatchEvent(new Event("resize"));
+          });
+        })
+        .catch(() => {
+          if (alive) {
+            lastBoundsSigRef.current = boundsSig;
+            setWinBounds(bounds);
+          }
+        });
+    } else if (!winBoundsRef.current) {
+      setWinBounds(bounds);
     }
 
     const shouldReserveAppBar = false;
@@ -132,9 +171,11 @@ export function DockWindowApp() {
         .setDockAppBar(settings.position, reservePx, monitor.index, shouldReserveAppBar)
         .catch(() => {});
     }
+    return () => {
+      alive = false;
+    };
   }, [
     bridge,
-    dock.ready,
     monitor,
     settings.iconSize,
     settings.magnificationEnabled,
@@ -276,22 +317,58 @@ export function DockWindowApp() {
     isDraggingRef.current = dragging;
   }, []);
 
+  const flushClickRects = useCallback(() => {
+    if (!bridge.isNative || rectsInFlightRef.current) return;
+    const next = pendingClickRectsRef.current;
+    if (!next) return;
+    pendingClickRectsRef.current = null;
+    rectsInFlightRef.current = true;
+    void bridge
+      .setWindowClickThroughRects("dock", next)
+      .catch(() => {})
+      .finally(() => {
+        rectsInFlightRef.current = false;
+        if (!unmountedRef.current && pendingClickRectsRef.current) {
+          flushClickRects();
+        }
+      });
+  }, [bridge]);
+
   const handleClickThroughRects = useCallback(
     (rects: RegionRect[]) => {
       if (!bridge.isNative) return;
       const sig = rects.map((r) => `${r.x},${r.y},${r.width},${r.height},${r.radius}`).join("|");
       if (sig === lastRectSigRef.current) return;
       lastRectSigRef.current = sig;
-      void bridge.setWindowClickThroughRects("dock", rects).catch(() => {});
+      pendingClickRectsRef.current = rects;
+      flushClickRects();
     },
-    [bridge]
+    [bridge, flushClickRects]
   );
 
   const dpr = window.devicePixelRatio || 1;
 
+  const flushBackdropBlur = useCallback(() => {
+    if (!bridge.isNative || blurInFlightRef.current) return;
+    const next = pendingBlurSpecRef.current;
+    if (!next) return;
+    pendingBlurSpecRef.current = null;
+    blurInFlightRef.current = true;
+    void bridge
+      .syncWindowBackdropBlur("dock", next)
+      .catch(() => {})
+      .finally(() => {
+        blurInFlightRef.current = false;
+        if (!unmountedRef.current && pendingBlurSpecRef.current) {
+          flushBackdropBlur();
+        }
+      });
+  }, [bridge]);
+
   const pushBackdropBlur = useCallback(
     (rect: RegionRect | null, bounds: DockWindowBounds | null) => {
       if (!bridge.isNative) return;
+      if (!bounds && !lastBlurSigRef.current) return;
       const mat = resolveGlassMaterial({
         slider,
         theme,
@@ -323,9 +400,10 @@ export function DockWindowApp() {
       const sig = `${spec.enabled}|${spec.x},${spec.y},${spec.width},${spec.height},${spec.radius}|${spec.blurSigma}|${spec.saturation}`;
       if (sig === lastBlurSigRef.current) return;
       lastBlurSigRef.current = sig;
-      void bridge.syncWindowBackdropBlur("dock", spec).catch(() => {});
+      pendingBlurSpecRef.current = spec;
+      flushBackdropBlur();
     },
-    [bridge, dpr, reduceTransparency, slider, theme]
+    [bridge, dpr, flushBackdropBlur, reduceTransparency, slider, theme]
   );
 
   const handleGlassCapsuleRect = useCallback(
@@ -341,7 +419,11 @@ export function DockWindowApp() {
   }, [pushBackdropBlur, winBounds]);
 
   useEffect(() => {
+    unmountedRef.current = false;
     return () => {
+      unmountedRef.current = true;
+      pendingClickRectsRef.current = null;
+      pendingBlurSpecRef.current = null;
       if (bridge.isNative) {
         void bridge
           .syncWindowBackdropBlur("dock", {

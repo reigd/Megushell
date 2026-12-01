@@ -157,7 +157,7 @@ fn read_or_seed_shell_settings(settings_path: &Path) -> ShellSettingsDto {
     }
 
     let mut defaults = ShellSettingsDto::default();
-    if let Ok(status) = query_system_status() {
+    if let Ok(status) = query_system_status_sync() {
         defaults.clock_use_24h = status.os_prefers_24h;
     }
     let normalized = normalize_shell_settings(defaults);
@@ -165,10 +165,17 @@ fn read_or_seed_shell_settings(settings_path: &Path) -> ShellSettingsDto {
     normalized
 }
 
-#[tauri::command]
-pub fn get_shell_settings(state: tauri::State<'_, AppState>) -> ShellSettingsDto {
-    let settings_path = state.app_data_dir.join("settings.json");
+fn get_shell_settings_sync(app_data_dir: &Path) -> ShellSettingsDto {
+    let settings_path = app_data_dir.join("settings.json");
     read_or_seed_shell_settings(&settings_path)
+}
+
+#[tauri::command]
+pub async fn get_shell_settings(state: tauri::State<'_, AppState>) -> AppResult<ShellSettingsDto> {
+    let app_data_dir = state.app_data_dir.clone();
+    tauri::async_runtime::spawn_blocking(move || get_shell_settings_sync(&app_data_dir))
+        .await
+        .map_err(|e| AppError::Invalid(format!("worker join failed: {e}")))
 }
 
 #[tauri::command]
@@ -184,8 +191,10 @@ pub fn save_shell_settings(
     Ok(normalized)
 }
 
-#[tauri::command]
-pub fn sample_monitor_top_luminance(monitor_index: u32, strip_height_px: i32) -> AppResult<f64> {
+pub(crate) fn sample_monitor_top_luminance_sync(
+    monitor_index: u32,
+    strip_height_px: i32,
+) -> AppResult<f64> {
     let clamped = strip_height_px.clamp(4, 120);
     let mut lum: f64 = 0.25;
     // SAFETY: Valid output pointer; native validates `monitor_index`.
@@ -195,7 +204,18 @@ pub fn sample_monitor_top_luminance(monitor_index: u32, strip_height_px: i32) ->
 }
 
 #[tauri::command]
-pub fn query_system_status() -> AppResult<SystemStatusDto> {
+pub async fn sample_monitor_top_luminance(
+    monitor_index: u32,
+    strip_height_px: i32,
+) -> AppResult<f64> {
+    tauri::async_runtime::spawn_blocking(move || {
+        sample_monitor_top_luminance_sync(monitor_index, strip_height_px)
+    })
+    .await
+    .map_err(|e| AppError::Invalid(format!("worker join failed: {e}")))?
+}
+
+pub(crate) fn query_system_status_sync() -> AppResult<SystemStatusDto> {
     // SAFETY: Plain C-compatible struct initialized to zero before filling.
     let mut raw: ffi::GgSystemStatus = unsafe { std::mem::zeroed() };
     // SAFETY: Valid mutable pointer to `GgSystemStatus`.
@@ -238,6 +258,13 @@ pub fn query_system_status() -> AppResult<SystemStatusDto> {
 }
 
 #[tauri::command]
+pub async fn query_system_status() -> AppResult<SystemStatusDto> {
+    tauri::async_runtime::spawn_blocking(query_system_status_sync)
+        .await
+        .map_err(|e| AppError::Invalid(format!("worker join failed: {e}")))?
+}
+
+#[tauri::command]
 pub fn set_master_volume(level: f32, muted: bool) -> AppResult<()> {
     let clamped = if level.is_finite() {
         level.clamp(0.0, 1.0)
@@ -249,8 +276,7 @@ pub fn set_master_volume(level: f32, muted: bool) -> AppResult<()> {
     ffi::check_result(res)
 }
 
-#[tauri::command]
-pub fn enumerate_recent_items() -> AppResult<Vec<RecentItemDto>> {
+pub(crate) fn enumerate_recent_items_sync() -> AppResult<Vec<RecentItemDto>> {
     let mut ptr: *mut ffi::GgRecentItem = std::ptr::null_mut();
     let mut count: u32 = 0;
     // SAFETY: Out pointers valid; array freed below via `gg_free_recent_items`.
@@ -273,6 +299,13 @@ pub fn enumerate_recent_items() -> AppResult<Vec<RecentItemDto>> {
         unsafe { ffi::gg_free_recent_items(ptr) };
     }
     Ok(out)
+}
+
+#[tauri::command]
+pub async fn enumerate_recent_items() -> AppResult<Vec<RecentItemDto>> {
+    tauri::async_runtime::spawn_blocking(enumerate_recent_items_sync)
+        .await
+        .map_err(|e| AppError::Invalid(format!("worker join failed: {e}")))?
 }
 
 #[tauri::command]
@@ -1062,7 +1095,7 @@ mod tests {
 
     #[test]
     fn native_win32_menubar_queries_work_safely() {
-        let status = query_system_status().expect("system status query succeeds");
+        let status = query_system_status_sync().expect("system status query succeeds");
         assert!(!status.username.is_empty());
         assert!(status.battery_percent <= 100);
         assert!(matches!(
@@ -1070,10 +1103,10 @@ mod tests {
             "offline" | "wifi" | "ethernet"
         ));
 
-        let lum = sample_monitor_top_luminance(0, 24).expect("top luminance query succeeds");
+        let lum = sample_monitor_top_luminance_sync(0, 24).expect("top luminance query succeeds");
         assert!((0.0..=1.0).contains(&lum));
 
-        let recent = enumerate_recent_items().expect("recent items query succeeds");
+        let recent = enumerate_recent_items_sync().expect("recent items query succeeds");
         assert!(recent.len() <= 10);
     }
 }

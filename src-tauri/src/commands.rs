@@ -193,8 +193,7 @@ pub fn read_monitors_internal() -> AppResult<Vec<MonitorSnapshotDto>> {
     Ok(out)
 }
 
-#[tauri::command]
-pub fn get_system_appearance() -> AppResult<SystemAppearanceDto> {
+pub fn get_system_appearance_sync() -> AppResult<SystemAppearanceDto> {
     let mut raw = ffi::GgSystemAppearance {
         dark_mode: 0,
         reduce_transparency: 0,
@@ -217,12 +216,18 @@ pub fn get_system_appearance() -> AppResult<SystemAppearanceDto> {
 }
 
 #[tauri::command]
+pub async fn get_system_appearance() -> AppResult<SystemAppearanceDto> {
+    tauri::async_runtime::spawn_blocking(get_system_appearance_sync)
+        .await
+        .map_err(|e| AppError::Invalid(format!("worker join failed: {e}")))?
+}
+
+#[tauri::command]
 pub fn get_monitors() -> AppResult<Vec<MonitorSnapshotDto>> {
     read_monitors_internal()
 }
 
-#[tauri::command]
-pub fn capture_blurred_wallpaper(
+fn capture_blurred_wallpaper_sync(
     monitor_index: u32,
     blur_radius: f32,
 ) -> AppResult<BlurredWallpaperDto> {
@@ -267,6 +272,18 @@ pub fn capture_blurred_wallpaper(
         elapsed_ms,
         data_url: format!("data:image/png;base64,{b64}"),
     })
+}
+
+#[tauri::command]
+pub async fn capture_blurred_wallpaper(
+    monitor_index: u32,
+    blur_radius: f32,
+) -> AppResult<BlurredWallpaperDto> {
+    tauri::async_runtime::spawn_blocking(move || {
+        capture_blurred_wallpaper_sync(monitor_index, blur_radius)
+    })
+    .await
+    .map_err(|e| AppError::Invalid(format!("worker join failed: {e}")))?
 }
 
 static BLUR_IDLE_GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -314,7 +331,7 @@ pub fn set_window_click_through_rects(
 }
 
 #[tauri::command]
-pub fn sync_window_backdrop_blur(
+pub async fn sync_window_backdrop_blur(
     app: AppHandle,
     window_label: String,
     spec: BackdropBlurSpecDto,
@@ -629,9 +646,8 @@ fn extract_icon_with_meta_cstr(
     }
 }
 
-#[tauri::command]
-pub fn enumerate_windows(
-    state: tauri::State<'_, AppState>,
+pub(crate) fn enumerate_windows_sync(
+    icon_cache_dir: &Path,
     extract_icons: bool,
 ) -> AppResult<Vec<TrackedWindowDto>> {
     let mut ptr: *mut ffi::GgWindowInfo = std::ptr::null_mut();
@@ -640,8 +656,8 @@ pub fn enumerate_windows(
     let res = unsafe { ffi::gg_enumerate_windows(&mut ptr, &mut count) };
     ffi::check_result(res)?;
 
-    let _ = std::fs::create_dir_all(&state.icon_cache_dir);
-    let cache_dir_c = ffi::to_cstring(&state.icon_cache_dir.to_string_lossy())?;
+    let _ = std::fs::create_dir_all(icon_cache_dir);
+    let cache_dir_c = ffi::to_cstring(&icon_cache_dir.to_string_lossy())?;
     let mut out = Vec::with_capacity(count as usize);
 
     if !ptr.is_null() && count > 0 {
@@ -676,6 +692,19 @@ pub fn enumerate_windows(
     }
 
     Ok(out)
+}
+
+#[tauri::command]
+pub async fn enumerate_windows(
+    state: tauri::State<'_, AppState>,
+    extract_icons: bool,
+) -> AppResult<Vec<TrackedWindowDto>> {
+    let icon_cache_dir = state.icon_cache_dir.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        enumerate_windows_sync(&icon_cache_dir, extract_icons)
+    })
+    .await
+    .map_err(|e| AppError::Invalid(format!("worker join failed: {e}")))?
 }
 
 #[tauri::command]
@@ -888,15 +917,72 @@ pub(crate) fn normalize_and_migrate_dock_config(parsed: &mut DockPersistedConfig
     false
 }
 
-#[tauri::command]
-pub fn load_dock_config(state: tauri::State<'_, AppState>) -> AppResult<DockPersistedConfigDto> {
-    let config_path = state.app_data_dir.join("dock.json");
+pub(crate) fn read_persisted_dock_settings_fast(app_data_dir: &Path) -> DockSettingsStateDto {
+    let config_path = app_data_dir.join("dock.json");
+    if config_path.exists() {
+        if let Ok(raw) = std::fs::read(&config_path) {
+            if let Ok(mut parsed) = serde_json::from_slice::<DockPersistedConfigDto>(&raw) {
+                let _ = normalize_and_migrate_dock_config(&mut parsed);
+                return parsed.settings;
+            }
+        }
+    }
+    DockSettingsStateDto::default()
+}
+
+pub(crate) fn compute_dock_overlay_bounds(
+    mon: &MonitorSnapshotDto,
+    settings: &DockSettingsStateDto,
+) -> (i32, i32, i32, i32) {
+    let scale = ((mon.dpi_x.max(96) as f64) / 96.0).max(1.0);
+    let icon_size = settings.icon_size.clamp(16.0, 128.0);
+    let thick_logical = icon_size + 24.0;
+    let peak_logical = if settings.magnification_enabled {
+        settings.magnified_size.clamp(icon_size, 128.0)
+    } else {
+        icon_size
+    };
+    let arch_lift_logical = if settings.magnification_enabled {
+        (peak_logical - icon_size).max(0.0) * 0.62
+    } else {
+        0.0
+    };
+    let mag_headroom_logical = peak_logical + arch_lift_logical + 80.0;
+    let total_depth_px = ((thick_logical + mag_headroom_logical) * scale).round() as i32;
+
+    match settings.position.as_str() {
+        "left" => (
+            mon.left,
+            mon.top,
+            total_depth_px.max(64),
+            (mon.bottom - mon.top).max(48),
+        ),
+        "right" => (
+            (mon.right - total_depth_px).max(mon.left),
+            mon.top,
+            total_depth_px.max(64),
+            (mon.bottom - mon.top).max(48),
+        ),
+        _ => (
+            mon.left,
+            (mon.bottom - total_depth_px).max(mon.top),
+            (mon.right - mon.left).max(64),
+            total_depth_px.max(48),
+        ),
+    }
+}
+
+fn load_dock_config_sync(
+    app_data_dir: &Path,
+    icon_cache_dir: &Path,
+) -> AppResult<DockPersistedConfigDto> {
+    let config_path = app_data_dir.join("dock.json");
     if config_path.exists() {
         if let Ok(raw) = std::fs::read(&config_path) {
             if let Ok(mut parsed) = serde_json::from_slice::<DockPersistedConfigDto>(&raw) {
                 let migrated = normalize_and_migrate_dock_config(&mut parsed);
-                let _ = std::fs::create_dir_all(&state.icon_cache_dir);
-                if let Ok(cache_dir_c) = ffi::to_cstring(&state.icon_cache_dir.to_string_lossy()) {
+                let _ = std::fs::create_dir_all(icon_cache_dir);
+                if let Ok(cache_dir_c) = ffi::to_cstring(&icon_cache_dir.to_string_lossy()) {
                     for pin in &mut parsed.pinned_apps {
                         if pin.icon_data_url.is_none()
                             && pin.icon_key.is_none()
@@ -934,9 +1020,22 @@ pub fn load_dock_config(state: tauri::State<'_, AppState>) -> AppResult<DockPers
         }
     }
 
-    let seeded = seed_initial_dock_config(&state.icon_cache_dir);
+    let seeded = seed_initial_dock_config(icon_cache_dir);
     let _ = write_dock_config_atomic(&config_path, &seeded);
     Ok(seeded)
+}
+
+#[tauri::command]
+pub async fn load_dock_config(
+    state: tauri::State<'_, AppState>,
+) -> AppResult<DockPersistedConfigDto> {
+    let app_data_dir = state.app_data_dir.clone();
+    let icon_cache_dir = state.icon_cache_dir.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        load_dock_config_sync(&app_data_dir, &icon_cache_dir)
+    })
+    .await
+    .map_err(|e| AppError::Invalid(format!("worker join failed: {e}")))?
 }
 
 #[tauri::command]
@@ -951,8 +1050,7 @@ pub fn save_dock_config(
     Ok(())
 }
 
-#[tauri::command]
-pub fn enumerate_background_apps() -> AppResult<Vec<BackgroundAppProcessDto>> {
+pub(crate) fn enumerate_background_apps_sync() -> AppResult<Vec<BackgroundAppProcessDto>> {
     let mut ptr: *mut ffi::GgBackgroundApp = std::ptr::null_mut();
     let mut count: u32 = 0;
     // SAFETY: Valid out pointers; freed via `gg_free_background_apps`.
@@ -974,6 +1072,13 @@ pub fn enumerate_background_apps() -> AppResult<Vec<BackgroundAppProcessDto>> {
         unsafe { ffi::gg_free_background_apps(ptr) };
     }
     Ok(out)
+}
+
+#[tauri::command]
+pub async fn enumerate_background_apps() -> AppResult<Vec<BackgroundAppProcessDto>> {
+    tauri::async_runtime::spawn_blocking(enumerate_background_apps_sync)
+        .await
+        .map_err(|e| AppError::Invalid(format!("worker join failed: {e}")))?
 }
 
 #[tauri::command]
@@ -1239,7 +1344,7 @@ pub fn ensure_dock_overlay_window_internal(
                 WebviewUrl::App("index.html?window=dock".into()),
             )
             .title("GGShell Dock")
-            .inner_size(400.0, 140.0)
+            .inner_size(safe_w as f64, safe_h as f64)
             .resizable(false)
             .transparent(true)
             .decorations(false)
@@ -1555,20 +1660,33 @@ pub fn dispatch_dock_menu_action(
     Ok(())
 }
 
-#[tauri::command]
-pub fn resolve_icon_preview(
-    state: tauri::State<'_, AppState>,
-    exe_path: String,
-    aumid: String,
+fn resolve_icon_preview_sync(
+    icon_cache_dir: &Path,
+    exe_path: &str,
+    aumid: &str,
 ) -> AppResult<ResolvedIconPreviewDto> {
-    let _ = std::fs::create_dir_all(&state.icon_cache_dir);
-    let cache_dir_c = ffi::to_cstring(&state.icon_cache_dir.to_string_lossy())?;
+    let _ = std::fs::create_dir_all(icon_cache_dir);
+    let cache_dir_c = ffi::to_cstring(&icon_cache_dir.to_string_lossy())?;
     let (icon_data_url, icon_full_bleed) =
-        extract_icon_with_meta_cstr(&aumid, &exe_path, &cache_dir_c);
+        extract_icon_with_meta_cstr(aumid, exe_path, &cache_dir_c);
     Ok(ResolvedIconPreviewDto {
         icon_data_url,
         icon_full_bleed,
     })
+}
+
+#[tauri::command]
+pub async fn resolve_icon_preview(
+    state: tauri::State<'_, AppState>,
+    exe_path: String,
+    aumid: String,
+) -> AppResult<ResolvedIconPreviewDto> {
+    let icon_cache_dir = state.icon_cache_dir.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        resolve_icon_preview_sync(&icon_cache_dir, &exe_path, &aumid)
+    })
+    .await
+    .map_err(|e| AppError::Invalid(format!("worker join failed: {e}")))?
 }
 
 #[cfg(test)]
@@ -1711,6 +1829,25 @@ mod tests {
     }
 
     #[test]
+    fn compute_dock_overlay_bounds_matches_frontend_arch_lift_math() {
+        let mon100 = sample_monitor(96);
+        let defaults = DockSettingsStateDto::default();
+        let (l, t, w, h) = compute_dock_overlay_bounds(&mon100, &defaults);
+        // 64 + 24 + 104 + (40 * 0.62 = 24.8) + 80 = 296.8 -> 297 px
+        assert_eq!((l, t, w, h), (0, 1080 - 297, 1920, 297));
+
+        let mon200 = MonitorSnapshotDto {
+            right: 3840,
+            bottom: 2160,
+            work_right: 3840,
+            work_bottom: 2160,
+            ..sample_monitor(192)
+        };
+        let (l2, t2, w2, h2) = compute_dock_overlay_bounds(&mon200, &defaults);
+        assert_eq!((l2, t2, w2, h2), (0, 2160 - 594, 3840, 594));
+    }
+
+    #[test]
     fn native_win32_dock_helpers_execute_cleanly() {
         let icon_dir =
             std::env::temp_dir().join(format!("ggshell-icons-test-{}", std::process::id()));
@@ -1722,7 +1859,7 @@ mod tests {
                 assert!(url.starts_with("data:image/png;base64,"));
             }
         }
-        let bg = enumerate_background_apps().expect("background enumeration works");
+        let bg = enumerate_background_apps_sync().expect("background enumeration works");
         let _bg_count = bg.len();
         let cursor = get_cursor_and_modifiers().expect("cursor query works");
         assert!(cursor.screen_x > -32768 && cursor.screen_y > -32768);

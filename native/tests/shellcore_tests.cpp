@@ -1,5 +1,6 @@
 #include <gtest/gtest.h>
 #include <windows.h>
+#include <dwmapi.h>
 #include <shellcore.h>
 
 #include <atomic>
@@ -194,6 +195,266 @@ TEST(ShellCoreS2, CompanionBackdropBlurLifecycleAndInsetBounds) {
   EXPECT_EQ(active, 1);
 
   DestroyWindow(hwnd);
+}
+
+TEST(ShellCoreS2, CompanionBackdropBlurExpandsWithoutShiftingMagnifierHost) {
+  WNDCLASSEXW wc{};
+  wc.cbSize = sizeof(wc);
+  wc.lpfnWndProc = DefWindowProcW;
+  wc.hInstance = GetModuleHandleW(nullptr);
+  wc.lpszClassName = L"GGTestBlurExpandOwnerWnd";
+  RegisterClassExW(&wc);
+
+  HWND hwnd = CreateWindowExW(
+      WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+      L"GGTestBlurExpandOwnerWnd",
+      L"BlurExpandOwner",
+      WS_POPUP,
+      0,
+      900,
+      1920,
+      180,
+      nullptr,
+      nullptr,
+      GetModuleHandleW(nullptr),
+      nullptr);
+  ASSERT_NE(hwnd, nullptr);
+  ASSERT_EQ(gg_make_window_non_activating(reinterpret_cast<intptr_t>(hwnd), 1).code, 0);
+  ASSERT_EQ(gg_position_window(reinterpret_cast<intptr_t>(hwnd), 0, 900, 1920, 180, 1, 1).code, 0);
+
+  // Rest capsule: (760, 990, 391, 83)
+  ASSERT_EQ(
+      gg_sync_window_backdrop_blur(reinterpret_cast<intptr_t>(hwnd), 1, 760, 990, 391, 83, 25, 12.5f, 1.1f).code,
+      0);
+
+  uint8_t active = 0;
+  int32_t b_left = 0, b_top = 0, b_width = 0, b_height = 0;
+  float b_sigma = 0.0f;
+  ASSERT_EQ(gg_get_window_backdrop_blur_state(
+                reinterpret_cast<intptr_t>(hwnd), &active, &b_left, &b_top, &b_width, &b_height, &b_sigma)
+                .code,
+            0);
+  ASSERT_EQ(active, 1);
+  EXPECT_EQ(b_left, 761);
+  EXPECT_EQ(b_top, 991);
+  EXPECT_EQ(b_width, 389);
+  EXPECT_EQ(b_height, 81);
+
+  HWND blur_hwnd = nullptr;
+  for (HWND cur = GetWindow(hwnd, GW_HWNDNEXT); cur != nullptr; cur = GetWindow(cur, GW_HWNDNEXT)) {
+    wchar_t cls[64]{};
+    GetClassNameW(cur, cls, 64);
+    if (wcscmp(cls, L"GGShellBackdropBlurWnd") == 0 && IsWindowVisible(cur)) {
+      blur_hwnd = cur;
+      break;
+    }
+  }
+  ASSERT_NE(blur_hwnd, nullptr);
+
+  RECT initial_wnd_rc{};
+  ASSERT_TRUE(GetWindowRect(blur_hwnd, &initial_wnd_rc));
+
+  // Expanded capsule during hover magnification: (-34px left, +68px width -> 726..1185)
+  ASSERT_EQ(
+      gg_sync_window_backdrop_blur(reinterpret_cast<intptr_t>(hwnd), 1, 726, 990, 459, 83, 25, 12.5f, 1.1f).code,
+      0);
+  ASSERT_EQ(gg_get_window_backdrop_blur_state(
+                reinterpret_cast<intptr_t>(hwnd), &active, &b_left, &b_top, &b_width, &b_height, &b_sigma)
+                .code,
+            0);
+  ASSERT_EQ(active, 1);
+  EXPECT_EQ(b_left, 727);
+  EXPECT_EQ(b_width, 457);
+
+  RECT expanded_wnd_rc{};
+  ASSERT_TRUE(GetWindowRect(blur_hwnd, &expanded_wnd_rc));
+  EXPECT_EQ(expanded_wnd_rc.left, initial_wnd_rc.left);
+  EXPECT_EQ(expanded_wnd_rc.right, initial_wnd_rc.right);
+
+  RECT rgn_rc{};
+  ASSERT_NE(GetWindowRgnBox(blur_hwnd, &rgn_rc), ERROR);
+  EXPECT_EQ(expanded_wnd_rc.left + rgn_rc.left, 727);
+  EXPECT_GE(expanded_wnd_rc.left + rgn_rc.right, 727 + 457);
+
+  DestroyWindow(hwnd);
+}
+
+TEST(ShellCoreS2, CompanionBackdropBlurExpandsRightEdgeImmediatelyOnScreen) {
+  auto stripe_wnd_proc = +[](HWND wnd, UINT msg, WPARAM wp, LPARAM lp) -> LRESULT {
+    if (msg == WM_PAINT) {
+      PAINTSTRUCT ps{};
+      HDC dc = BeginPaint(wnd, &ps);
+      RECT rc{};
+      GetClientRect(wnd, &rc);
+      HBRUSH black = static_cast<HBRUSH>(GetStockObject(BLACK_BRUSH));
+      HBRUSH white = static_cast<HBRUSH>(GetStockObject(WHITE_BRUSH));
+      for (LONG x = 0; x < rc.right; x += 4) {
+        RECT bar{x, 0, (std::min)(rc.right, x + 4), rc.bottom};
+        FillRect(dc, &bar, ((x / 4) % 2 == 0) ? black : white);
+      }
+      EndPaint(wnd, &ps);
+      return 0;
+    }
+    return DefWindowProcW(wnd, msg, wp, lp);
+  };
+
+  WNDCLASSEXW bg_wc{};
+  bg_wc.cbSize = sizeof(bg_wc);
+  bg_wc.lpfnWndProc = stripe_wnd_proc;
+  bg_wc.hInstance = GetModuleHandleW(nullptr);
+  bg_wc.lpszClassName = L"GGTestStripeBgWnd";
+  RegisterClassExW(&bg_wc);
+
+  WNDCLASSEXW own_wc{};
+  own_wc.cbSize = sizeof(own_wc);
+  own_wc.lpfnWndProc = DefWindowProcW;
+  own_wc.hInstance = GetModuleHandleW(nullptr);
+  own_wc.lpszClassName = L"GGTestBlurPixelOwnerWnd";
+  RegisterClassExW(&own_wc);
+
+  HWND bg_hwnd = CreateWindowExW(
+      WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+      L"GGTestStripeBgWnd",
+      L"",
+      WS_POPUP | WS_VISIBLE,
+      150,
+      200,
+      560,
+      140,
+      nullptr,
+      nullptr,
+      GetModuleHandleW(nullptr),
+      nullptr);
+  ASSERT_NE(bg_hwnd, nullptr);
+
+  HWND owner = CreateWindowExW(
+      WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_LAYERED,
+      L"GGTestBlurPixelOwnerWnd",
+      L"",
+      WS_POPUP | WS_VISIBLE,
+      130,
+      160,
+      600,
+      200,
+      nullptr,
+      nullptr,
+      GetModuleHandleW(nullptr),
+      nullptr);
+  ASSERT_NE(owner, nullptr);
+  SetLayeredWindowAttributes(owner, 0, 0, LWA_ALPHA);
+  ASSERT_EQ(gg_make_window_non_activating(reinterpret_cast<intptr_t>(owner), 1).code, 0);
+  ASSERT_EQ(gg_position_window(reinterpret_cast<intptr_t>(owner), 130, 160, 600, 200, 1, 1).code, 0);
+
+  auto pump_and_flush = []() {
+    MSG m{};
+    while (PeekMessageW(&m, nullptr, 0, 0, PM_REMOVE)) {
+      TranslateMessage(&m);
+      DispatchMessageW(&m);
+    }
+    DwmFlush();
+  };
+
+  auto measure_lum_range = [](int x_start, int x_end, int y) -> int {
+    const int width = x_end - x_start + 1;
+    HDC screen_dc = GetDC(nullptr);
+    HDC mem_dc = CreateCompatibleDC(screen_dc);
+    BITMAPINFO bmi{};
+    bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    bmi.bmiHeader.biWidth = width;
+    bmi.bmiHeader.biHeight = -1;
+    bmi.bmiHeader.biPlanes = 1;
+    bmi.bmiHeader.biBitCount = 32;
+    bmi.bmiHeader.biCompression = BI_RGB;
+    void* bits = nullptr;
+    HBITMAP dib = CreateDIBSection(screen_dc, &bmi, DIB_RGB_COLORS, &bits, nullptr, 0);
+    if (!dib || !bits) {
+      if (mem_dc) DeleteDC(mem_dc);
+      if (screen_dc) ReleaseDC(nullptr, screen_dc);
+      return -1;
+    }
+    HGDIOBJ old_obj = SelectObject(mem_dc, dib);
+    const BOOL ok = BitBlt(mem_dc, 0, 0, width, 1, screen_dc, x_start, y, SRCCOPY | CAPTUREBLT);
+    const auto* px = static_cast<const uint8_t*>(bits);
+    int min_lum = 255;
+    int max_lum = 0;
+    for (int i = 0; i < width; ++i) {
+      int lum = (px[i * 4 + 2] + px[i * 4 + 1] + px[i * 4 + 0]) / 3;
+      min_lum = (std::min)(min_lum, lum);
+      max_lum = (std::max)(max_lum, lum);
+    }
+    SelectObject(mem_dc, old_obj);
+    DeleteObject(dib);
+    DeleteDC(mem_dc);
+    ReleaseDC(nullptr, screen_dc);
+    return ok ? (max_lum - min_lum) : -1;
+  };
+
+  InvalidateRect(bg_hwnd, nullptr, FALSE);
+  UpdateWindow(bg_hwnd);
+  pump_and_flush();
+  pump_and_flush();
+
+  // Rest capsule [214..605]; sample x=610..624 (outside right edge, sharp 4px stripes)
+  ASSERT_EQ(
+      gg_sync_window_backdrop_blur(reinterpret_cast<intptr_t>(owner), 1, 214, 230, 391, 83, 12, 12.5f, 1.0f).code,
+      0);
+  uint8_t active = 0;
+  int32_t bl = 0, bt = 0, bw = 0, bh = 0;
+  float bs = 0.0f;
+  ASSERT_EQ(
+      gg_get_window_backdrop_blur_state(reinterpret_cast<intptr_t>(owner), &active, &bl, &bt, &bw, &bh, &bs).code,
+      0);
+  ASSERT_EQ(active, 1);
+  pump_and_flush();
+  pump_and_flush();
+
+  const int pre_expand_range = measure_lum_range(610, 624, 271);
+
+  // Expanded capsule [182..637]; verify synchronized HRGN, stationary mag_hwnd, clean update rect,
+  // and (when desktop BitBlt is available) immediate blurred pixels in the newly exposed right zone.
+  ASSERT_EQ(
+      gg_sync_window_backdrop_blur(reinterpret_cast<intptr_t>(owner), 1, 182, 230, 455, 83, 12, 12.5f, 1.0f).code,
+      0);
+  ASSERT_EQ(
+      gg_get_window_backdrop_blur_state(reinterpret_cast<intptr_t>(owner), &active, &bl, &bt, &bw, &bh, &bs).code,
+      0);
+  ASSERT_EQ(active, 1);
+  EXPECT_EQ(bl, 183);
+  EXPECT_EQ(bw, 453);
+  pump_and_flush();
+  pump_and_flush();
+
+  HWND blur_hwnd = nullptr;
+  for (HWND cur = GetWindow(owner, GW_HWNDNEXT); cur != nullptr; cur = GetWindow(cur, GW_HWNDNEXT)) {
+    wchar_t cls[64]{};
+    GetClassNameW(cur, cls, 64);
+    if (wcscmp(cls, L"GGShellBackdropBlurWnd") == 0 && IsWindowVisible(cur)) {
+      blur_hwnd = cur;
+      break;
+    }
+  }
+  ASSERT_NE(blur_hwnd, nullptr);
+  RECT blur_rc{};
+  ASSERT_TRUE(GetWindowRect(blur_hwnd, &blur_rc));
+  RECT rgn_rc{};
+  ASSERT_NE(GetWindowRgnBox(blur_hwnd, &rgn_rc), ERROR);
+  EXPECT_EQ(blur_rc.left + rgn_rc.left, 183);
+  EXPECT_GE(blur_rc.left + rgn_rc.right, 183 + 453);
+
+  HWND mag_hwnd = FindWindowExW(blur_hwnd, nullptr, L"Magnifier", nullptr);
+  ASSERT_NE(mag_hwnd, nullptr);
+  EXPECT_TRUE(IsWindowVisible(mag_hwnd));
+  EXPECT_FALSE(GetUpdateRect(mag_hwnd, nullptr, FALSE));
+
+  if (pre_expand_range >= 0) {
+    EXPECT_GT(pre_expand_range, 150);
+    const int post_expand_range = measure_lum_range(610, 624, 271);
+    EXPECT_GE(post_expand_range, 0);
+    EXPECT_LT(post_expand_range, 80);
+  }
+
+  DestroyWindow(owner);
+  DestroyWindow(bg_hwnd);
 }
 
 TEST(ShellCoreS1, ScreenRectCaptureReturnsValidPngOrGracefulError) {

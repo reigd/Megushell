@@ -259,15 +259,14 @@ fn apply_launch_intent(app: &tauri::AppHandle, intent: &LaunchIntent, flag_file:
             let _ = existing.show();
         } else if let Ok(mons) = commands::get_monitors() {
             if let Some(primary) = mons.iter().find(|m| m.is_primary).or_else(|| mons.first()) {
-                let scale = (primary.dpi_x.max(96) as f64) / 96.0;
-                let depth = (240.0 * scale).round() as i32;
+                let dock_settings = {
+                    let state = app.state::<AppState>();
+                    commands::read_persisted_dock_settings_fast(&state.app_data_dir)
+                };
+                let (left, top, width, height) =
+                    commands::compute_dock_overlay_bounds(primary, &dock_settings);
                 let _ = commands::ensure_dock_overlay_window_internal(
-                    app,
-                    true,
-                    primary.left,
-                    (primary.bottom - depth).max(primary.top),
-                    (primary.right - primary.left).max(64),
-                    depth,
+                    app, true, left, top, width, height,
                 );
             }
         }

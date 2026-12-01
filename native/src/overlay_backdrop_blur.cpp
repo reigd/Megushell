@@ -239,10 +239,14 @@ struct BlurCompanionEntry {
   wuc::CompositionEffectBrush brush{nullptr};
 
   bool active = false;
+  int32_t alloc_x = 0;
+  int32_t alloc_y = 0;
+  int32_t alloc_w = 0;
+  int32_t alloc_h = 0;
   int32_t applied_x = 0;
   int32_t applied_y = 0;
-  int32_t applied_w = 0;
-  int32_t applied_h = 0;
+  int32_t applied_w = -1;
+  int32_t applied_h = -1;
   int32_t applied_r = -1;
   float applied_sigma = -1.0f;
   float applied_sat = -1.0f;
@@ -263,7 +267,9 @@ struct BackdropBlurRuntime {
   std::unordered_map<HWND, DesiredBlurSpec> desired_specs;
   std::unordered_map<HWND, AppliedBlurSnapshot> applied_snapshots;
   std::unordered_map<HWND, BlurCompanionEntry> companions;
-  std::atomic<bool> sync_pending{false};
+  uint64_t requested_sync_gen = 0;
+  uint64_t completed_sync_gen = 0;
+  std::atomic<bool> sync_msg_queued{false};
   std::atomic<ULONGLONG> last_activity_ms{0};
   UINT current_timer_ms = 0;
 
@@ -320,6 +326,51 @@ void compute_inset_rect(
   }
 }
 
+void compute_companion_alloc_bounds(
+    const DesiredBlurSpec& spec,
+    int32_t bx,
+    int32_t by,
+    int32_t bw,
+    int32_t bh,
+    int32_t& out_ax,
+    int32_t& out_ay,
+    int32_t& out_aw,
+    int32_t& out_ah) noexcept {
+  if (spec.radius_px <= 0) {
+    out_ax = bx;
+    out_ay = by;
+    out_aw = bw;
+    out_ah = bh;
+    return;
+  }
+
+  const POINT center_pt{bx + bw / 2, by + bh / 2};
+  HMONITOR hmon = MonitorFromPoint(center_pt, MONITOR_DEFAULTTONEAREST);
+  MONITORINFO mi{};
+  mi.cbSize = sizeof(mi);
+  if (!hmon || !GetMonitorInfoW(hmon, &mi)) {
+    out_ax = bx - 64;
+    out_ay = by - 16;
+    out_aw = bw + 128;
+    out_ah = bh + 32;
+    return;
+  }
+
+  if (bw >= bh) {
+    out_ax = (std::min)(bx - 64, static_cast<int32_t>(mi.rcMonitor.left));
+    const int32_t right = (std::max)(bx + bw + 64, static_cast<int32_t>(mi.rcMonitor.right));
+    out_aw = (std::max)(bw, right - out_ax);
+    out_ay = by - 16;
+    out_ah = bh + 32;
+  } else {
+    out_ay = (std::min)(by - 64, static_cast<int32_t>(mi.rcMonitor.top));
+    const int32_t bottom = (std::max)(by + bh + 64, static_cast<int32_t>(mi.rcMonitor.bottom));
+    out_ah = (std::max)(bh, bottom - out_ay);
+    out_ax = bx - 16;
+    out_aw = bw + 32;
+  }
+}
+
 std::vector<HWND> build_exclude_list(const BackdropBlurRuntime& rt) {
   std::vector<HWND> hwnds;
   gg::collect_overlay_hwnds(hwnds);
@@ -346,10 +397,10 @@ void refresh_magnifier_source(BlurCompanionEntry& comp, const std::vector<HWND>&
   }
 
   RECT src{
-      comp.applied_x,
-      comp.applied_y,
-      comp.applied_x + comp.applied_w,
-      comp.applied_y + comp.applied_h,
+      comp.alloc_x,
+      comp.alloc_y,
+      comp.alloc_x + comp.alloc_w,
+      comp.alloc_y + comp.alloc_h,
   };
   MagSetWindowSource(comp.mag_hwnd, src);
 }
@@ -363,6 +414,13 @@ void hide_companion(BlurCompanionEntry& comp) {
 
 void destroy_companion(BlurCompanionEntry& comp) {
   comp.active = false;
+  comp.alloc_x = 0;
+  comp.alloc_y = 0;
+  comp.alloc_w = 0;
+  comp.alloc_h = 0;
+  comp.applied_w = -1;
+  comp.applied_h = -1;
+  comp.applied_r = -1;
   if (comp.visual) {
     comp.visual.Clip(nullptr);
     comp.visual.Brush(nullptr);
@@ -384,7 +442,13 @@ void destroy_companion(BlurCompanionEntry& comp) {
   }
 }
 
-bool ensure_companion_created(BackdropBlurRuntime& rt, BlurCompanionEntry& comp, int32_t w, int32_t h) {
+bool ensure_companion_created(
+    BackdropBlurRuntime& rt,
+    BlurCompanionEntry& comp,
+    int32_t ax,
+    int32_t ay,
+    int32_t aw,
+    int32_t ah) {
   if (comp.blur_hwnd && IsWindow(comp.blur_hwnd) && comp.mag_hwnd && IsWindow(comp.mag_hwnd) && comp.target) {
     return true;
   }
@@ -396,10 +460,10 @@ bool ensure_companion_created(BackdropBlurRuntime& rt, BlurCompanionEntry& comp,
       kBlurCompanionClassName,
       L"",
       WS_POPUP | WS_CLIPCHILDREN,
-      0,
-      0,
-      w,
-      h,
+      ax,
+      ay,
+      aw,
+      ah,
       nullptr,
       nullptr,
       hinst,
@@ -419,8 +483,8 @@ bool ensure_companion_created(BackdropBlurRuntime& rt, BlurCompanionEntry& comp,
       WS_CHILD | WS_VISIBLE,
       0,
       0,
-      w,
-      h,
+      aw,
+      ah,
       blur_hwnd,
       nullptr,
       hinst,
@@ -452,11 +516,11 @@ bool ensure_companion_created(BackdropBlurRuntime& rt, BlurCompanionEntry& comp,
     brush.SetSourceParameter(L"Backdrop", rt.backdrop_brush);
 
     auto clip_geom = rt.compositor.CreateRoundedRectangleGeometry();
-    clip_geom.Size({static_cast<float>(w), static_cast<float>(h)});
+    clip_geom.Size({static_cast<float>(aw), static_cast<float>(ah)});
     auto clip = rt.compositor.CreateGeometricClip(clip_geom);
 
     auto visual = rt.compositor.CreateSpriteVisual();
-    visual.Size({static_cast<float>(w), static_cast<float>(h)});
+    visual.Size({static_cast<float>(aw), static_cast<float>(ah)});
     visual.Brush(brush);
     visual.Clip(clip);
     target.Root(visual);
@@ -467,6 +531,13 @@ bool ensure_companion_created(BackdropBlurRuntime& rt, BlurCompanionEntry& comp,
     comp.visual = std::move(visual);
     comp.clip_geom = std::move(clip_geom);
     comp.brush = std::move(brush);
+    comp.alloc_x = ax;
+    comp.alloc_y = ay;
+    comp.alloc_w = aw;
+    comp.alloc_h = ah;
+    comp.applied_w = -1;
+    comp.applied_h = -1;
+    comp.applied_r = -1;
     return true;
   } catch (...) {
     DestroyWindow(blur_hwnd);
@@ -501,14 +572,25 @@ void update_adaptive_timer_locked(BackdropBlurRuntime& rt) {
 }
 
 void process_sync_on_worker(BackdropBlurRuntime& rt) {
+  // Clear queued flag BEFORE copying specs_copy so any concurrent enqueue
+  // after this read will post a fresh WM_GG_BLUR_SYNC wake-up.
+  rt.sync_msg_queued.store(false, std::memory_order_release);
+
+  uint64_t target_gen = 0;
   std::unordered_map<HWND, DesiredBlurSpec> specs_copy;
   {
     std::lock_guard<std::mutex> lk(rt.mtx);
     specs_copy = rt.desired_specs;
-    rt.sync_pending.store(false, std::memory_order_release);
+    target_gen = rt.requested_sync_gen;
   }
 
   if (rt.init_failed || !rt.mag_initialized || !rt.compositor || !rt.effect_factory) {
+    {
+      std::lock_guard<std::mutex> lk(rt.mtx);
+      if (target_gen > rt.completed_sync_gen) {
+        rt.completed_sync_gen = target_gen;
+      }
+    }
     rt.sync_cv.notify_all();
     return;
   }
@@ -537,25 +619,40 @@ void process_sync_on_worker(BackdropBlurRuntime& rt) {
     int32_t bx = 0, by = 0, bw = 0, bh = 0, br = 0;
     compute_inset_rect(spec, bx, by, bw, bh, br);
 
-    if (!ensure_companion_created(rt, comp, bw, bh)) {
-      hide_companion(comp);
-      continue;
+    const bool fits_alloc =
+        comp.blur_hwnd && IsWindow(comp.blur_hwnd) && comp.mag_hwnd && IsWindow(comp.mag_hwnd) && comp.target &&
+        bx >= comp.alloc_x && by >= comp.alloc_y &&
+        bx + bw <= comp.alloc_x + comp.alloc_w &&
+        by + bh <= comp.alloc_y + comp.alloc_h;
+    if (!fits_alloc) {
+      destroy_companion(comp);
+      int32_t ax = 0, ay = 0, aw = 0, ah = 0;
+      compute_companion_alloc_bounds(spec, bx, by, bw, bh, ax, ay, aw, ah);
+      if (!ensure_companion_created(rt, comp, ax, ay, aw, ah)) {
+        hide_companion(comp);
+        continue;
+      }
     }
 
     const bool size_changed = comp.applied_w != bw || comp.applied_h != bh;
     const bool pos_changed = comp.applied_x != bx || comp.applied_y != by;
     const bool radius_changed = comp.applied_r != br;
     const bool was_inactive = !comp.active;
+    const bool region_changed = pos_changed || size_changed || radius_changed || was_inactive;
 
-    if (size_changed) {
-      SetWindowPos(comp.mag_hwnd, nullptr, 0, 0, bw, bh, SWP_NOZORDER | SWP_NOACTIVATE);
-      comp.visual.Size({static_cast<float>(bw), static_cast<float>(bh)});
+    if (region_changed) {
+      const int32_t rel_x = bx - comp.alloc_x;
+      const int32_t rel_y = by - comp.alloc_y;
+      comp.clip_geom.Offset({static_cast<float>(rel_x), static_cast<float>(rel_y)});
       comp.clip_geom.Size({static_cast<float>(bw), static_cast<float>(bh)});
-    }
-    if (size_changed || radius_changed) {
       comp.clip_geom.CornerRadius({static_cast<float>(br), static_cast<float>(br)});
       if (br > 0) {
-        HRGN rgn = CreateRoundRectRgn(0, 0, bw + 1, bh + 1, br * 2, br * 2);
+        HRGN rgn = CreateRoundRectRgn(rel_x, rel_y, rel_x + bw + 1, rel_y + bh + 1, br * 2, br * 2);
+        if (!SetWindowRgn(comp.blur_hwnd, rgn, TRUE)) {
+          DeleteObject(rgn);
+        }
+      } else if (bw < comp.alloc_w || bh < comp.alloc_h || rel_x != 0 || rel_y != 0) {
+        HRGN rgn = CreateRectRgn(rel_x, rel_y, rel_x + bw, rel_y + bh);
         if (!SetWindowRgn(comp.blur_hwnd, rgn, TRUE)) {
           DeleteObject(rgn);
         }
@@ -580,12 +677,22 @@ void process_sync_on_worker(BackdropBlurRuntime& rt) {
     comp.applied_r = br;
     comp.active = true;
 
-    if (pos_changed || size_changed || was_inactive) {
-      UINT swp_flags = SWP_NOACTIVATE | SWP_SHOWWINDOW;
-      // Place companion blur window directly behind owner_hwnd in Z-order.
-      SetWindowPos(comp.blur_hwnd, owner, bx, by, bw, bh, swp_flags);
-    } else if (GetWindow(owner, GW_HWNDNEXT) != comp.blur_hwnd) {
-      SetWindowPos(comp.blur_hwnd, owner, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+    const bool need_z = GetWindow(owner, GW_HWNDNEXT) != comp.blur_hwnd;
+    if (was_inactive) {
+      // Show stationary full-span companion blur window directly behind owner_hwnd in Z-order.
+      SetWindowPos(
+          comp.blur_hwnd,
+          owner,
+          comp.alloc_x,
+          comp.alloc_y,
+          comp.alloc_w,
+          comp.alloc_h,
+          SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_FRAMECHANGED);
+    } else if (region_changed || need_z) {
+      UINT swp_flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
+      if (region_changed) swp_flags |= SWP_FRAMECHANGED;
+      if (!need_z) swp_flags |= SWP_NOZORDER;
+      SetWindowPos(comp.blur_hwnd, need_z ? owner : nullptr, 0, 0, 0, 0, swp_flags);
     }
     changed_owners.push_back(owner);
   }
@@ -596,6 +703,13 @@ void process_sync_on_worker(BackdropBlurRuntime& rt) {
       auto it = rt.companions.find(owner);
       if (it != rt.companions.end() && it->second.active) {
         refresh_magnifier_source(it->second, exclude_list);
+        if (it->second.mag_hwnd && IsWindow(it->second.mag_hwnd)) {
+          RedrawWindow(
+              it->second.mag_hwnd,
+              nullptr,
+              nullptr,
+              RDW_INVALIDATE | RDW_NOERASE | RDW_UPDATENOW | RDW_ALLCHILDREN);
+        }
       }
     }
   }
@@ -611,6 +725,9 @@ void process_sync_on_worker(BackdropBlurRuntime& rt) {
           comp.applied_w,
           comp.applied_h,
           comp.applied_sigma};
+    }
+    if (target_gen > rt.completed_sync_gen) {
+      rt.completed_sync_gen = target_gen;
     }
   }
 
@@ -836,7 +953,7 @@ void BackdropBlurRuntime::shutdown() {
     std::lock_guard<std::mutex> lk(mtx);
     stop_requested = true;
     desired_specs.clear();
-    sync_pending.store(false, std::memory_order_release);
+    sync_msg_queued.store(false, std::memory_order_release);
     msg_target = msg_hwnd;
     msg_hwnd = nullptr;
     if (started) {
@@ -872,13 +989,15 @@ void notify_owner_window_positioned(HWND owner_hwnd, bool visible) noexcept {
     auto it = rt.desired_specs.find(owner_hwnd);
     if (it != rt.desired_specs.end()) {
       tracked = true;
+      ++rt.requested_sync_gen;
       msg_target = rt.msg_hwnd;
     }
   }
   if (tracked && msg_target) {
     rt.last_activity_ms.store(GetTickCount64(), std::memory_order_relaxed);
-    rt.sync_pending.store(true, std::memory_order_release);
-    PostMessageW(msg_target, WM_GG_BLUR_SYNC, 0, 0);
+    if (!rt.sync_msg_queued.exchange(true, std::memory_order_acq_rel)) {
+      PostMessageW(msg_target, WM_GG_BLUR_SYNC, 0, 0);
+    }
   }
 }
 
@@ -941,11 +1060,11 @@ GgResult gg_sync_window_backdrop_blur(
       return gg::ok_result();
     }
     rt.desired_specs[owner] = spec;
-    rt.sync_pending.store(true, std::memory_order_release);
+    ++rt.requested_sync_gen;
     msg_target = rt.msg_hwnd;
   }
   rt.last_activity_ms.store(GetTickCount64(), std::memory_order_relaxed);
-  if (msg_target) {
+  if (msg_target && !rt.sync_msg_queued.exchange(true, std::memory_order_acq_rel)) {
     PostMessageW(msg_target, WM_GG_BLUR_SYNC, 0, 0);
   }
   return gg::ok_result();
@@ -980,9 +1099,10 @@ GgResult gg_get_window_backdrop_blur_state(
     return gg::ok_result();
   }
 
-  if (rt.sync_pending.load(std::memory_order_acquire)) {
-    rt.sync_cv.wait_for(lk, std::chrono::milliseconds(150), [&rt]() {
-      return !rt.sync_pending.load(std::memory_order_acquire) || rt.stop_requested;
+  const uint64_t wait_gen = rt.requested_sync_gen;
+  if (rt.completed_sync_gen < wait_gen) {
+    rt.sync_cv.wait_for(lk, std::chrono::milliseconds(500), [&rt, wait_gen]() {
+      return rt.completed_sync_gen >= wait_gen || rt.stop_requested;
     });
   }
 
