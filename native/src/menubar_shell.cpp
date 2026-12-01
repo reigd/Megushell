@@ -594,12 +594,7 @@ void query_input_source_status(
   out_name = "English";
   out_json = "[]";
 
-  HWND fg = GetForegroundWindow();
-  DWORD fg_tid = fg ? GetWindowThreadProcessId(fg, nullptr) : 0;
-  HKL active_hkl = GetKeyboardLayout(fg_tid);
-  if (!active_hkl) {
-    active_hkl = GetKeyboardLayout(0);
-  }
+  HKL active_hkl = gg::resolve_foreground_keyboard_layout();
 
   describe_hkl(active_hkl, out_code, out_name);
 
@@ -953,6 +948,54 @@ void toggle_desktop_windows() {
 
 }  // namespace
 
+namespace gg {
+
+HKL resolve_foreground_keyboard_layout(HWND* out_focus_hwnd) noexcept {
+  HWND fg = GetForegroundWindow();
+  DWORD fg_tid = fg ? GetWindowThreadProcessId(fg, nullptr) : 0;
+  HWND focus_hwnd = fg;
+  DWORD resolved_tid = fg_tid;
+
+  if (fg_tid != 0) {
+    GUITHREADINFO gti{};
+    gti.cbSize = sizeof(gti);
+    if (GetGUIThreadInfo(fg_tid, &gti)) {
+      HWND cand = gti.hwndFocus ? gti.hwndFocus : gti.hwndActive;
+      if (cand && IsWindow(cand)) {
+        focus_hwnd = cand;
+        const DWORD cand_tid = GetWindowThreadProcessId(cand, nullptr);
+        if (cand_tid != 0) {
+          resolved_tid = cand_tid;
+        }
+      }
+    }
+    if (fg && (!focus_hwnd || focus_hwnd == fg)) {
+      HWND core = FindWindowExW(fg, nullptr, L"Windows.UI.Core.CoreWindow", nullptr);
+      if (core && IsWindow(core)) {
+        const DWORD core_tid = GetWindowThreadProcessId(core, nullptr);
+        if (core_tid != 0) {
+          focus_hwnd = core;
+          resolved_tid = core_tid;
+        }
+      }
+    }
+  }
+
+  if (out_focus_hwnd) {
+    *out_focus_hwnd = focus_hwnd ? focus_hwnd : fg;
+  }
+  HKL hkl = resolved_tid ? GetKeyboardLayout(resolved_tid) : nullptr;
+  if (!hkl && fg_tid) {
+    hkl = GetKeyboardLayout(fg_tid);
+  }
+  if (!hkl) {
+    hkl = GetKeyboardLayout(0);
+  }
+  return hkl;
+}
+
+}  // namespace gg
+
 extern "C" {
 
 GgResult gg_query_system_status(GgSystemStatus* out_status) {
@@ -1119,7 +1162,25 @@ GgResult gg_set_keyboard_layout(intptr_t target_hwnd, uint64_t hkl_value) {
   const HKL hkl = reinterpret_cast<HKL>(static_cast<uintptr_t>(hkl_value));
   ActivateKeyboardLayout(hkl, KLF_SETFORPROCESS);
   if (target && IsWindow(target)) {
+    HWND focus_child = nullptr;
+    const DWORD target_tid = GetWindowThreadProcessId(target, nullptr);
+    if (target_tid != 0) {
+      GUITHREADINFO gti{};
+      gti.cbSize = sizeof(gti);
+      if (GetGUIThreadInfo(target_tid, &gti) && gti.hwndFocus && IsWindow(gti.hwndFocus)) {
+        focus_child = gti.hwndFocus;
+      }
+    }
+    if (!focus_child) {
+      HWND core = FindWindowExW(target, nullptr, L"Windows.UI.Core.CoreWindow", nullptr);
+      if (core && IsWindow(core)) {
+        focus_child = core;
+      }
+    }
     PostMessageW(target, WM_INPUTLANGCHANGEREQUEST, 0, static_cast<LPARAM>(hkl_value));
+    if (focus_child && focus_child != target) {
+      PostMessageW(focus_child, WM_INPUTLANGCHANGEREQUEST, 0, static_cast<LPARAM>(hkl_value));
+    }
   }
   return gg::ok_result();
 }

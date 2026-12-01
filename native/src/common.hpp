@@ -149,5 +149,6 @@ void query_media_status_internal(
     std::string& out_artist,
     std::string& out_app) noexcept;
 GgResult media_control_internal(uint32_t action) noexcept;
+HKL resolve_foreground_keyboard_layout(HWND* out_focus_hwnd = nullptr) noexcept;
 
 }  // namespace gg

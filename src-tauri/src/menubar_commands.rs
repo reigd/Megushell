@@ -405,7 +405,7 @@ pub async fn set_default_audio_device(device_id: String) -> AppResult<()> {
 }
 
 #[tauri::command]
-pub async fn set_keyboard_layout(target_hwnd: isize, hkl: String) -> AppResult<()> {
+pub async fn set_keyboard_layout(app: AppHandle, target_hwnd: isize, hkl: String) -> AppResult<()> {
     let trimmed = hkl.trim();
     let hkl_val = if let Some(hex) = trimmed
         .strip_prefix("0x")
@@ -423,7 +423,36 @@ pub async fn set_keyboard_layout(target_hwnd: isize, hkl: String) -> AppResult<(
         ffi::check_result(res)
     })
     .await
-    .map_err(|e| AppError::Invalid(format!("worker join failed: {e}")))?
+    .map_err(|e| AppError::Invalid(format!("worker join failed: {e}")))??;
+
+    #[derive(Clone, serde::Serialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Payload {
+        kind: &'static str,
+        hwnd: isize,
+    }
+
+    let _ = app.emit(
+        "ggshell://window-event",
+        Payload {
+            kind: "input-lang",
+            hwnd: target_hwnd,
+        },
+    );
+
+    let app_follow = app.clone();
+    drop(tauri::async_runtime::spawn_blocking(move || {
+        std::thread::sleep(std::time::Duration::from_millis(80));
+        let _ = app_follow.emit(
+            "ggshell://window-event",
+            Payload {
+                kind: "input-lang",
+                hwnd: target_hwnd,
+            },
+        );
+    }));
+
+    Ok(())
 }
 
 struct BrightnessWorkerState {

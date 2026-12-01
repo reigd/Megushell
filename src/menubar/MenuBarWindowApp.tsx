@@ -145,6 +145,15 @@ export function MenuBarWindowApp() {
     void bridge
       .onWindowEvent((ev) => {
         if (!alive) return;
+        if (ev.kind === "input-lang") {
+          void bridge
+            .querySystemStatus()
+            .then((sysStatus) => {
+              if (alive) setStatus(sysStatus);
+            })
+            .catch(() => {});
+          return;
+        }
         if (bridge.isNative) {
           if (fsDebounceTimer !== null) {
             window.clearTimeout(fsDebounceTimer);

@@ -398,7 +398,7 @@ export function useDockController(options?: { monitorIndex?: number }): DockCont
 
     void bridge
       .onWindowEvent((ev) => {
-        if (!alive) return;
+        if (!alive || ev.kind === "input-lang") return;
         if (bridge.isNative) {
           if (fsDebounceTimer !== null) {
             window.clearTimeout(fsDebounceTimer);

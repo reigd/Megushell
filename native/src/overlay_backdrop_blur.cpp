@@ -336,6 +336,32 @@ void compute_inset_rect(const BlurShapeRect& in, BlurShapeRect& out) noexcept {
   }
 }
 
+HRGN build_multi_rect_window_rgn(
+    const std::vector<BlurShapeRect>& inset_rects,
+    int32_t alloc_x,
+    int32_t alloc_y) noexcept {
+  HRGN combined = nullptr;
+  for (const auto& ir : inset_rects) {
+    const int32_t rx = ir.screen_x - alloc_x;
+    const int32_t ry = ir.screen_y - alloc_y;
+    HRGN piece = nullptr;
+    if (ir.radius_px > 0) {
+      const int32_t diam = ir.radius_px * 2;
+      piece = CreateRoundRectRgn(rx, ry, rx + ir.width + 1, ry + ir.height + 1, diam, diam);
+    } else {
+      piece = CreateRectRgn(rx, ry, rx + ir.width, ry + ir.height);
+    }
+    if (!piece) continue;
+    if (!combined) {
+      combined = piece;
+    } else {
+      CombineRgn(combined, combined, piece, RGN_OR);
+      DeleteObject(piece);
+    }
+  }
+  return combined;
+}
+
 void compute_companion_alloc_bounds(
     bool multi_rect,
     const BlurShapeRect& first_inset,
@@ -760,21 +786,15 @@ void process_sync_on_worker(BackdropBlurRuntime& rt) {
       const int32_t rel_x = bbox_l - comp.alloc_x;
       const int32_t rel_y = bbox_t - comp.alloc_y;
       if (spec.multi_rect) {
-        const int32_t new_l = (std::max)(0, rel_x - 12);
-        const int32_t new_t = (std::max)(0, rel_y - 12);
-        const int32_t new_r = (std::min)(comp.alloc_w, rel_x + bbox_w + 12);
-        const int32_t new_b = (std::min)(comp.alloc_h, rel_y + bbox_h + 12);
-        if (comp.rgn_l != new_l || comp.rgn_t != new_t || comp.rgn_r != new_r || comp.rgn_b != new_b) {
-          HRGN rgn = CreateRectRgn(new_l, new_t, new_r, new_b);
-          if (rgn && SetWindowRgn(comp.blur_hwnd, rgn, FALSE)) {
-            comp.rgn_l = new_l;
-            comp.rgn_t = new_t;
-            comp.rgn_r = new_r;
-            comp.rgn_b = new_b;
-            rgn_updated = true;
-          } else if (rgn) {
-            DeleteObject(rgn);
-          }
+        HRGN rgn = build_multi_rect_window_rgn(inset_rects, comp.alloc_x, comp.alloc_y);
+        if (rgn && SetWindowRgn(comp.blur_hwnd, rgn, was_inactive ? FALSE : TRUE)) {
+          comp.rgn_l = rel_x;
+          comp.rgn_t = rel_y;
+          comp.rgn_r = rel_x + bbox_w;
+          comp.rgn_b = rel_y + bbox_h;
+          rgn_updated = true;
+        } else if (rgn) {
+          DeleteObject(rgn);
         }
       } else if (inset_rects[0].radius_px > 0) {
         const int32_t pad_x = (bbox_w >= bbox_h) ? 220 : 6;

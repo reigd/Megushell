@@ -77,6 +77,7 @@ unsafe extern "C" fn on_native_window_event(
         10 => "uncloaked",
         11 => "flash",
         12 => "layout",
+        13 => "input-lang",
         _ => "other",
     };
 

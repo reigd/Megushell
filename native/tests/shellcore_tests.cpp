@@ -552,6 +552,38 @@ TEST(ShellCoreS2, CompanionBackdropBlurMultiRectLifecycleAndBoundingState) {
   EXPECT_EQ(b_height, 146);
   EXPECT_NEAR(b_sigma, 12.5f, 0.01f);
 
+  // Verify the companion blur window itself is clipped to the exact rounded-tile union (no 12 px raw-magnifier bleed).
+  HWND blur_hwnd = nullptr;
+  for (HWND cur = GetWindow(hwnd, GW_HWNDNEXT); cur != nullptr; cur = GetWindow(cur, GW_HWNDNEXT)) {
+    wchar_t cls[64]{};
+    if (GetClassNameW(cur, cls, 64) > 0 && wcscmp(cls, L"GGShellBackdropBlurWnd") == 0) {
+      blur_hwnd = cur;
+      break;
+    }
+  }
+  ASSERT_NE(blur_hwnd, nullptr);
+  RECT blur_rc{};
+  ASSERT_TRUE(GetWindowRect(blur_hwnd, &blur_rc));
+  HRGN win_rgn = CreateRectRgn(0, 0, 0, 0);
+  ASSERT_NE(win_rgn, nullptr);
+  ASSERT_NE(GetWindowRgn(blur_hwnd, win_rgn), ERROR);
+  RECT box{};
+  ASSERT_NE(GetRgnBox(win_rgn, &box), 0);
+  EXPECT_EQ(blur_rc.left + box.left, 121);
+  EXPECT_EQ(blur_rc.top + box.top, 121);
+  EXPECT_EQ(blur_rc.left + box.right, 427);
+  EXPECT_EQ(blur_rc.top + box.bottom, 267);
+  auto screen_in_rgn = [&](int sx, int sy) -> bool {
+    return PtInRegion(win_rgn, sx - blur_rc.left, sy - blur_rc.top) != FALSE;
+  };
+  EXPECT_FALSE(screen_in_rgn(160, 117));  // gap above tiles
+  EXPECT_FALSE(screen_in_rgn(274, 150));  // inter-tile horizontal gap
+  EXPECT_FALSE(screen_in_rgn(122, 122));  // clipped outside top-left rounded corner
+  EXPECT_TRUE(screen_in_rgn(190, 154));   // inside tile 0
+  EXPECT_TRUE(screen_in_rgn(350, 190));   // inside tile 1
+  EXPECT_TRUE(screen_in_rgn(154, 234));   // inside tile 2
+  DeleteObject(win_rgn);
+
   ASSERT_EQ(gg_sync_window_backdrop_blur_rects(reinterpret_cast<intptr_t>(hwnd), 0, nullptr, 0, 0.0f, 1.0f).code, 0);
   ASSERT_EQ(gg_get_window_backdrop_blur_state(
                 reinterpret_cast<intptr_t>(hwnd), &active, &b_left, &b_top, &b_width, &b_height, &b_sigma)

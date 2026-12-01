@@ -288,7 +288,17 @@ export function PopoverWindowApp() {
 
     void bridge
       .onWindowEvent((ev) => {
-        if (alive && ev.kind === "foreground" && performance.now() - openedAtRef.current > 180) {
+        if (!alive) return;
+        if (ev.kind === "input-lang") {
+          void bridge
+            .querySystemStatus()
+            .then((fresh) => {
+              if (alive) setLiveStatus(fresh);
+            })
+            .catch(() => {});
+          return;
+        }
+        if (ev.kind === "foreground" && performance.now() - openedAtRef.current > 180) {
           dismiss();
         }
       })

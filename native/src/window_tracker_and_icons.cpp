@@ -143,6 +143,12 @@ bool is_taskbar_eligible(HWND hwnd) {
   return true;
 }
 
+#ifndef HSHELL_LANGUAGE
+#define HSHELL_LANGUAGE 0x0008
+#endif
+
+constexpr UINT_PTR kInputLangPollTimerId = 0x474C;
+
 struct TrackerRuntime {
   std::mutex mtx;
   std::condition_variable cv;
@@ -154,6 +160,7 @@ struct TrackerRuntime {
   std::atomic<bool> running{false};
   GgWindowEventCallback callback = nullptr;
   void* user_data = nullptr;
+  HKL last_hkl = nullptr;
 
   std::mutex flash_mtx;
   std::unordered_set<HWND> flashing_hwnds;
@@ -170,6 +177,17 @@ void emit_tracker_event(uint32_t kind, HWND hwnd) {
   auto& t = trk();
   if (t.callback && hwnd) {
     t.callback(kind, reinterpret_cast<intptr_t>(hwnd), t.user_data);
+  }
+}
+
+void poll_and_emit_input_lang_change(bool force_emit) noexcept {
+  auto& t = trk();
+  if (!t.callback) return;
+  HWND fg = nullptr;
+  HKL cur = gg::resolve_foreground_keyboard_layout(&fg);
+  if (cur != nullptr && (force_emit || cur != t.last_hkl)) {
+    t.last_hkl = cur;
+    t.callback(13, reinterpret_cast<intptr_t>(fg), t.user_data);
   }
 }
 
@@ -243,6 +261,14 @@ void CALLBACK win_event_proc(
 
 LRESULT CALLBACK shell_hook_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
   auto& t = trk();
+  if (msg == WM_TIMER && wparam == kInputLangPollTimerId) {
+    poll_and_emit_input_lang_change(false);
+    return 0;
+  }
+  if (msg == WM_INPUTLANGCHANGE) {
+    poll_and_emit_input_lang_change(true);
+    return 0;
+  }
   if (t.wm_shellhook != 0 && msg == t.wm_shellhook) {
     HWND target = reinterpret_cast<HWND>(lparam);
     if (wparam == HSHELL_FLASH) {
@@ -254,6 +280,8 @@ LRESULT CALLBACK shell_hook_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM 
     } else if (wparam == HSHELL_REDRAW) {
       std::lock_guard<std::mutex> lk(t.flash_mtx);
       t.flashing_hwnds.erase(target);
+    } else if (wparam == HSHELL_LANGUAGE) {
+      poll_and_emit_input_lang_change(true);
     }
     return 0;
   }
@@ -511,6 +539,8 @@ GgResult gg_start_window_tracker(GgWindowEventCallback cb, void* user_data) {
       t.shell_hwnd = host;
       t.wm_shellhook = RegisterWindowMessageW(L"SHELLHOOK");
       RegisterShellHookWindow(host);
+      t.last_hkl = gg::resolve_foreground_keyboard_layout();
+      SetTimer(host, kInputLangPollTimerId, 150, nullptr);
 
       const DWORD events[][2] = {
           {EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND},
@@ -546,6 +576,7 @@ GgResult gg_start_window_tracker(GgWindowEventCallback cb, void* user_data) {
       }
       t.winevent_hooks.clear();
       if (t.shell_hwnd) {
+        KillTimer(t.shell_hwnd, kInputLangPollTimerId);
         DeregisterShellHookWindow(t.shell_hwnd);
         DestroyWindow(t.shell_hwnd);
         t.shell_hwnd = nullptr;
