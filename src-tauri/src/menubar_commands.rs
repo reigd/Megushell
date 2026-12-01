@@ -26,6 +26,8 @@ pub struct ShellSettingsDto {
     pub reduce_transparency: bool,
     pub reduce_motion: bool,
     pub show_menu_bar_background: bool,
+    #[serde(default)]
+    pub use_custom_menu_bar_logo: bool,
     pub menu_bar_autohide: String,
     pub show_clock_seconds: bool,
     pub clock_use_24h: bool,
@@ -51,6 +53,7 @@ impl Default for ShellSettingsDto {
             reduce_transparency: false,
             reduce_motion: false,
             show_menu_bar_background: false,
+            use_custom_menu_bar_logo: false,
             menu_bar_autohide: "fullscreen".to_string(),
             show_clock_seconds: false,
             clock_use_24h: false,
@@ -325,6 +328,7 @@ pub fn open_system_action(action: String, arg: Option<String>) -> AppResult<()> 
             | "sound-settings"
             | "bluetooth-settings"
             | "display-settings"
+            | "show-desktop"
             | "open-folder"
             | "open-path"
             | "lock"
@@ -453,6 +457,7 @@ pub fn ensure_menubar_overlay_windows_internal(
                 let built = WebviewWindowBuilder::new(app, &label, WebviewUrl::App(url.into()))
                     .title(format!("GGShell Menu Bar ({})", mon.index))
                     .inner_size(800.0, clamped_h)
+                    .resizable(false)
                     .transparent(true)
                     .decorations(false)
                     .skip_taskbar(true)
@@ -1042,8 +1047,17 @@ mod tests {
         assert_eq!(parsed.liquid_glass, 0.0);
         assert_eq!(parsed.theme_preference, "light");
         assert_eq!(parsed.menu_bar_autohide, "never");
+        assert!(!parsed.use_custom_menu_bar_logo);
         assert!(parsed.show_spotlight);
         assert!(parsed.show_control_center);
+
+        let custom_logo_json = legacy_json.replace(
+            r#""showMenuBarBackground": false,"#,
+            r#""showMenuBarBackground": false, "useCustomMenuBarLogo": true,"#,
+        );
+        let parsed_custom: ShellSettingsDto = serde_json::from_str(&custom_logo_json)
+            .expect("custom logo settings json parses cleanly");
+        assert!(parsed_custom.use_custom_menu_bar_logo);
     }
 
     #[test]

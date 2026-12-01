@@ -186,6 +186,27 @@ extern "C" {
         right: *mut i32,
         bottom: *mut i32,
     ) -> GgResult;
+    pub fn gg_sync_window_backdrop_blur(
+        owner_hwnd: isize,
+        enabled: u8,
+        screen_x: i32,
+        screen_y: i32,
+        width: i32,
+        height: i32,
+        radius_px: i32,
+        blur_sigma_px: f32,
+        saturation: f32,
+    ) -> GgResult;
+    #[allow(dead_code)]
+    pub fn gg_get_window_backdrop_blur_state(
+        owner_hwnd: isize,
+        out_active: *mut u8,
+        out_left: *mut i32,
+        out_top: *mut i32,
+        out_width: *mut i32,
+        out_height: *mut i32,
+        out_sigma_px: *mut f32,
+    ) -> GgResult;
 
     pub fn gg_set_menu_keyboard_hook(
         enabled: u8,
@@ -208,9 +229,18 @@ extern "C" {
     ) -> GgResult;
     pub fn gg_appbar_remove(id: u32) -> GgResult;
     pub fn gg_appbar_remove_all() -> GgResult;
+    #[allow(dead_code)]
     pub fn gg_query_fullscreen_state(
         monitor_index: i32,
         out_is_fullscreen: *mut u8,
+        out_is_d3d_exclusive: *mut u8,
+        out_quns_code: *mut i32,
+        out_fg_hwnd: *mut isize,
+    ) -> GgResult;
+    pub fn gg_query_fullscreen_state_ex(
+        monitor_index: i32,
+        out_is_fullscreen: *mut u8,
+        out_is_maximized: *mut u8,
         out_is_d3d_exclusive: *mut u8,
         out_quns_code: *mut i32,
         out_fg_hwnd: *mut isize,

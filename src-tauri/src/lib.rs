@@ -76,6 +76,7 @@ unsafe extern "C" fn on_native_window_event(
         9 => "cloaked",
         10 => "uncloaked",
         11 => "flash",
+        12 => "layout",
         _ => "other",
     };
 
@@ -365,6 +366,7 @@ pub fn run() {
             commands::get_monitors,
             commands::capture_blurred_wallpaper,
             commands::set_window_click_through_rects,
+            commands::sync_window_backdrop_blur,
             commands::toggle_overlay_spike,
             commands::get_foreground_hwnd,
             commands::set_menu_keyboard_hook,

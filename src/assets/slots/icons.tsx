@@ -9,15 +9,25 @@ interface IconProps extends SVGProps<SVGSVGElement> {
  */
 export function AppleLogoSlot({ size = 16, ...rest }: IconProps) {
   return (
-    <svg width={size} height={size} viewBox="0 0 18 18" fill="none" aria-hidden="true" {...rest}>
-      <path
-        d="M9.55 4.45C10.35 4.45 11.45 3.65 11.9 2.65C12.22 1.95 12.18 1.25 12.08 1C11.15 1.05 10.15 1.72 9.6 2.55C9.22 3.12 8.95 3.88 9.05 4.42C9.2 4.45 9.38 4.45 9.55 4.45Z"
-        fill="currentColor"
-      />
-      <path
-        d="M14.35 9.65C14.32 7.82 15.85 6.92 15.92 6.87C15.05 5.62 13.72 5.45 13.25 5.4C12.12 5.28 11.02 6.08 10.45 6.08C9.88 6.08 9.0 5.42 8.05 5.44C6.82 5.46 5.68 6.16 5.05 7.26C3.76 9.5 4.72 12.8 5.95 14.58C6.57 15.46 7.3 16.44 8.24 16.4C9.16 16.36 9.52 15.8 10.62 15.8C11.72 15.8 12.04 16.4 13.0 16.38C13.98 16.36 14.6 15.5 15.2 14.62C15.9 13.6 16.18 12.6 16.2 12.55C16.18 12.53 14.38 11.84 14.35 9.65Z"
-        fill="currentColor"
-      />
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 18 18"
+      fill="none"
+      aria-hidden="true"
+      data-logo-variant="apple"
+      {...rest}
+    >
+      <g transform="translate(-1.2 0.3)">
+        <path
+          d="M9.55 4.45C10.35 4.45 11.45 3.65 11.9 2.65C12.22 1.95 12.18 1.25 12.08 1C11.15 1.05 10.15 1.72 9.6 2.55C9.22 3.12 8.95 3.88 9.05 4.42C9.2 4.45 9.38 4.45 9.55 4.45Z"
+          fill="currentColor"
+        />
+        <path
+          d="M14.35 9.65C14.32 7.82 15.85 6.92 15.92 6.87C15.05 5.62 13.72 5.45 13.25 5.4C12.12 5.28 11.02 6.08 10.45 6.08C9.88 6.08 9.0 5.42 8.05 5.44C6.82 5.46 5.68 6.16 5.05 7.26C3.76 9.5 4.72 12.8 5.95 14.58C6.57 15.46 7.3 16.44 8.24 16.4C9.16 16.36 9.52 15.8 10.62 15.8C11.72 15.8 12.04 16.4 13.0 16.38C13.98 16.36 14.6 15.5 15.2 14.62C15.9 13.6 16.18 12.6 16.2 12.55C16.18 12.53 14.38 11.84 14.35 9.65Z"
+          fill="currentColor"
+        />
+      </g>
     </svg>
   );
 }
@@ -55,23 +65,48 @@ export function GgshellAppLogoIcon({ size = 18, ...rest }: IconProps) {
 }
 
 /**
- * Replaceable slot for the top-left menu bar emblem (replaces the Apple icon slot without Apple assets).
+ * Minimalist Golden Gate architectural arch & poised orb emblem for the Menu Bar custom mode.
  */
-export function ShellMenuEmblem({ size = 15, ...rest }: IconProps) {
+export function CustomMenuBarLogo({ size = 16, ...rest }: IconProps) {
   return (
-    <svg width={size} height={size} viewBox="0 0 18 18" fill="none" aria-hidden="true" {...rest}>
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 18 18"
+      fill="none"
+      aria-hidden="true"
+      data-logo-variant="custom"
+      {...rest}
+    >
       <path
-        d="M9.4 1.1C10.55 1.1 11.65 1.75 12.05 2.75C10.95 2.9 9.85 2.3 9.4 1.1Z"
+        d="M1.8 9.3A7.2 7.2 0 0 1 16.2 9.3V14.85A1.05 1.05 0 0 1 15.15 15.9H14.5A1.05 1.05 0 0 1 13.45 14.85V9.3A4.45 4.45 0 0 0 4.55 9.3V14.85A1.05 1.05 0 0 1 3.5 15.9H2.85A1.05 1.05 0 0 1 1.8 14.85V9.3Z"
         fill="currentColor"
       />
-      <path
-        fillRule="evenodd"
-        clipRule="evenodd"
-        d="M9 2.3C6.35 2.3 4.05 4.0 3.2 6.45C2.35 8.9 3.15 11.65 5.15 13.25C6.15 14.05 7.2 14.5 9 14.5C10.8 14.5 11.85 14.05 12.85 13.25C14.85 11.65 15.65 8.9 14.8 6.45C13.95 4.0 11.65 2.3 9 2.3ZM9.62 5.42C9.34 4.92 8.66 4.92 8.38 5.42L5.78 10.02C5.58 10.36 5.71 10.8 6.06 10.99C6.4 11.18 6.84 11.06 7.03 10.71L9 7.22L10.97 10.71C11.16 11.06 11.6 11.18 11.94 10.99C12.29 10.8 12.42 10.36 12.22 10.02L9.62 5.42Z"
-        fill="currentColor"
-      />
+      <circle cx="9" cy="10.35" r="2.45" fill="currentColor" />
     </svg>
   );
+}
+
+/**
+ * Top-left Menu Bar emblem switcher: Apple logo (default) or minimalist Golden Gate emblem.
+ */
+export function MenuBarLogo({
+  useCustomLogo = false,
+  size = 16,
+  ...rest
+}: IconProps & { useCustomLogo?: boolean }) {
+  return useCustomLogo ? (
+    <CustomMenuBarLogo size={size} {...rest} />
+  ) : (
+    <AppleLogoSlot size={size} {...rest} />
+  );
+}
+
+/**
+ * Backwards-compatible alias delegating to the minimalist Golden Gate emblem.
+ */
+export function ShellMenuEmblem({ size = 16, ...rest }: IconProps) {
+  return <CustomMenuBarLogo size={size} {...rest} />;
 }
 
 /**

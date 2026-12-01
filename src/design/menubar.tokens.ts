@@ -54,6 +54,8 @@ export interface MenuBarAppearance {
   mode: "solid" | "background" | "transparent";
   theme: ResolvedTheme;
   tintAlpha: number;
+  blurSigmaPx: number;
+  saturation: number;
   backgroundColor: string;
   backgroundImage: string;
   borderBottom: string;
@@ -115,6 +117,8 @@ export function resolveMenuBarAppearance(input: MenuBarAppearanceInput): MenuBar
       mode: "solid",
       theme: input.theme,
       tintAlpha: 0.97,
+      blurSigmaPx: 0,
+      saturation: 1,
       backgroundColor: isLight ? "rgba(246, 247, 250, 0.97)" : "rgba(28, 31, 38, 0.97)",
       backgroundImage: "none",
       borderBottom: isLight
@@ -127,13 +131,16 @@ export function resolveMenuBarAppearance(input: MenuBarAppearanceInput): MenuBar
   }
 
   if (input.showBackground) {
-    const tintAlpha = piecewiseAlpha(slider, 0.52, 0.68, 0.88);
-    const blurPx = Math.round(16 + slider * 14);
-    const satPct = Math.round(168 - slider * 35);
+    const tintAlpha = piecewiseAlpha(slider, 0.24, 0.42, 0.74);
+    const blurSigmaPx = Math.round(10 + slider * 10);
+    const saturation = Math.round((1.28 - slider * 0.14) * 1000) / 1000;
+    const satPct = Math.round(saturation * 100);
     return {
       mode: "background",
       theme: input.theme,
       tintAlpha,
+      blurSigmaPx,
+      saturation,
       backgroundColor: isLight ? `rgba(238, 241, 248, ${tintAlpha})` : `rgba(24, 27, 34, ${tintAlpha})`,
       backgroundImage: isLight
         ? "linear-gradient(180deg, rgba(255, 255, 255, 0.22) 0%, rgba(255, 255, 255, 0) 100%)"
@@ -144,7 +151,7 @@ export function resolveMenuBarAppearance(input: MenuBarAppearanceInput): MenuBar
       boxShadow: isLight
         ? "inset 0 1px 0 rgba(255, 255, 255, 0.48)"
         : "inset 0 1px 0 rgba(255, 255, 255, 0.14)",
-      backdropFilter: `blur(${blurPx}px) saturate(${satPct}%)`,
+      backdropFilter: `blur(${blurSigmaPx}px) saturate(${satPct}%)`,
       tone: buildMenuBarTone(isLight, true),
     };
   }
@@ -154,6 +161,8 @@ export function resolveMenuBarAppearance(input: MenuBarAppearanceInput): MenuBar
     mode: "transparent",
     theme: input.theme,
     tintAlpha: 0,
+    blurSigmaPx: 0,
+    saturation: 1,
     backgroundColor: "transparent",
     backgroundImage: "none",
     borderBottom: "none",

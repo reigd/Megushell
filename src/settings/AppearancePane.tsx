@@ -5,7 +5,7 @@ import { formatShortcutGlyphs, resolveMenuBarAppearance } from "../design/menuba
 import {
   ControlCenterStatusIcon,
   DockSampleIcon,
-  ShellMenuEmblem,
+  MenuBarLogo,
   SpotlightStatusIcon,
   WifiStatusIcon,
 } from "../assets/slots/icons";
@@ -92,7 +92,11 @@ export function AppearancePane() {
           }}
         >
           <span style={{ display: "inline-flex", alignItems: "center", gap: 8 }}>
-            <ShellMenuEmblem size={12} style={{ filter: barTone.iconDropShadow }} />
+            <MenuBarLogo
+              useCustomLogo={store.useCustomMenuBarLogo}
+              size={13}
+              style={{ filter: barTone.iconDropShadow }}
+            />
             <strong>Finder</strong>
             <span>File</span>
             <span>Edit</span>

@@ -11,6 +11,7 @@ import {
 import { createPortal } from "react-dom";
 import {
   DOCK_METRICS,
+  computeDockMagnificationArchLift,
   computeDockMagnificationScale,
   resolveDockCapsuleRadius,
   resolveDockIndicatorStyle,
@@ -25,8 +26,20 @@ import type {
   RegionRect,
 } from "../shared/ipc/types";
 import { LiquidGlassSurface } from "../shared/ui/LiquidGlassSurface";
+import {
+  clampRectToViewport,
+  resolveDockHiddenState,
+  stripAnchorSlideTransform,
+} from "./dockAutoHide";
 import { DockContextMenu } from "./DockContextMenu";
-import { computeDockMagnificationShifts, isDragClearOfDock } from "./dockLayout";
+import {
+  computeDockMagnificationShifts,
+  computeDockRestCenters,
+  isDragClearOfDock,
+  resolveDockMagnificationFocusOffset,
+  resolveHoveredDockSlot,
+  type DockTransformLayout,
+} from "./dockLayout";
 import { DockPoofBurstLayer } from "./DockPoofBurst";
 import { DockSlotIcon } from "./DockSlotIcon";
 import type { DockRenderEntry, DockSlotItem, PoofParticleBurst } from "./dockTypes";
@@ -54,6 +67,9 @@ export interface DockBarProps {
   onReorderPinned: (sourceSlotId: string, targetPinnedIndex: number) => void;
   onRemovePinned: (item: DockSlotItem, poofX: number, poofY: number) => void;
   onClickThroughRectsChange?: (rects: RegionRect[]) => void;
+  onGlassCapsuleRectChange?: (rect: RegionRect | null) => void;
+  onDockRestRectChange?: (rect: RegionRect | null, pointerInsideDock: boolean) => void;
+  onDraggingChange?: (dragging: boolean) => void;
   embedded?: boolean;
 }
 
@@ -103,6 +119,9 @@ export function DockBar({
   onReorderPinned,
   onRemovePinned,
   onClickThroughRectsChange,
+  onGlassCapsuleRectChange,
+  onDockRestRectChange,
+  onDraggingChange,
   embedded = false,
 }: DockBarProps) {
   const bridge = useMemo(() => getNativeBridge(), []);
@@ -158,9 +177,23 @@ export function DockBar({
   const [autoHideVisible, setAutoHideVisible] = useState<boolean>(!settings.autoHide);
   const [dragState, setDragState] = useState<ActiveDragState | null>(null);
 
+  const isDockHidden = resolveDockHiddenState({
+    autoHide: settings.autoHide,
+    isFullscreenHidden,
+    isD3dExclusive,
+    edgeRevealActive,
+    autoHideVisible,
+    isDragging: Boolean(dragState?.active),
+    hasActiveMenu: Boolean(activeMenu),
+    embedded,
+  });
+  const isHiddenMode = settings.autoHide || (isFullscreenHidden && !isD3dExclusive);
+
   const shellRef = useRef<HTMLDivElement | null>(null);
   const capsuleRef = useRef<HTMLDivElement | null>(null);
   const backingRef = useRef<HTMLDivElement | null>(null);
+  const hitShieldRef = useRef<HTMLDivElement | null>(null);
+  const hoverPillRef = useRef<HTMLSpanElement | null>(null);
   const itemRefs = useRef<Map<string, HTMLDivElement>>(new Map());
   const separatorRefs = useRef<Map<string, HTMLSpanElement>>(new Map());
   const restCapRectRef = useRef<{ left: number; top: number; width: number; height: number } | null>(
@@ -172,6 +205,15 @@ export function DockBar({
     y: 0,
     inside: false,
   });
+  const smoothPointerMainRef = useRef<number | null>(null);
+  const hoveredSlotIdRef = useRef<string | null>(null);
+  const lastFrameSizesRef = useRef<Map<string, number>>(new Map());
+  const lastXformRef = useRef<DockTransformLayout>({
+    itemShifts: new Map(),
+    separatorShifts: new Map(),
+    totalDelta: 0,
+    backingScale: 1,
+  });
   const motionMapRef = useRef<Map<string, SlotMotionState>>(new Map());
   const rafRef = useRef<number>(0);
   const wakeRef = useRef<(() => void) | null>(null);
@@ -180,6 +222,13 @@ export function DockBar({
   const dragRef = useRef<ActiveDragState | null>(null);
   dragRef.current = dragState;
   const suppressClickSlotRef = useRef<string | null>(null);
+
+  const setHoveredSlotSync = useCallback((nextId: string | null) => {
+    if (hoveredSlotIdRef.current !== nextId) {
+      hoveredSlotIdRef.current = nextId;
+      setHoveredSlotId(nextId);
+    }
+  }, []);
 
   const latestPropsRef = useRef({
     entries,
@@ -190,6 +239,7 @@ export function DockBar({
     magnification: settings.magnificationEnabled,
     reduceMotion,
     animateOpening: settings.animateOpeningApplications,
+    hasActiveMenu: Boolean(activeMenu),
     launchingSlotIds,
     flashingSlotIds,
   });
@@ -202,97 +252,173 @@ export function DockBar({
     magnification: settings.magnificationEnabled,
     reduceMotion,
     animateOpening: settings.animateOpeningApplications,
+    hasActiveMenu: Boolean(activeMenu),
     launchingSlotIds,
     flashingSlotIds,
   };
 
+  const syncHoverPillPosition = useCallback(
+    (slotId: string | null) => {
+      const pill = hoverPillRef.current;
+      if (!pill || !slotId) return;
+      const p = latestPropsRef.current;
+      const { restCenters } = computeDockRestCenters(p.entries, p.baseSize);
+      const restCenter = restCenters.get(slotId);
+      if (restCenter === undefined) return;
+      const shift = lastXformRef.current.itemShifts.get(slotId) ?? 0;
+      const liveCenterOffset = restCenter + shift;
+      const sz = lastFrameSizesRef.current.get(slotId) ?? p.baseSize;
+      const archLift = computeDockMagnificationArchLift(sz, p.baseSize);
+      const hopLift = motionMapRef.current.get(slotId)?.lift ?? 0;
+      const liveTopRise = Math.max(0, sz - p.baseSize) + archLift + hopLift;
+
+      if (p.position === "bottom") {
+        pill.style.transform = `translate3d(calc(-50% + ${liveCenterOffset.toFixed(2)}px), ${(-liveTopRise).toFixed(2)}px, 0)`;
+      } else if (p.position === "left") {
+        pill.style.transform = `translate3d(${liveTopRise.toFixed(2)}px, calc(-50% + ${liveCenterOffset.toFixed(2)}px), 0)`;
+      } else {
+        pill.style.transform = `translate3d(${(-liveTopRise).toFixed(2)}px, calc(-50% + ${liveCenterOffset.toFixed(2)}px), 0)`;
+      }
+    },
+    []
+  );
+
   const measureRestCapsuleRect = useCallback(() => {
     const cap = capsuleRef.current;
     if (!cap) return null;
-    const r = cap.getBoundingClientRect();
-    const measured = { left: r.left, top: r.top, width: r.width, height: r.height };
+    const raw = cap.getBoundingClientRect();
+    const shellEl = shellRef.current;
+    const computedTransform =
+      shellEl && typeof window !== "undefined" ? window.getComputedStyle(shellEl).transform : "";
+    const measured = stripAnchorSlideTransform(
+      { left: raw.left, top: raw.top, width: raw.width, height: raw.height },
+      computedTransform,
+      position
+    );
     restCapRectRef.current = measured;
     return measured;
-  }, []);
+  }, [position]);
 
-  // Emit interactive non-click-through rects to native Tauri shell when active
+  // Emit interactive non-click-through rects and exact visual capsule rect to native Tauri shell
   const reportRegions = useCallback(
     (magDeltaOverride?: number) => {
-      if (!onClickThroughRectsChange) return;
+      if (!onClickThroughRectsChange && !onGlassCapsuleRectChange && !onDockRestRectChange) return;
       const cap = capsuleRef.current;
       if (!cap) {
-        onClickThroughRectsChange([]);
-        return;
-      }
-      const hidden =
-        (isFullscreenHidden && (isD3dExclusive || !edgeRevealActive)) ||
-        (settings.autoHide && !autoHideVisible && !pointerPosRef.current.inside && !edgeRevealActive);
-      const dpr = window.devicePixelRatio || 1;
-      if (hidden) {
-        // Leave a 3px thin sensor strip along screen edge (scaled to physical px) so mouse hover reveals auto-hide Dock
-        if (settings.autoHide || (isFullscreenHidden && !isD3dExclusive)) {
-          const w = Math.ceil(window.innerWidth * dpr);
-          const h = Math.ceil(window.innerHeight * dpr);
-          const strip = Math.max(2, Math.round(3 * dpr));
-          if (position === "bottom") {
-            onClickThroughRectsChange([{ x: 0, y: Math.max(0, h - strip), width: w, height: strip, radius: 0 }]);
-          } else if (position === "left") {
-            onClickThroughRectsChange([{ x: 0, y: 0, width: strip, height: h, radius: 0 }]);
-          } else {
-            onClickThroughRectsChange([{ x: Math.max(0, w - strip), y: 0, width: strip, height: h, radius: 0 }]);
-          }
-        } else {
-          onClickThroughRectsChange([]);
-        }
+        onDockRestRectChange?.(null, false);
+        onClickThroughRectsChange?.([]);
+        onGlassCapsuleRectChange?.(null);
         return;
       }
 
       const r = restCapRectRef.current ?? measureRestCapsuleRect();
       if (!r) return;
+      const dpr = window.devicePixelRatio || 1;
       const halfDelta = Math.max(0, magDeltaOverride ?? totalDeltaRef.current) * 0.5;
-      const rects: RegionRect[] = [];
-      // Include generous interactive headroom when hovering or magnifying so magnified icon tips stay clickable
-      const magHeadroom = settings.magnificationEnabled ? Math.max(0, peakSize - baseSize) + 8 : 4;
-      if (position === "bottom") {
-        rects.push({
-          x: Math.floor((r.left - halfDelta - 8) * dpr),
-          y: Math.floor((r.top - magHeadroom) * dpr),
-          width: Math.ceil((r.width + halfDelta * 2 + 16) * dpr),
-          height: Math.ceil((r.height + magHeadroom + 8) * dpr),
-          radius: Math.round(capsuleRadius * dpr),
-        });
-      } else if (position === "left") {
-        rects.push({
-          x: Math.floor((r.left - 4) * dpr),
-          y: Math.floor((r.top - halfDelta - 8) * dpr),
-          width: Math.ceil((r.width + magHeadroom + 8) * dpr),
-          height: Math.ceil((r.height + halfDelta * 2 + 16) * dpr),
-          radius: Math.round(capsuleRadius * dpr),
-        });
-      } else {
-        rects.push({
-          x: Math.floor((r.left - magHeadroom) * dpr),
-          y: Math.floor((r.top - halfDelta - 8) * dpr),
-          width: Math.ceil((r.width + magHeadroom + 8) * dpr),
-          height: Math.ceil((r.height + halfDelta * 2 + 16) * dpr),
-          radius: Math.round(capsuleRadius * dpr),
-        });
+
+      if (onDockRestRectChange) {
+        const restW = r.width + (vertical ? 0 : halfDelta * 2);
+        const restH = r.height + (vertical ? halfDelta * 2 : 0);
+        const restX = r.left - (vertical ? 0 : halfDelta);
+        const restY = r.top - (vertical ? halfDelta : 0);
+        onDockRestRectChange(
+          {
+            x: Math.round(restX * dpr),
+            y: Math.round(restY * dpr),
+            width: Math.round(restW * dpr),
+            height: Math.round(restH * dpr),
+            radius: Math.round(capsuleRadius * dpr),
+          },
+          pointerPosRef.current.inside
+        );
       }
-      onClickThroughRectsChange(rects);
+
+      if (isDockHidden) {
+        onGlassCapsuleRectChange?.(null);
+        onClickThroughRectsChange?.([]);
+        return;
+      }
+
+      if (onGlassCapsuleRectChange) {
+        if (reduceTransparency) {
+          onGlassCapsuleRectChange(null);
+        } else {
+          const liveRaw = cap.getBoundingClientRect();
+          const liveRect = {
+            left: liveRaw.left - (vertical ? 0 : halfDelta),
+            top: liveRaw.top - (vertical ? halfDelta : 0),
+            width: liveRaw.width + (vertical ? 0 : halfDelta * 2),
+            height: liveRaw.height + (vertical ? halfDelta * 2 : 0),
+          };
+          const clamped = clampRectToViewport(liveRect, window.innerWidth, window.innerHeight);
+          if (!clamped) {
+            onGlassCapsuleRectChange(null);
+          } else {
+            const physW = Math.round(clamped.width * dpr);
+            const physH = Math.round(clamped.height * dpr);
+            const physR = Math.min(Math.round(capsuleRadius * dpr), Math.floor(Math.min(physW, physH) / 2));
+            onGlassCapsuleRectChange({
+              x: Math.round(clamped.left * dpr),
+              y: Math.round(clamped.top * dpr),
+              width: physW,
+              height: physH,
+              radius: physR,
+            });
+          }
+        }
+      }
+
+      if (onClickThroughRectsChange) {
+        const rects: RegionRect[] = [];
+        // Include generous interactive headroom when hovering or magnifying so arch-lifted icon tips and labels stay clickable,
+        // and extend strictly across the capsule's main-axis span to the screen edge to bridge the 8px margin.
+        const magHeadroom = settings.magnificationEnabled
+          ? Math.ceil(peakSize - baseSize + computeDockMagnificationArchLift(peakSize, baseSize) + 48)
+          : 36;
+        if (position === "bottom") {
+          const yCss = r.top - magHeadroom;
+          rects.push({
+            x: Math.floor((r.left - halfDelta - 8) * dpr),
+            y: Math.floor(yCss * dpr),
+            width: Math.ceil((r.width + halfDelta * 2 + 16) * dpr),
+            height: Math.ceil(Math.max(r.height + magHeadroom + 8, window.innerHeight - yCss) * dpr),
+            radius: Math.round(capsuleRadius * dpr),
+          });
+        } else if (position === "left") {
+          const rightCss = r.left + r.width + magHeadroom;
+          rects.push({
+            x: 0,
+            y: Math.floor((r.top - halfDelta - 8) * dpr),
+            width: Math.ceil(Math.max(r.width + magHeadroom + 8, rightCss) * dpr),
+            height: Math.ceil((r.height + halfDelta * 2 + 16) * dpr),
+            radius: Math.round(capsuleRadius * dpr),
+          });
+        } else {
+          const xCss = r.left - magHeadroom;
+          rects.push({
+            x: Math.floor(xCss * dpr),
+            y: Math.floor((r.top - halfDelta - 8) * dpr),
+            width: Math.ceil(Math.max(r.width + magHeadroom + 8, window.innerWidth - xCss) * dpr),
+            height: Math.ceil((r.height + halfDelta * 2 + 16) * dpr),
+            radius: Math.round(capsuleRadius * dpr),
+          });
+        }
+        onClickThroughRectsChange(rects);
+      }
     },
     [
-      autoHideVisible,
       baseSize,
       capsuleRadius,
-      edgeRevealActive,
-      isD3dExclusive,
-      isFullscreenHidden,
+      isDockHidden,
       measureRestCapsuleRect,
       onClickThroughRectsChange,
+      onDockRestRectChange,
+      onGlassCapsuleRectChange,
       peakSize,
       position,
-      settings.autoHide,
+      reduceTransparency,
       settings.magnificationEnabled,
+      vertical,
     ]
   );
 
@@ -300,6 +426,10 @@ export function DockBar({
     measureRestCapsuleRect();
     reportRegions();
   }, [measureRestCapsuleRect, reportRegions, entries, settings, hoveredSlotId, dragState?.active, stageBounds]);
+
+  useLayoutEffect(() => {
+    syncHoverPillPosition(hoveredSlotId);
+  }, [hoveredSlotId, entries, position, baseSize, syncHoverPillPosition]);
 
   useEffect(() => {
     const cap = capsuleRef.current;
@@ -382,33 +512,67 @@ export function DockBar({
       );
 
       // Compute uniform rest positions so wave curve never feeds back jitter into neighbor targets
-      const count = p.entries.length;
-      const sepCount = count - itemEntries.length;
-      const totalSpan =
-        itemEntries.length * p.baseSize +
-        sepCount * (DOCK_METRICS.separatorWidth + DOCK_METRICS.separatorMarginX * 2) +
-        Math.max(0, count - 1) * DOCK_METRICS.capsuleGap;
-      const restOuterSpan = totalSpan + DOCK_METRICS.capsulePaddingX * 2;
+      const { restCenters, separatorRestCenters, restOuterSpan } = computeDockRestCenters(
+        p.entries,
+        p.baseSize
+      );
 
-      let cursor = -totalSpan / 2;
-      const restCenters = new Map<string, number>();
-      for (const entry of p.entries) {
-        if (entry.type === "separator") {
-          const w = DOCK_METRICS.separatorWidth + DOCK_METRICS.separatorMarginX * 2;
-          cursor += w + DOCK_METRICS.capsuleGap;
-        } else {
-          restCenters.set(entry.item.slotId, cursor + p.baseSize / 2);
-          cursor += p.baseSize + DOCK_METRICS.capsuleGap;
-        }
+      const rawOffset = pointerMain - capCenter;
+      const inwardCrossPastCapsulePx =
+        p.position === "bottom"
+          ? capRect.top - pointerPosRef.current.y
+          : p.position === "left"
+            ? pointerPosRef.current.x - (capRect.left + capRect.width)
+            : capRect.left - pointerPosRef.current.x;
+
+      const hasValidCapRect = capRect.width > 0 && capRect.height > 0;
+      let effectiveInside = pointerPosRef.current.inside && !dragRef.current?.active;
+      if (effectiveInside && hasValidCapRect) {
+        const preHover = resolveHoveredDockSlot({
+          entries: p.entries,
+          restCenters,
+          separatorRestCenters,
+          itemShifts: lastXformRef.current.itemShifts,
+          separatorShifts: lastXformRef.current.separatorShifts,
+          itemSizes: lastFrameSizesRef.current,
+          baseSize: p.baseSize,
+          restOuterSpan,
+          totalDelta: lastXformRef.current.totalDelta,
+          pointerOffsetPx: rawOffset,
+          inwardCrossPastCapsulePx,
+        });
+        effectiveInside = preHover.withinLocalEnvelope;
       }
 
-      const pointerOffset = pointerPosRef.current.inside ? pointerMain - capCenter : null;
+      let anyMoving = false;
+      let focusOffset: number | null = null;
+      if (effectiveInside) {
+        if (smoothPointerMainRef.current === null || p.reduceMotion) {
+          smoothPointerMainRef.current = pointerMain;
+        } else {
+          const alpha = 1 - Math.exp(-dt / MOTION_TIMINGS.dockMagnification.pointerSmoothTauSec);
+          smoothPointerMainRef.current += (pointerMain - smoothPointerMainRef.current) * alpha;
+        }
+        if (Math.abs(pointerMain - smoothPointerMainRef.current) > 0.05) {
+          anyMoving = true;
+        }
+        const smoothOffset = smoothPointerMainRef.current - capCenter;
+        focusOffset = resolveDockMagnificationFocusOffset(
+          p.entries,
+          smoothOffset,
+          p.baseSize,
+          p.peakSize,
+          p.magnification
+        );
+      } else {
+        smoothPointerMainRef.current = null;
+      }
+
       const steps = Math.max(1, Math.ceil(dt * 240));
       const h = dt / steps;
       const k = MOTION_SPRINGS.dockMagnify.stiffness / MOTION_SPRINGS.dockMagnify.mass;
       const c = MOTION_SPRINGS.dockMagnify.damping / MOTION_SPRINGS.dockMagnify.mass;
 
-      let anyMoving = false;
       const frameSizes = new Map<string, number>();
 
       for (const { item } of itemEntries) {
@@ -417,11 +581,11 @@ export function DockBar({
 
         const st = getMotion(item.slotId, p.baseSize);
         const restCenter = restCenters.get(item.slotId) ?? 0;
-        const dist = pointerOffset === null ? null : pointerOffset - restCenter;
+        const dist = focusOffset === null ? null : focusOffset - restCenter;
         const isDraggingThis = dragRef.current?.active && dragRef.current.sourceSlotId === item.slotId;
 
         const scaleTarget =
-          isDraggingThis || !pointerPosRef.current.inside
+          isDraggingThis || focusOffset === null
             ? 1
             : computeDockMagnificationScale(dist, p.baseSize, p.peakSize, p.magnification);
         const targetSize = p.baseSize * scaleTarget;
@@ -457,6 +621,10 @@ export function DockBar({
           for (let s = 0; s < steps; s += 1) {
             st.velocity = (st.velocity + h * k * (targetSize - st.size)) / (1 + h * c + h * h * k);
             st.size += st.velocity * h;
+            if (!st.hopping && st.size < p.baseSize) {
+              st.size = p.baseSize;
+              if (st.velocity < 0) st.velocity = 0;
+            }
 
             if (st.hopping) {
               st.rise -= st.gravity * h;
@@ -481,14 +649,17 @@ export function DockBar({
         }
         if (st.hopping) anyMoving = true;
 
-        const safeSize = Math.max(DOCK_METRICS.iconSizeMin, st.size);
+        const safeSize = Math.max(p.baseSize, st.size);
         frameSizes.set(item.slotId, safeSize);
       }
 
       const xform = computeDockMagnificationShifts(p.entries, p.baseSize, restOuterSpan, frameSizes);
       totalDeltaRef.current = xform.totalDelta;
+      lastFrameSizesRef.current = frameSizes;
+      lastXformRef.current = xform;
 
       // Apply pure GPU transforms (translate3d / scale) with zero DOM width/height mutations
+      let maxTopRise = 0;
       for (const { item } of itemEntries) {
         const node = itemRefs.current.get(item.slotId);
         if (!node) continue;
@@ -496,6 +667,10 @@ export function DockBar({
         const safeSize = frameSizes.get(item.slotId) ?? p.baseSize;
         const scale = safeSize / p.baseSize;
         const shift = xform.itemShifts.get(item.slotId) ?? 0;
+        const archLift = computeDockMagnificationArchLift(safeSize, p.baseSize);
+        const totalCrossLift = archLift + st.lift;
+        const topRise = Math.max(0, safeSize - p.baseSize) + totalCrossLift;
+        if (topRise > maxTopRise) maxTopRise = topRise;
 
         node.style.transform =
           Math.abs(shift) < 0.02
@@ -503,16 +678,15 @@ export function DockBar({
             : p.vertical
               ? `translate3d(0, ${shift.toFixed(2)}px, 0)`
               : `translate3d(${shift.toFixed(2)}px, 0, 0)`;
-        node.style.setProperty("--slot-mag-lift", `${(safeSize - p.baseSize).toFixed(2)}px`);
 
         const tile = node.querySelector<HTMLElement>(".gg-dock-tile");
         if (tile) {
           if (p.position === "bottom") {
-            tile.style.transform = `translate3d(-50%, ${-st.lift.toFixed(2)}px, 0) scale(${scale.toFixed(4)})`;
+            tile.style.transform = `translate3d(-50%, ${-totalCrossLift.toFixed(2)}px, 0) scale(${scale.toFixed(4)})`;
           } else if (p.position === "left") {
-            tile.style.transform = `translate3d(${st.lift.toFixed(2)}px, -50%, 0) scale(${scale.toFixed(4)})`;
+            tile.style.transform = `translate3d(${totalCrossLift.toFixed(2)}px, -50%, 0) scale(${scale.toFixed(4)})`;
           } else {
-            tile.style.transform = `translate3d(${-st.lift.toFixed(2)}px, -50%, 0) scale(${scale.toFixed(4)})`;
+            tile.style.transform = `translate3d(${-totalCrossLift.toFixed(2)}px, -50%, 0) scale(${scale.toFixed(4)})`;
           }
         }
       }
@@ -538,7 +712,45 @@ export function DockBar({
               : `scale3d(${xform.backingScale.toFixed(5)}, 1, 1)`;
       }
 
-      if (onClickThroughRectsChange && (anyMoving || pointerPosRef.current.inside)) {
+      const hitShieldNode = hitShieldRef.current;
+      if (hitShieldNode) {
+        if (effectiveInside && (xform.totalDelta > 0.05 || maxTopRise > 0.5)) {
+          const thicknessPx = p.baseSize + DOCK_METRICS.capsulePaddingY + 11;
+          const mainScale = restOuterSpan > 0 ? (restOuterSpan + xform.totalDelta + 12) / restOuterSpan : 1;
+          const crossScale = thicknessPx > 0 ? (thicknessPx + maxTopRise + 10) / thicknessPx : 1;
+          hitShieldNode.style.transform = p.vertical
+            ? `scale3d(${crossScale.toFixed(4)}, ${mainScale.toFixed(4)}, 1)`
+            : `scale3d(${mainScale.toFixed(4)}, ${crossScale.toFixed(4)}, 1)`;
+        } else {
+          hitShieldNode.style.transform = "";
+        }
+      }
+
+      if (pointerPosRef.current.inside && !dragRef.current?.active && !p.hasActiveMenu) {
+        if (effectiveInside) {
+          const postHover = resolveHoveredDockSlot({
+            entries: p.entries,
+            restCenters,
+            separatorRestCenters,
+            itemShifts: xform.itemShifts,
+            separatorShifts: xform.separatorShifts,
+            itemSizes: frameSizes,
+            baseSize: p.baseSize,
+            restOuterSpan,
+            totalDelta: xform.totalDelta,
+            pointerOffsetPx: rawOffset,
+            inwardCrossPastCapsulePx,
+          });
+          setHoveredSlotSync(postHover.slotId);
+        } else {
+          setHoveredSlotSync(null);
+        }
+      }
+      if (hoveredSlotIdRef.current) {
+        syncHoverPillPosition(hoveredSlotIdRef.current);
+      }
+
+      if ((onClickThroughRectsChange || onGlassCapsuleRectChange) && (anyMoving || pointerPosRef.current.inside)) {
         reportRegions(xform.totalDelta);
       }
 
@@ -564,16 +776,78 @@ export function DockBar({
         rafRef.current = 0;
       }
     };
-  }, [measureRestCapsuleRect, onClickThroughRectsChange, reportRegions]);
+  }, [measureRestCapsuleRect, onClickThroughRectsChange, reportRegions, setHoveredSlotSync, syncHoverPillPosition]);
 
   // Wake animation loop whenever inputs or settings change
   useEffect(() => {
     wakeRef.current?.();
   }, [entries, settings, launchingSlotIds, flashingSlotIds, dragState?.active]);
 
+  // Sync live companion backdrop blur while sliding in and reset hover state when hidden
+  const prevHiddenRef = useRef<boolean>(isDockHidden);
+  useEffect(() => {
+    const wasHidden = prevHiddenRef.current;
+    prevHiddenRef.current = isDockHidden;
+
+    if (isDockHidden) {
+      pointerPosRef.current.inside = false;
+      smoothPointerMainRef.current = null;
+      setHoveredSlotSync(null);
+      return;
+    }
+
+    if (!wasHidden || !onGlassCapsuleRectChange || reduceMotion) return;
+
+    let alive = true;
+    let rafId = 0;
+    const startedAt = performance.now();
+    const shellEl = shellRef.current;
+
+    const stopLoop = () => {
+      alive = false;
+      if (rafId) {
+        cancelAnimationFrame(rafId);
+        rafId = 0;
+      }
+      if (shellEl) {
+        shellEl.removeEventListener("transitionend", onTransitionEnd);
+      }
+    };
+
+    const onTransitionEnd = (ev: TransitionEvent) => {
+      if (ev.target === shellEl && ev.propertyName === "transform") {
+        reportRegions();
+        stopLoop();
+      }
+    };
+
+    if (shellEl) {
+      shellEl.addEventListener("transitionend", onTransitionEnd);
+    }
+
+    const step = () => {
+      if (!alive) return;
+      reportRegions();
+      if (performance.now() - startedAt < 450) {
+        rafId = requestAnimationFrame(step);
+      } else {
+        stopLoop();
+      }
+    };
+    rafId = requestAnimationFrame(step);
+
+    return () => {
+      stopLoop();
+    };
+  }, [isDockHidden, onGlassCapsuleRectChange, reduceMotion, reportRegions]);
+
+  useEffect(() => {
+    onDraggingChange?.(Boolean(dragState?.active));
+  }, [dragState?.active, onDraggingChange]);
+
   // Auto-hide hover reveal management (sandbox + native)
   useEffect(() => {
-    if (!settings.autoHide) {
+    if (!isHiddenMode) {
       setAutoHideVisible(true);
       return;
     }
@@ -597,7 +871,7 @@ export function DockBar({
         hideTimerRef.current = null;
       }
     };
-  }, [activeMenu, dragState?.active, edgeRevealActive, hoveredSlotId, settings.autoHide]);
+  }, [activeMenu, dragState?.active, edgeRevealActive, hoveredSlotId, isHiddenMode]);
 
   // Tauri native file drop listener
   useEffect(() => {
@@ -728,7 +1002,7 @@ export function DockBar({
       };
       dragRef.current = next;
       setDragState(next);
-      setHoveredSlotId(null);
+      setHoveredSlotSync(null);
     };
 
     const onUp = (ev: PointerEvent) => {
@@ -790,8 +1064,11 @@ export function DockBar({
 
   // Edge hover sensor for sandbox mode
   const handleSensorEnter = () => {
-    if (!settings.autoHide && !isFullscreenHidden) return;
-    if (isFullscreenHidden && isD3dExclusive) return;
+    if (!isHiddenMode) return;
+    if (hideTimerRef.current !== null) {
+      window.clearTimeout(hideTimerRef.current);
+      hideTimerRef.current = null;
+    }
     if (revealTimerRef.current !== null) window.clearTimeout(revealTimerRef.current);
     revealTimerRef.current = window.setTimeout(() => {
       revealTimerRef.current = null;
@@ -804,11 +1081,14 @@ export function DockBar({
       window.clearTimeout(revealTimerRef.current);
       revealTimerRef.current = null;
     }
+    if (isHiddenMode && !pointerPosRef.current.inside && !dragRef.current?.active && !activeMenu) {
+      if (hideTimerRef.current !== null) window.clearTimeout(hideTimerRef.current);
+      hideTimerRef.current = window.setTimeout(() => {
+        hideTimerRef.current = null;
+        setAutoHideVisible(false);
+      }, MOTION_TIMINGS.dockAutoHide.hideDelayMs);
+    }
   };
-
-  const isDockHidden =
-    (isFullscreenHidden && (isD3dExclusive || !edgeRevealActive)) ||
-    (settings.autoHide && !autoHideVisible && !edgeRevealActive && !dragState?.active && !activeMenu);
 
   const pinnedItems = useMemo(
     () =>
@@ -840,14 +1120,17 @@ export function DockBar({
 
   const hoverThemeClass = theme === "light" ? "gg-dock-pill--light" : "gg-dock-pill--dark";
   const dockThemeClass = theme === "dark" ? "gg-theme-dark" : "gg-theme-light";
+  const hoveredItem = useMemo(() => {
+    if (!hoveredSlotId) return null;
+    const found = entries.find((e) => e.type === "item" && e.item.slotId === hoveredSlotId);
+    return found && found.type === "item" ? found.item : null;
+  }, [entries, hoveredSlotId]);
 
   return (
     <>
-      {(settings.autoHide || (isFullscreenHidden && !isD3dExclusive)) && (
+      {embedded && isHiddenMode && (
         <div
-          className={`gg-dock-edge-sensor gg-dock-edge-sensor--${position} ${
-            embedded ? "gg-dock-edge-sensor--embedded" : ""
-          }`}
+          className={`gg-dock-edge-sensor gg-dock-edge-sensor--${position} gg-dock-edge-sensor--embedded`}
           onPointerEnter={handleSensorEnter}
           onPointerLeave={handleSensorLeave}
         />
@@ -873,18 +1156,22 @@ export function DockBar({
           }}
           onPointerEnter={(e) => {
             pointerPosRef.current = { x: e.clientX, y: e.clientY, inside: true };
+            smoothPointerMainRef.current = vertical ? e.clientY : e.clientX;
             if (hideTimerRef.current !== null) {
               window.clearTimeout(hideTimerRef.current);
               hideTimerRef.current = null;
             }
             setAutoHideVisible(true);
+            reportRegions();
             wakeRef.current?.();
           }}
           onPointerLeave={() => {
             pointerPosRef.current.inside = false;
-            setHoveredSlotId(null);
+            smoothPointerMainRef.current = null;
+            setHoveredSlotSync(null);
+            reportRegions();
             wakeRef.current?.();
-            if (settings.autoHide && !dragRef.current?.active && !activeMenu) {
+            if (isHiddenMode && !dragRef.current?.active && !activeMenu) {
               if (hideTimerRef.current !== null) window.clearTimeout(hideTimerRef.current);
               hideTimerRef.current = window.setTimeout(() => {
                 hideTimerRef.current = null;
@@ -907,6 +1194,13 @@ export function DockBar({
               borderRadius={capsuleRadius}
             />
           </div>
+
+          {/* Transparent pointer hit-shield spanning magnified gaps & arch lift so sweep never drops mid-dock */}
+          <div
+            ref={hitShieldRef}
+            className={`gg-dock-hit-shield gg-dock-hit-shield--${position}`}
+            aria-hidden="true"
+          />
 
           <div className={`gg-dock-track gg-dock-track--${position}`}>
             {entries.map((entry, idx) => {
@@ -968,7 +1262,6 @@ export function DockBar({
               const indicatorStyle = settings.showIndicators
                 ? resolveDockIndicatorStyle(item.indicator, theme)
                 : null;
-              const isHovered = hoveredSlotId === item.slotId && !dragState?.active;
               const isDropTarget = dropTargetSlotId === item.slotId;
 
               return (
@@ -993,12 +1286,6 @@ export function DockBar({
                       isDraggedAway ? "gg-dock-slot-item--dragged-hidden" : ""
                     } ${isDropTarget ? "gg-dock-slot-item--drop-target" : ""}`}
                     style={{ width: `${baseSize}px`, height: `${baseSize}px` }}
-                    onPointerEnter={() => {
-                      if (!dragRef.current?.active) setHoveredSlotId(item.slotId);
-                    }}
-                    onPointerLeave={() => {
-                      setHoveredSlotId((cur) => (cur === item.slotId ? null : cur));
-                    }}
                   >
                     <button
                       type="button"
@@ -1009,6 +1296,16 @@ export function DockBar({
                       }
                       className="gg-dock-slot"
                       onPointerDown={(ev) => handleSlotPointerDown(ev, item)}
+                      onFocus={() => {
+                        if (!pointerPosRef.current.inside && !dragRef.current?.active) {
+                          setHoveredSlotSync(item.slotId);
+                        }
+                      }}
+                      onBlur={() => {
+                        if (!pointerPosRef.current.inside) {
+                          setHoveredSlotSync(null);
+                        }
+                      }}
                       onClick={() => {
                         if (suppressClickSlotRef.current === item.slotId) {
                           suppressClickSlotRef.current = null;
@@ -1027,7 +1324,7 @@ export function DockBar({
                               : rect.left + rect.width / 2;
                         const anchorY =
                           position === "bottom" ? rect.top : rect.top + rect.height / 2;
-                        setHoveredSlotId(null);
+                        setHoveredSlotSync(null);
                         onOpenContextMenu(item, anchorX, anchorY);
                       }}
                       onDragOver={(ev) => {
@@ -1073,18 +1370,6 @@ export function DockBar({
                         }}
                       />
                     ) : null}
-
-                    {isHovered ? (
-                      <span
-                        className={`gg-dock-hover-pill gg-dock-hover-pill--${position} ${hoverThemeClass}`}
-                        role="tooltip"
-                      >
-                        <span className="gg-dock-hover-pill__title">{item.label}</span>
-                        {item.indicator === "background" ? (
-                          <span className="gg-dock-hover-pill__sub">Running in Background</span>
-                        ) : null}
-                      </span>
-                    ) : null}
                   </div>
 
                   {isLastBeforeRightSep ? (
@@ -1101,6 +1386,19 @@ export function DockBar({
               );
             })}
           </div>
+
+          {hoveredItem && !dragState?.active && !activeMenu ? (
+            <span
+              ref={hoverPillRef}
+              className={`gg-dock-hover-pill gg-dock-hover-pill--${position} ${hoverThemeClass}`}
+              role="tooltip"
+            >
+              <span className="gg-dock-hover-pill__title">{hoveredItem.label}</span>
+              {hoveredItem.indicator === "background" ? (
+                <span className="gg-dock-hover-pill__sub">Running in Background</span>
+              ) : null}
+            </span>
+          ) : null}
         </div>
       </div>
 

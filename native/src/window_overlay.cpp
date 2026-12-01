@@ -18,6 +18,7 @@ struct OverlayRegionEntry {
   LONG_PTR base_ex_style = 0;
   bool has_base_ex = false;
   bool passthrough_active = false;
+  bool full_window_interactive = false;
 };
 
 struct OverlaySyncUpdate {
@@ -71,8 +72,24 @@ bool point_in_rounded_rect(int32_t px, int32_t py, const GgRegionRect& r) noexce
   return (dx * dx + dy * dy) <= static_cast<int64_t>(rad) * static_cast<int64_t>(rad);
 }
 
+bool is_full_window_interactive(HWND hwnd, const std::vector<GgRegionRect>& rects) noexcept {
+  if (rects.empty() || !hwnd || !IsWindow(hwnd)) return false;
+  RECT rc{};
+  if (!GetWindowRect(hwnd, &rc)) return false;
+  const int32_t win_w = static_cast<int32_t>(rc.right - rc.left);
+  const int32_t win_h = static_cast<int32_t>(rc.bottom - rc.top);
+  if (win_w <= 0 || win_h <= 0) return false;
+  for (const auto& r : rects) {
+    if (r.radius <= 0 && r.x <= 0 && r.y <= 0 && r.x + r.width >= win_w && r.y + r.height >= win_h) {
+      return true;
+    }
+  }
+  return false;
+}
+
 bool point_in_entry_screen(HWND hwnd, const OverlayRegionEntry& entry, POINT screen_pt) noexcept {
   if (entry.rects.empty()) return false;
+  screen_pt = gg::clamp_point_to_monitors(screen_pt);
   RECT rc{};
   if (!GetWindowRect(hwnd, &rc)) return false;
   if (!PtInRect(&rc, screen_pt)) return false;
@@ -134,6 +151,30 @@ LRESULT CALLBACK no_activate_subclass_proc(
         return 0;
       }
       break;
+    case WM_NCHITTEST: {
+      const LRESULT hit = DefSubclassProc(hwnd, msg, wparam, lparam);
+      switch (hit) {
+        case HTLEFT:
+        case HTRIGHT:
+        case HTTOP:
+        case HTTOPLEFT:
+        case HTTOPRIGHT:
+        case HTBOTTOM:
+        case HTBOTTOMLEFT:
+        case HTBOTTOMRIGHT:
+        case HTBORDER:
+          return HTCLIENT;
+        default:
+          return hit;
+      }
+    }
+    case WM_SYSCOMMAND: {
+      const WPARAM cmd = wparam & 0xFFF0;
+      if (cmd == SC_SIZE || cmd == SC_MOVE || cmd == SC_MAXIMIZE || cmd == SC_MINIMIZE) {
+        return 0;
+      }
+      break;
+    }
     case WM_PARENTNOTIFY: {
       if (LOWORD(wparam) == WM_CREATE) {
         HWND child = reinterpret_cast<HWND>(lparam);
@@ -144,6 +185,7 @@ LRESULT CALLBACK no_activate_subclass_proc(
       break;
     }
     case WM_NCDESTROY:
+      gg::destroy_window_backdrop_blur(hwnd);
       gg::clear_overlay_region(hwnd);
       RemoveWindowSubclass(hwnd, no_activate_subclass_proc, uIdSubclass);
       break;
@@ -162,6 +204,23 @@ BOOL CALLBACK subclass_child_proc(HWND child, LPARAM) {
 
 namespace gg {
 
+POINT clamp_point_to_monitors(POINT pt) noexcept {
+  if (MonitorFromPoint(pt, MONITOR_DEFAULTTONULL) != nullptr) {
+    return pt;
+  }
+  HMONITOR hmon = MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST);
+  MONITORINFO mi{};
+  mi.cbSize = sizeof(mi);
+  if (!hmon || !GetMonitorInfoW(hmon, &mi)) {
+    return pt;
+  }
+  const LONG max_x = (std::max)(mi.rcMonitor.left, mi.rcMonitor.right - 1);
+  const LONG max_y = (std::max)(mi.rcMonitor.top, mi.rcMonitor.bottom - 1);
+  pt.x = (std::max)(mi.rcMonitor.left, (std::min)(pt.x, max_x));
+  pt.y = (std::max)(mi.rcMonitor.top, (std::min)(pt.y, max_y));
+  return pt;
+}
+
 bool overlay_peek_needs_passthrough_sync(int32_t screen_x, int32_t screen_y, bool mouse_down) noexcept {
   auto& s = overlay_store();
   std::unique_lock<std::mutex> lk(s.mtx, std::try_to_lock);
@@ -169,11 +228,10 @@ bool overlay_peek_needs_passthrough_sync(int32_t screen_x, int32_t screen_y, boo
   const POINT pt{screen_x, screen_y};
   for (const auto& [hw, entry] : s.entries) {
     if (!hw || !IsWindow(hw) || !IsWindowVisible(hw)) continue;
-    const bool inside = point_in_entry_screen(hw, entry, pt);
     if (mouse_down && !entry.passthrough_active) {
       continue;  // Keep capture intact during Dock drag-out or slider drag.
     }
-    const bool desired = !inside;
+    const bool desired = entry.full_window_interactive ? false : !point_in_entry_screen(hw, entry, pt);
     if (desired != entry.passthrough_active) {
       return true;
     }
@@ -182,6 +240,7 @@ bool overlay_peek_needs_passthrough_sync(int32_t screen_x, int32_t screen_y, boo
 }
 
 void notify_overlay_passthrough_sync(int32_t screen_x, int32_t screen_y, bool mouse_down) {
+  notify_backdrop_scene_activity();
   std::vector<OverlaySyncUpdate> updates;
   {
     auto& s = overlay_store();
@@ -193,7 +252,7 @@ void notify_overlay_passthrough_sync(int32_t screen_x, int32_t screen_y, bool mo
       if (mouse_down && !entry.passthrough_active) {
         continue;
       }
-      const bool desired = !point_in_entry_screen(hw, entry, pt);
+      const bool desired = entry.full_window_interactive ? false : !point_in_entry_screen(hw, entry, pt);
       if (desired != entry.passthrough_active) {
         entry.passthrough_active = desired;
         updates.push_back(OverlaySyncUpdate{hw, entry.base_ex_style, desired});
@@ -257,6 +316,16 @@ void shutdown_overlay_passthrough() noexcept {
   }
 }
 
+void collect_overlay_hwnds(std::vector<HWND>& out_hwnds) {
+  auto& s = overlay_store();
+  std::lock_guard<std::mutex> lk(s.mtx);
+  for (const auto& [hw, _] : s.entries) {
+    if (hw && IsWindow(hw)) {
+      out_hwnds.push_back(hw);
+    }
+  }
+}
+
 }  // namespace gg
 
 extern "C" {
@@ -264,6 +333,10 @@ extern "C" {
 GgResult gg_make_window_non_activating(intptr_t hwnd_raw, uint8_t hide_from_taskbar) {
   HWND hwnd = reinterpret_cast<HWND>(hwnd_raw);
   if (!IsWindow(hwnd)) return gg::err_result(ERROR_INVALID_WINDOW_HANDLE, "invalid HWND");
+
+  LONG_PTR style = GetWindowLongPtrW(hwnd, GWL_STYLE);
+  style &= ~(WS_THICKFRAME | WS_MAXIMIZEBOX | WS_MINIMIZEBOX);
+  SetWindowLongPtrW(hwnd, GWL_STYLE, style);
 
   LONG_PTR ex_style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
   ex_style |= WS_EX_NOACTIVATE;
@@ -335,9 +408,16 @@ GgResult gg_set_window_click_through_rects(intptr_t hwnd_raw, const GgRegionRect
       entry.has_base_ex = true;
     }
     entry.rects = std::move(normalized);
+    entry.full_window_interactive = is_full_window_interactive(hwnd, entry.rects);
     base_ex = entry.base_ex_style;
 
-    if (have_cursor) {
+    if (entry.full_window_interactive) {
+      desired_passthrough = false;
+      if (entry.passthrough_active) {
+        entry.passthrough_active = false;
+        should_apply = true;
+      }
+    } else if (have_cursor) {
       const bool inside = point_in_entry_screen(hwnd, entry, cur);
       if (!(mouse_down && !entry.passthrough_active)) {
         desired_passthrough = !inside;

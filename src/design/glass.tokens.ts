@@ -26,6 +26,8 @@ export interface ResolvedGlassMaterial {
   theme: ResolvedTheme;
   reduceTransparency: boolean;
   refractionEnabled: boolean;
+  backdropBlurSigmaPx: number;
+  backdropSaturation: number;
   surfaceProps: Pick<
     GlassSurfaceProps,
     | "blur"
@@ -124,6 +126,8 @@ export function resolveGlassMaterial(input: GlassMaterialInput): ResolvedGlassMa
       theme: input.theme,
       reduceTransparency: true,
       refractionEnabled: false,
+      backdropBlurSigmaPx: 0,
+      backdropSaturation: 1,
       surfaceProps: {
         blur: 0,
         distortionScale: 0,
@@ -164,12 +168,12 @@ export function resolveGlassMaterial(input: GlassMaterialInput): ResolvedGlassMa
   let clampedFrostAlpha: number;
   if (input.kind === "dock") {
     if (isLight) {
-      const dockBase = slider <= 0.5 ? lerp(0.42, 0.58, slider * 2) : lerp(0.58, 0.84, (slider - 0.5) * 2);
-      const subtleDarkAssist = Math.max(0, (0.35 - luminance) * 0.08);
-      clampedFrostAlpha = Math.max(0.4, Math.min(0.88, dockBase + subtleDarkAssist));
+      const dockBase = slider <= 0.5 ? lerp(0.14, 0.22, slider * 2) : lerp(0.22, 0.62, (slider - 0.5) * 2);
+      const subtleDarkAssist = Math.max(0, (0.35 - luminance) * 0.05);
+      clampedFrostAlpha = Math.max(0.14, Math.min(0.68, dockBase + subtleDarkAssist));
     } else {
-      const dockBase = slider <= 0.5 ? lerp(0.54, 0.68, slider * 2) : lerp(0.68, 0.88, (slider - 0.5) * 2);
-      clampedFrostAlpha = Math.max(0.52, Math.min(0.9, dockBase + brightSceneGuard * 0.35));
+      const dockBase = slider <= 0.5 ? lerp(0.16, 0.26, slider * 2) : lerp(0.26, 0.66, (slider - 0.5) * 2);
+      clampedFrostAlpha = Math.max(0.16, Math.min(0.72, dockBase + brightSceneGuard * 0.25));
     }
   } else {
     const baseCurve =
@@ -186,35 +190,37 @@ export function resolveGlassMaterial(input: GlassMaterialInput): ResolvedGlassMa
   const tintRgb =
     input.kind === "dock"
       ? isLight
-        ? "236, 240, 248"
-        : "24, 27, 34"
+        ? "242, 244, 250"
+        : "86, 92, 108"
       : isLight
         ? "246, 248, 252"
         : "24, 26, 32";
   const scrimAlpha =
     input.kind === "menu" || input.kind === "popover"
       ? clampUnit((isLight ? 0.1 : 0.12) + slider * 0.12 + brightSceneGuard * 0.5)
-      : clampUnit(0.02 + slider * 0.05);
+      : clampUnit(0.015 + slider * 0.035);
 
-  const blurPx =
+  const backdropBlurSigmaPx =
     input.kind === "dock"
-      ? Math.round(lerp(16, 36, slider))
-      : Math.max(8, Math.round(lerp(10, 26, slider) + bias.blurBias));
-  const distortionScale = Math.round(lerp(-78, -16, slider) * bias.distortFactor);
-  // `displace` maps to <feGaussianBlur stdDeviation> in GlassSurface SVG filter: crisp refraction at Clear, deep frost at Opaque.
-  const displace = round3(lerp(2.2, 13.5, slider) + Math.max(0, bias.blurBias * 0.35));
-  const saturation = round3(
-    input.kind === "dock" ? lerp(1.36, 1.12, slider) : lerp(1.52, 1.12, slider)
+      ? round3(slider <= 0.5 ? lerp(7.5, 12.5, slider * 2) : lerp(12.5, 22.0, (slider - 0.5) * 2))
+      : round3(Math.max(6, lerp(8.5, 20.0, slider) + bias.blurBias));
+  const blurPx = Math.round(backdropBlurSigmaPx);
+  const distortionScale = Math.round(lerp(-26, -8, slider) * bias.distortFactor);
+  // `displace` maps to <feGaussianBlur stdDeviation> in GlassSurface SVG filter, matching native D2D blur sigma.
+  const displace = backdropBlurSigmaPx;
+  const backdropSaturation = round3(
+    input.kind === "dock" ? lerp(1.3, 1.1, slider) : lerp(1.38, 1.12, slider)
   );
+  const saturation = backdropSaturation;
   const opacity = round3(lerp(0.84, 0.98, slider));
   const backgroundOpacity = round3(lerp(0.04, 0.28, slider) + Math.max(0, bias.frostBoost * 0.35));
   const chromaSpread = (1 - slider) * (input.kind === "dock" ? 1 : 0.4);
 
   const isDock = input.kind === "dock";
-  const rimTopLeft = isLight ? round3(lerp(0.56, 0.36, slider)) : round3(lerp(0.38, 0.22, slider));
-  const rimMidTop = isLight ? round3(lerp(0.32, 0.2, slider)) : round3(lerp(0.2, 0.12, slider));
-  const rimSide = isLight ? round3(lerp(0.16, 0.11, slider)) : round3(lerp(0.09, 0.06, slider));
-  const rimBottomRight = isLight ? round3(lerp(0.38, 0.24, slider)) : round3(lerp(0.24, 0.14, slider));
+  const rimTopLeft = isLight ? round3(lerp(0.48, 0.3, slider)) : round3(lerp(0.36, 0.2, slider));
+  const rimMidTop = isLight ? round3(lerp(0.24, 0.15, slider)) : round3(lerp(0.18, 0.1, slider));
+  const rimSide = isLight ? round3(lerp(0.12, 0.08, slider)) : round3(lerp(0.09, 0.05, slider));
+  const rimBottomRight = isLight ? round3(lerp(0.3, 0.2, slider)) : round3(lerp(0.22, 0.12, slider));
   const rimGradient = `linear-gradient(168deg, rgba(255, 255, 255, ${rimTopLeft}) 0%, rgba(255, 255, 255, ${rimMidTop}) 24%, rgba(255, 255, 255, ${rimSide}) 52%, rgba(255, 255, 255, ${rimMidTop}) 78%, rgba(255, 255, 255, ${rimBottomRight}) 100%)`;
 
   const specTopAlpha = isDock
@@ -259,6 +265,8 @@ export function resolveGlassMaterial(input: GlassMaterialInput): ResolvedGlassMa
     theme: input.theme,
     reduceTransparency: false,
     refractionEnabled: true,
+    backdropBlurSigmaPx,
+    backdropSaturation,
     surfaceProps: {
       blur: blurPx,
       distortionScale,

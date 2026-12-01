@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { FileText, Sparkles, Monitor, BellRing, Maximize2 } from "lucide-react";
 import { WALLPAPER_PRESETS, getWallpaperPreset } from "../assets/slots/wallpapers";
 import { GLASS_NOTCH_VALUES, type ThemePreference } from "../design/glass.tokens";
+import { computeDockMagnificationArchLift } from "../design/dock.tokens";
 import { resolveEffectiveTheme, useAppearanceStore } from "../design/appearanceStore";
 import { DockBar } from "../dock/DockBar";
 import { useDockController } from "../dock/useDockController";
@@ -59,9 +60,9 @@ export function DockSandboxApp({ onSwitchTab }: DockSandboxAppProps) {
       if (!m) return;
       const scale = Math.max(1, (m.dpiX || 96) / 96);
       const thick = Math.round((s.iconSize + 24) * scale);
-      const headroom = Math.round(
-        ((s.magnificationEnabled ? s.magnifiedSize : s.iconSize) + 74) * scale
-      );
+      const peak = s.magnificationEnabled ? Math.max(s.iconSize, s.magnifiedSize) : s.iconSize;
+      const archLift = s.magnificationEnabled ? computeDockMagnificationArchLift(peak, s.iconSize) : 0;
+      const headroom = Math.round((peak + archLift + 74) * scale);
       const bounds =
         s.position === "bottom"
           ? {

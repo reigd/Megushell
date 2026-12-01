@@ -3,6 +3,7 @@ import { listen } from "@tauri-apps/api/event";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { createMockNativeBridge } from "./mockNative";
 import type {
+  BackdropBlurSpec,
   BackendError,
   BackgroundAppProcess,
   BlurredWallpaperResult,
@@ -68,6 +69,8 @@ function createTauriNativeBridge(): NativeBridge {
       callCommand<BlurredWallpaperResult>("capture_blurred_wallpaper", { monitorIndex, blurRadius }),
     setWindowClickThroughRects: (windowLabel: string, rects: RegionRect[]) =>
       callCommand<void>("set_window_click_through_rects", { windowLabel, rects }),
+    syncWindowBackdropBlur: (windowLabel: string, spec: BackdropBlurSpec) =>
+      callCommand<void>("sync_window_backdrop_blur", { windowLabel, spec }),
     toggleOverlaySpike: (visible: boolean, useDwmFallback: boolean) =>
       callCommand<OverlaySpikeStatus>("toggle_overlay_spike", { visible, useDwmFallback }),
     getForegroundHwnd: () => callCommand<number>("get_foreground_hwnd"),

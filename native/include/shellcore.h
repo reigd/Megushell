@@ -124,6 +124,24 @@ GgResult gg_get_window_click_through_bounds(
     uint8_t* out_is_passthrough);
 intptr_t gg_get_foreground_hwnd(void);
 GgResult gg_get_window_screen_rect(intptr_t hwnd, int32_t* left, int32_t* top, int32_t* right, int32_t* bottom);
+GgResult gg_sync_window_backdrop_blur(
+    intptr_t owner_hwnd,
+    uint8_t enabled,
+    int32_t screen_x,
+    int32_t screen_y,
+    int32_t width,
+    int32_t height,
+    int32_t radius_px,
+    float blur_sigma_px,
+    float saturation);
+GgResult gg_get_window_backdrop_blur_state(
+    intptr_t owner_hwnd,
+    uint8_t* out_active,
+    int32_t* out_left,
+    int32_t* out_top,
+    int32_t* out_width,
+    int32_t* out_height,
+    float* out_sigma_px);
 
 // S3: Low-level keyboard hook for menus without stealing focus
 GgResult gg_set_menu_keyboard_hook(
@@ -149,6 +167,13 @@ GgResult gg_appbar_remove_all(void);
 GgResult gg_query_fullscreen_state(
     int32_t monitor_index,
     uint8_t* out_is_fullscreen,
+    uint8_t* out_is_d3d_exclusive,
+    int32_t* out_quns_code,
+    intptr_t* out_fg_hwnd);
+GgResult gg_query_fullscreen_state_ex(
+    int32_t monitor_index,
+    uint8_t* out_is_fullscreen,
+    uint8_t* out_is_maximized,
     uint8_t* out_is_d3d_exclusive,
     int32_t* out_quns_code,
     intptr_t* out_fg_hwnd);

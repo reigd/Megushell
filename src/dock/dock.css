@@ -116,6 +116,27 @@
   will-change: transform;
 }
 
+.gg-dock-hit-shield {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  pointer-events: auto;
+  background: transparent;
+  will-change: transform;
+}
+
+.gg-dock-hit-shield--bottom {
+  transform-origin: bottom center;
+}
+
+.gg-dock-hit-shield--left {
+  transform-origin: left center;
+}
+
+.gg-dock-hit-shield--right {
+  transform-origin: right center;
+}
+
 .gg-dock-track {
   position: relative;
   z-index: 2;
@@ -313,37 +334,36 @@
   border-radius: 9px;
   white-space: nowrap;
   pointer-events: none;
+  will-change: transform;
   animation: ggHoverPillIn 0.08s cubic-bezier(0.22, 1, 0.36, 1) forwards;
 }
 
 @keyframes ggHoverPillIn {
   from {
     opacity: 0;
-    scale: 0.95;
   }
   to {
     opacity: 1;
-    scale: 1;
   }
 }
 
 .gg-dock-hover-pill--bottom {
-  bottom: calc(var(--dock-base) + 16px);
+  bottom: calc(var(--dock-pad-indicator) + var(--dock-base) + 14px);
   left: 50%;
-  transform: translate3d(-50%, calc(-1 * var(--slot-mag-lift, 0px)), 0);
+  transform: translate3d(-50%, 0, 0);
 }
 
 .gg-dock-hover-pill--left {
-  left: calc(var(--dock-base) + 16px);
+  left: calc(var(--dock-pad-indicator) + var(--dock-base) + 14px);
   top: 50%;
-  transform: translate3d(var(--slot-mag-lift, 0px), -50%, 0);
+  transform: translate3d(0, -50%, 0);
   align-items: flex-start;
 }
 
 .gg-dock-hover-pill--right {
-  right: calc(var(--dock-base) + 16px);
+  right: calc(var(--dock-pad-indicator) + var(--dock-base) + 14px);
   top: 50%;
-  transform: translate3d(calc(-1 * var(--slot-mag-lift, 0px)), -50%, 0);
+  transform: translate3d(0, -50%, 0);
   align-items: flex-end;
 }
 

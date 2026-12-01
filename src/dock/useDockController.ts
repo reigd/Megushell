@@ -25,13 +25,13 @@ import {
 import type { DockRenderEntry, DockSlotItem, PoofParticleBurst } from "./dockTypes";
 
 const DEFAULT_DOCK_CONFIG: DockPersistedConfig = {
-  version: 1,
+  version: 2,
   pinnedApps: [],
   recentApps: [],
   settings: {
     iconSize: 64,
-    magnificationEnabled: false,
-    magnifiedSize: 96,
+    magnificationEnabled: true,
+    magnifiedSize: 104,
     position: "bottom",
     minimizeEffect: "scale",
     animateOpeningApplications: true,
@@ -51,7 +51,9 @@ export interface DockControllerResult {
   flashingSlotIds: ReadonlySet<string>;
   poofs: readonly PoofParticleBurst[];
   isFullscreenHidden: boolean;
+  isMaximized: boolean;
   isD3dExclusive: boolean;
+  isContextMenuOpen: boolean;
   activeMenu: DockContextMenuPayload | null;
   dismissMenu: () => void;
   refreshRuntime: () => Promise<void>;
@@ -78,7 +80,9 @@ export function useDockController(options?: { monitorIndex?: number }): DockCont
   const [launchingSlotIds, setLaunchingSlotIds] = useState<Set<string>>(() => new Set());
   const [poofs, setPoofs] = useState<PoofParticleBurst[]>([]);
   const [activeMenu, setActiveMenu] = useState<DockContextMenuPayload | null>(null);
-  const [isFullscreenHidden, setIsFullscreenHidden] = useState(false);
+  const [nativeContextMenuOpen, setNativeContextMenuOpen] = useState(false);
+  const [isFullscreen, setIsFullscreen] = useState(false);
+  const [isMaximized, setIsMaximized] = useState(false);
   const [isD3dExclusive, setIsD3dExclusive] = useState(false);
   const [simulatedFs, setSimulatedFs] = useState<{ fs: boolean; d3d: boolean }>({
     fs: false,
@@ -97,7 +101,11 @@ export function useDockController(options?: { monitorIndex?: number }): DockCont
   const prevUnpinnedRunningRef = useRef<Map<string, DockPinRecord>>(new Map());
   const pendingIconFetchRef = useRef<Set<string>>(new Set());
   const runtimeSigRef = useRef<string>("");
-  const fsStateRef = useRef<{ fs: boolean; d3d: boolean }>({ fs: false, d3d: false });
+  const fsStateRef = useRef<{ fs: boolean; max: boolean; d3d: boolean }>({
+    fs: false,
+    max: false,
+    d3d: false,
+  });
   const poofSerialRef = useRef(0);
   const mockFlashOverridesRef = useRef<Set<number>>(new Set());
 
@@ -330,11 +338,53 @@ export function useDockController(options?: { monitorIndex?: number }): DockCont
   useEffect(() => {
     let unlistenWin: (() => void) | null = null;
     let unlistenDockCfg: (() => void) | null = null;
+    let unlistenPopoverClosed: (() => void) | null = null;
     let eventDebounceTimer: number | null = null;
+    let fsDebounceTimer: number | null = null;
     let alive = true;
+
+    const checkFullscreenState = () => {
+      if (!bridge.isNative) return;
+      void bridge
+        .getFullscreenState(monitorIndex)
+        .then((fs) => {
+          if (!alive) return;
+          const prev = fsStateRef.current;
+          if (
+            prev.fs !== fs.isFullscreen ||
+            prev.max !== fs.isMaximized ||
+            prev.d3d !== fs.isD3dExclusive
+          ) {
+            fsStateRef.current = {
+              fs: fs.isFullscreen,
+              max: fs.isMaximized,
+              d3d: fs.isD3dExclusive,
+            };
+            setIsFullscreen(fs.isFullscreen);
+            setIsMaximized(fs.isMaximized);
+            setIsD3dExclusive(fs.isD3dExclusive);
+          }
+        })
+        .catch(() => {});
+    };
+
+    checkFullscreenState();
+
     void bridge
-      .onWindowEvent(() => {
+      .onWindowEvent((ev) => {
         if (!alive) return;
+        if (bridge.isNative) {
+          if (fsDebounceTimer !== null) {
+            window.clearTimeout(fsDebounceTimer);
+          }
+          fsDebounceTimer = window.setTimeout(() => {
+            fsDebounceTimer = null;
+            if (alive) checkFullscreenState();
+          }, 60);
+        }
+        if (ev.kind === "layout") {
+          return;
+        }
         if (eventDebounceTimer !== null) {
           window.clearTimeout(eventDebounceTimer);
         }
@@ -359,31 +409,32 @@ export function useDockController(options?: { monitorIndex?: number }): DockCont
         else unlistenDockCfg = fn;
       });
 
+    void bridge
+      .onShellPopoverClosed(() => {
+        if (alive) setNativeContextMenuOpen(false);
+      })
+      .then((fn) => {
+        if (!alive) fn();
+        else unlistenPopoverClosed = fn;
+      });
+
     const reconcileTimer = window.setInterval(() => {
       void refreshRuntime(false);
     }, 12000);
 
     const fsTimer = bridge.isNative
       ? window.setInterval(() => {
-          void bridge
-            .getFullscreenState(monitorIndex)
-            .then((fs) => {
-              if (!alive) return;
-              if (fsStateRef.current.fs !== fs.isFullscreen || fsStateRef.current.d3d !== fs.isD3dExclusive) {
-                fsStateRef.current = { fs: fs.isFullscreen, d3d: fs.isD3dExclusive };
-                setIsFullscreenHidden(fs.isFullscreen);
-                setIsD3dExclusive(fs.isD3dExclusive);
-              }
-            })
-            .catch(() => {});
-        }, 1500)
+          checkFullscreenState();
+        }, 750)
       : null;
 
     return () => {
       alive = false;
       if (eventDebounceTimer !== null) window.clearTimeout(eventDebounceTimer);
+      if (fsDebounceTimer !== null) window.clearTimeout(fsDebounceTimer);
       if (unlistenWin) unlistenWin();
       if (unlistenDockCfg) unlistenDockCfg();
+      if (unlistenPopoverClosed) unlistenPopoverClosed();
       window.clearInterval(reconcileTimer);
       if (fsTimer !== null) window.clearInterval(fsTimer);
     };
@@ -482,6 +533,7 @@ export function useDockController(options?: { monitorIndex?: number }): DockCont
 
   const dismissMenu = useCallback(() => {
     setActiveMenu(null);
+    setNativeContextMenuOpen(false);
     if (bridge.isNative) {
       void bridge.closePopoverWindow();
     }
@@ -579,6 +631,7 @@ export function useDockController(options?: { monitorIndex?: number }): DockCont
       .onDockMenuAction((act) => {
         if (alive) {
           setActiveMenu(null);
+          setNativeContextMenuOpen(false);
           void handleMenuAction(act);
         }
       })
@@ -607,6 +660,7 @@ export function useDockController(options?: { monitorIndex?: number }): DockCont
       );
       if (bridge.isNative) {
         await bridge.openDockContextMenuPopover(payload);
+        setNativeContextMenuOpen(true);
       } else {
         setActiveMenu(payload);
       }
@@ -691,8 +745,10 @@ export function useDockController(options?: { monitorIndex?: number }): DockCont
     launchingSlotIds,
     flashingSlotIds,
     poofs,
-    isFullscreenHidden: bridge.isNative ? isFullscreenHidden : simulatedFs.fs,
+    isFullscreenHidden: bridge.isNative ? isFullscreen || isMaximized : simulatedFs.fs,
+    isMaximized: bridge.isNative ? isMaximized : false,
     isD3dExclusive: bridge.isNative ? isD3dExclusive : simulatedFs.d3d,
+    isContextMenuOpen: activeMenu !== null || nativeContextMenuOpen,
     activeMenu,
     dismissMenu,
     refreshRuntime,

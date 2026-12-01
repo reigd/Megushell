@@ -13,6 +13,7 @@ export interface AppearanceState {
   reduceTransparency: boolean;
   reduceMotion: boolean;
   showMenuBarBackground: boolean;
+  useCustomMenuBarLogo: boolean;
   menuBarAutohide: MenuBarAutohideMode;
   showClockSeconds: boolean;
   clockUse24h: boolean;
@@ -36,6 +37,7 @@ export interface AppearanceState {
   setReduceTransparency: (enabled: boolean) => void;
   setReduceMotion: (enabled: boolean) => void;
   setShowMenuBarBackground: (enabled: boolean) => void;
+  setUseCustomMenuBarLogo: (enabled: boolean) => void;
   setMenuBarAutohide: (mode: MenuBarAutohideMode) => void;
   setShowClockSeconds: (enabled: boolean) => void;
   setClockUse24h: (enabled: boolean) => void;
@@ -71,6 +73,7 @@ function extractShellSettings(s: AppearanceState): ShellSettings {
     reduceTransparency: s.reduceTransparency,
     reduceMotion: s.reduceMotion,
     showMenuBarBackground: s.showMenuBarBackground,
+    useCustomMenuBarLogo: s.useCustomMenuBarLogo,
     menuBarAutohide: s.menuBarAutohide,
     showClockSeconds: s.showClockSeconds,
     clockUse24h: s.clockUse24h,
@@ -95,6 +98,7 @@ export const useAppearanceStore = create<AppearanceState>((set, get) => ({
   reduceTransparency: false,
   reduceMotion: false,
   showMenuBarBackground: false,
+  useCustomMenuBarLogo: false,
   menuBarAutohide: "fullscreen",
   showClockSeconds: false,
   clockUse24h: false,
@@ -118,6 +122,7 @@ export const useAppearanceStore = create<AppearanceState>((set, get) => ({
   setReduceTransparency: (reduceTransparency) => set({ reduceTransparency }),
   setReduceMotion: (reduceMotion) => set({ reduceMotion }),
   setShowMenuBarBackground: (showMenuBarBackground) => set({ showMenuBarBackground }),
+  setUseCustomMenuBarLogo: (useCustomMenuBarLogo) => set({ useCustomMenuBarLogo }),
   setMenuBarAutohide: (menuBarAutohide) => set({ menuBarAutohide }),
   setShowClockSeconds: (showClockSeconds) => set({ showClockSeconds }),
   setClockUse24h: (clockUse24h) => set({ clockUse24h }),
@@ -142,6 +147,7 @@ export const useAppearanceStore = create<AppearanceState>((set, get) => ({
       reduceTransparency: prev.systemReduceTransparency || settings.reduceTransparency,
       reduceMotion: prev.systemReduceMotion || settings.reduceMotion,
       showMenuBarBackground: settings.showMenuBarBackground,
+      useCustomMenuBarLogo: settings.useCustomMenuBarLogo ?? false,
       menuBarAutohide: settings.menuBarAutohide,
       showClockSeconds: settings.showClockSeconds,
       clockUse24h: settings.clockUse24h,
@@ -168,6 +174,7 @@ export const useAppearanceStore = create<AppearanceState>((set, get) => ({
       reduceTransparency: nextDto.reduceTransparency,
       reduceMotion: nextDto.reduceMotion,
       showMenuBarBackground: nextDto.showMenuBarBackground,
+      useCustomMenuBarLogo: nextDto.useCustomMenuBarLogo ?? false,
       menuBarAutohide: nextDto.menuBarAutohide,
       showClockSeconds: nextDto.showClockSeconds,
       clockUse24h: nextDto.clockUse24h,
@@ -210,6 +217,7 @@ export const useAppearanceStore = create<AppearanceState>((set, get) => ({
         reduceTransparency: sys.reduceTransparency || shell.reduceTransparency,
         reduceMotion: sys.reduceMotion || shell.reduceMotion,
         showMenuBarBackground: shell.showMenuBarBackground,
+        useCustomMenuBarLogo: shell.useCustomMenuBarLogo ?? false,
         menuBarAutohide: shell.menuBarAutohide,
         showClockSeconds: shell.showClockSeconds,
         clockUse24h: shell.clockUse24h,

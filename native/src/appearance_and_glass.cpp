@@ -674,6 +674,7 @@ void gg_core_shutdown(void) {
   gg::shutdown_menu_keyboard_hook();
   gg::shutdown_appbar_runtime();
   gg::shutdown_taskbar_watcher();
+  gg::shutdown_backdrop_blur_runtime();
   gg::shutdown_glass_cache();
 }
 

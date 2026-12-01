@@ -889,7 +889,7 @@ const GlassSurface = ({
 
             <feBlend in="red" in2="green" mode="screen" result="rg" />
             <feBlend in="rg" in2="blue" mode="screen" result="output" />
-            <feGaussianBlur ref={gaussianBlurRef} in="output" stdDeviation="0.7" />
+            <feGaussianBlur ref={gaussianBlurRef} in="output" stdDeviation="0.7" edgeMode="duplicate" />
           </filter>
         </defs>
       </svg>

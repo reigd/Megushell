@@ -58,6 +58,19 @@ pub struct RegionRectDto {
     pub radius: i32,
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BackdropBlurSpecDto {
+    pub enabled: bool,
+    pub x: i32,
+    pub y: i32,
+    pub width: i32,
+    pub height: i32,
+    pub radius: i32,
+    pub blur_sigma: f32,
+    pub saturation: f32,
+}
+
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TrackedWindowDto {
@@ -78,6 +91,7 @@ pub struct TrackedWindowDto {
 #[serde(rename_all = "camelCase")]
 pub struct FullscreenStateDto {
     pub is_fullscreen: bool,
+    pub is_maximized: bool,
     pub is_d3d_exclusive: bool,
     pub quns_code: i32,
     pub foreground_hwnd: isize,
@@ -300,6 +314,43 @@ pub fn set_window_click_through_rects(
 }
 
 #[tauri::command]
+pub fn sync_window_backdrop_blur(
+    app: AppHandle,
+    window_label: String,
+    spec: BackdropBlurSpecDto,
+) -> AppResult<()> {
+    let win = app
+        .get_webview_window(&window_label)
+        .ok_or_else(|| AppError::Invalid(format!("unknown window label: {window_label}")))?;
+    let hwnd = hwnd_from_webview(&win)?;
+    let sigma = if spec.blur_sigma.is_finite() {
+        spec.blur_sigma.clamp(0.0, 64.0)
+    } else {
+        0.0
+    };
+    let saturation = if spec.saturation.is_finite() {
+        spec.saturation.clamp(0.0, 3.0)
+    } else {
+        1.0
+    };
+    // SAFETY: `hwnd` belongs to an active Tauri window; scalars clamped above.
+    let res = unsafe {
+        ffi::gg_sync_window_backdrop_blur(
+            hwnd,
+            u8::from(spec.enabled),
+            spec.x,
+            spec.y,
+            spec.width.max(0),
+            spec.height.max(0),
+            spec.radius.max(0),
+            sigma,
+            saturation,
+        )
+    };
+    ffi::check_result(res)
+}
+
+#[tauri::command]
 pub async fn toggle_overlay_spike(
     app: AppHandle,
     visible: bool,
@@ -509,16 +560,25 @@ pub fn set_spike_appbar(
 #[tauri::command]
 pub fn get_fullscreen_state(monitor_index: i32) -> AppResult<FullscreenStateDto> {
     let mut is_fs = 0u8;
+    let mut is_max = 0u8;
     let mut is_d3d = 0u8;
     let mut quns = 0i32;
     let mut fg = 0isize;
     // SAFETY: Stack pointers valid.
     let res = unsafe {
-        ffi::gg_query_fullscreen_state(monitor_index, &mut is_fs, &mut is_d3d, &mut quns, &mut fg)
+        ffi::gg_query_fullscreen_state_ex(
+            monitor_index,
+            &mut is_fs,
+            &mut is_max,
+            &mut is_d3d,
+            &mut quns,
+            &mut fg,
+        )
     };
     ffi::check_result(res)?;
     Ok(FullscreenStateDto {
         is_fullscreen: is_fs != 0,
+        is_maximized: is_max != 0,
         is_d3d_exclusive: is_d3d != 0,
         quns_code: quns,
         foreground_hwnd: fg,
@@ -669,6 +729,8 @@ pub struct DockRecentRecordDto {
     pub last_used_ms: f64,
 }
 
+pub const DOCK_CONFIG_VERSION: u32 = 2;
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct DockSettingsStateDto {
@@ -687,8 +749,8 @@ impl Default for DockSettingsStateDto {
     fn default() -> Self {
         Self {
             icon_size: 64.0,
-            magnification_enabled: false,
-            magnified_size: 96.0,
+            magnification_enabled: true,
+            magnified_size: 104.0,
             position: "bottom".to_string(),
             minimize_effect: "scale".to_string(),
             animate_opening_applications: true,
@@ -805,11 +867,25 @@ fn seed_initial_dock_config(icon_cache_dir: &Path) -> DockPersistedConfigDto {
     }
 
     DockPersistedConfigDto {
-        version: 1,
+        version: DOCK_CONFIG_VERSION,
         pinned_apps: pins,
         recent_apps: Vec::new(),
         settings: DockSettingsStateDto::default(),
     }
+}
+
+pub(crate) fn normalize_and_migrate_dock_config(parsed: &mut DockPersistedConfigDto) -> bool {
+    parsed.settings.icon_size = parsed.settings.icon_size.clamp(32.0, 128.0);
+    parsed.settings.magnified_size = parsed.settings.magnified_size.clamp(32.0, 128.0);
+    if parsed.version < DOCK_CONFIG_VERSION {
+        parsed.version = DOCK_CONFIG_VERSION;
+        parsed.settings.magnification_enabled = true;
+        if (parsed.settings.magnified_size - 96.0).abs() < 0.5 {
+            parsed.settings.magnified_size = 104.0;
+        }
+        return true;
+    }
+    false
 }
 
 #[tauri::command]
@@ -818,8 +894,7 @@ pub fn load_dock_config(state: tauri::State<'_, AppState>) -> AppResult<DockPers
     if config_path.exists() {
         if let Ok(raw) = std::fs::read(&config_path) {
             if let Ok(mut parsed) = serde_json::from_slice::<DockPersistedConfigDto>(&raw) {
-                parsed.settings.icon_size = parsed.settings.icon_size.clamp(32.0, 128.0);
-                parsed.settings.magnified_size = parsed.settings.magnified_size.clamp(32.0, 128.0);
+                let migrated = normalize_and_migrate_dock_config(&mut parsed);
                 let _ = std::fs::create_dir_all(&state.icon_cache_dir);
                 if let Ok(cache_dir_c) = ffi::to_cstring(&state.icon_cache_dir.to_string_lossy()) {
                     for pin in &mut parsed.pinned_apps {
@@ -850,6 +925,9 @@ pub fn load_dock_config(state: tauri::State<'_, AppState>) -> AppResult<DockPers
                             rec.icon_full_bleed = bleed;
                         }
                     }
+                }
+                if migrated {
+                    let _ = write_dock_config_atomic(&config_path, &parsed);
                 }
                 return Ok(parsed);
             }
@@ -1162,6 +1240,7 @@ pub fn ensure_dock_overlay_window_internal(
             )
             .title("GGShell Dock")
             .inner_size(400.0, 140.0)
+            .resizable(false)
             .transparent(true)
             .decorations(false)
             .skip_taskbar(true)
@@ -1338,6 +1417,7 @@ pub(crate) fn get_or_create_popover_window(app: &AppHandle) -> AppResult<Webview
             )
             .title("GGShell Popover")
             .inner_size(472.0, 380.0)
+            .resizable(false)
             .transparent(true)
             .decorations(false)
             .skip_taskbar(true)
@@ -1458,6 +1538,7 @@ pub fn close_popover_window(app: AppHandle, state: tauri::State<'_, AppState>) -
         // SAFETY: Hide non-activating popover cleanly.
         let _ = unsafe { ffi::gg_position_window(hwnd, 0, 0, 1, 1, 0, 0) };
     }
+    let _ = app.emit("ggshell://shell-popover-closed", ());
     Ok(())
 }
 
@@ -1596,11 +1677,45 @@ mod tests {
     }
 
     #[test]
+    fn dock_config_v1_migrates_to_v2_and_preserves_v2_user_toggle() {
+        let mut legacy = DockPersistedConfigDto {
+            version: 1,
+            pinned_apps: Vec::new(),
+            recent_apps: Vec::new(),
+            settings: DockSettingsStateDto {
+                icon_size: 64.0,
+                magnification_enabled: false,
+                magnified_size: 96.0,
+                ..DockSettingsStateDto::default()
+            },
+        };
+        assert!(normalize_and_migrate_dock_config(&mut legacy));
+        assert_eq!(legacy.version, DOCK_CONFIG_VERSION);
+        assert!(legacy.settings.magnification_enabled);
+        assert!((legacy.settings.magnified_size - 104.0).abs() < 0.01);
+
+        let mut explicit_off = DockPersistedConfigDto {
+            version: DOCK_CONFIG_VERSION,
+            pinned_apps: Vec::new(),
+            recent_apps: Vec::new(),
+            settings: DockSettingsStateDto {
+                icon_size: 56.0,
+                magnification_enabled: false,
+                magnified_size: 112.0,
+                ..DockSettingsStateDto::default()
+            },
+        };
+        assert!(!normalize_and_migrate_dock_config(&mut explicit_off));
+        assert!(!explicit_off.settings.magnification_enabled);
+        assert!((explicit_off.settings.magnified_size - 112.0).abs() < 0.01);
+    }
+
+    #[test]
     fn native_win32_dock_helpers_execute_cleanly() {
         let icon_dir =
             std::env::temp_dir().join(format!("ggshell-icons-test-{}", std::process::id()));
         let seeded = seed_initial_dock_config(&icon_dir);
-        assert_eq!(seeded.version, 1);
+        assert_eq!(seeded.version, DOCK_CONFIG_VERSION);
         for pin in &seeded.pinned_apps {
             assert!(!pin.label.is_empty());
             if let Some(url) = &pin.icon_data_url {

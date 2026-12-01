@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { resolveEffectiveTheme, useAppearanceStore } from "../design/appearanceStore";
-import { MENUBAR_METRICS } from "../design/menubar.tokens";
+import { MENUBAR_METRICS, resolveMenuBarAppearance } from "../design/menubar.tokens";
 import { getNativeBridge } from "../shared/ipc/bridge";
 import type {
+  BackdropBlurSpec,
   MonitorSnapshot,
   RecentItemEntry,
   RegionRect,
@@ -56,6 +57,7 @@ export function MenuBarWindowApp() {
   const edgeHideTimerRef = useRef<number | null>(null);
   const lastRectSigRef = useRef<string>("");
   const lastAppBarSigRef = useRef<string>("");
+  const lastBlurSigRef = useRef<string>("");
   const activeTriggerRef = useRef<BarTriggerKey | null>(null);
   activeTriggerRef.current = activeTrigger;
 
@@ -107,6 +109,19 @@ export function MenuBarWindowApp() {
     let unlistenOutside: (() => void) | null = null;
     let unlistenPopover: (() => void) | null = null;
     let unlistenClosed: (() => void) | null = null;
+    let fsDebounceTimer: number | null = null;
+
+    const checkFullscreen = () => {
+      if (!bridge.isNative) return;
+      void bridge
+        .getFullscreenState(monitorIndex)
+        .then((fs) => {
+          if (!alive) return;
+          setIsFullscreen(fs.isFullscreen);
+          setIsD3dExclusive(fs.isD3dExclusive);
+        })
+        .catch(() => {});
+    };
 
     void bridge
       .onShellSettingsChanged((next) => {
@@ -118,15 +133,24 @@ export function MenuBarWindowApp() {
       });
 
     void bridge
-      .onWindowEvent(() => {
-        if (alive) {
-          void bridge
-            .enumerateWindows(false)
-            .then((wins) => {
-              if (alive) setWindows(wins);
-            })
-            .catch(() => {});
+      .onWindowEvent((ev) => {
+        if (!alive) return;
+        if (bridge.isNative) {
+          if (fsDebounceTimer !== null) {
+            window.clearTimeout(fsDebounceTimer);
+          }
+          fsDebounceTimer = window.setTimeout(() => {
+            fsDebounceTimer = null;
+            if (alive) checkFullscreen();
+          }, 60);
         }
+        if (ev.kind === "layout") return;
+        void bridge
+          .enumerateWindows(false)
+          .then((wins) => {
+            if (alive) setWindows(wins);
+          })
+          .catch(() => {});
       })
       .then((fn) => {
         if (!alive) fn();
@@ -170,15 +194,7 @@ export function MenuBarWindowApp() {
       });
 
     const fsTick = window.setInterval(() => {
-      if (!bridge.isNative) return;
-      void bridge
-        .getFullscreenState(monitorIndex)
-        .then((fs) => {
-          if (!alive) return;
-          setIsFullscreen(fs.isFullscreen);
-          setIsD3dExclusive(fs.isD3dExclusive);
-        })
-        .catch(() => {});
+      checkFullscreen();
     }, 1500);
 
     const telemetryTick = window.setInterval(() => {
@@ -187,6 +203,7 @@ export function MenuBarWindowApp() {
 
     return () => {
       alive = false;
+      if (fsDebounceTimer !== null) window.clearTimeout(fsDebounceTimer);
       window.clearInterval(fsTick);
       window.clearInterval(telemetryTick);
       if (unlistenSettings) unlistenSettings();
@@ -281,6 +298,78 @@ export function MenuBarWindowApp() {
     void bridge.setWindowClickThroughRects(windowLabel, rects).catch(() => {});
   }, [autohideState.allowEdgeReveal, autohideState.visible, bridge, monitor, windowLabel]);
 
+  // Sync live OS backdrop blur ONLY when Menu Bar frosted background is enabled and bar is visible
+  useEffect(() => {
+    if (!monitor || !bridge.isNative) return;
+    const appearance = resolveMenuBarAppearance({
+      wallpaperTopLuminance: topLuminance,
+      showBackground: settings.showMenuBarBackground,
+      theme: effectiveTheme,
+      liquidGlass: settings.liquidGlass,
+      reduceTransparency: settings.reduceTransparency,
+    });
+    const scale = Math.max(1, (monitor.dpiX || 96) / 96);
+    const fullWidth = Math.max(64, monitor.right - monitor.left);
+    const barHeightPx = Math.round(MENUBAR_METRICS.height * scale);
+    const enabled =
+      autohideState.visible && appearance.mode === "background" && appearance.blurSigmaPx > 0.1;
+
+    const spec: BackdropBlurSpec = enabled
+      ? {
+          enabled: true,
+          x: monitor.left,
+          y: monitor.top,
+          width: fullWidth,
+          height: barHeightPx,
+          radius: 0,
+          blurSigma: Math.round(appearance.blurSigmaPx * scale * 100) / 100,
+          saturation: appearance.saturation,
+        }
+      : {
+          enabled: false,
+          x: 0,
+          y: 0,
+          width: 0,
+          height: 0,
+          radius: 0,
+          blurSigma: 0,
+          saturation: 1,
+        };
+    const sig = `${spec.enabled}|${spec.x},${spec.y},${spec.width},${spec.height}|${spec.blurSigma}|${spec.saturation}`;
+    if (sig === lastBlurSigRef.current) return;
+    lastBlurSigRef.current = sig;
+    void bridge.syncWindowBackdropBlur(windowLabel, spec).catch(() => {});
+  }, [
+    autohideState.visible,
+    bridge,
+    effectiveTheme,
+    monitor,
+    settings.liquidGlass,
+    settings.reduceTransparency,
+    settings.showMenuBarBackground,
+    topLuminance,
+    windowLabel,
+  ]);
+
+  useEffect(() => {
+    return () => {
+      if (bridge.isNative) {
+        void bridge
+          .syncWindowBackdropBlur(windowLabel, {
+            enabled: false,
+            x: 0,
+            y: 0,
+            width: 0,
+            height: 0,
+            radius: 0,
+            blurSigma: 0,
+            saturation: 1,
+          })
+          .catch(() => {});
+      }
+    };
+  }, [bridge, windowLabel]);
+
   const openTrigger = useCallback(
     async (key: BarTriggerKey, el: HTMLButtonElement) => {
       const rect = el.getBoundingClientRect();
@@ -367,6 +456,14 @@ export function MenuBarWindowApp() {
     }
   };
 
+  const handleShowDesktop = useCallback(() => {
+    if (activeTriggerRef.current !== null) {
+      setActiveTrigger(null);
+      void bridge.closeShellPopover().catch(() => {});
+    }
+    void bridge.openSystemAction("show-desktop").catch(() => {});
+  }, [bridge]);
+
   return (
     <div
       className={effectiveTheme === "dark" ? "gg-theme-dark" : "gg-theme-light"}
@@ -398,6 +495,7 @@ export function MenuBarWindowApp() {
         hiddenByAutohide={!autohideState.visible}
         onTriggerClick={handleTriggerClick}
         onTriggerHover={handleTriggerHover}
+        onShowDesktop={handleShowDesktop}
       />
     </div>
   );

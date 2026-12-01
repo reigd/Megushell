@@ -458,6 +458,21 @@ export function MenuBarSettingsSandboxApp({
               forceShowBatteryInPreview
               onTriggerClick={handleTriggerClick}
               onTriggerHover={handleTriggerHover}
+              onShowDesktop={() => {
+                setActiveTrigger(null);
+                void bridge
+                  .openSystemAction("show-desktop")
+                  .then(() => bridge.enumerateWindows(false))
+                  .then((wins) => {
+                    const allMin = wins.length > 0 && wins.every((w) => w.isMinimized);
+                    setToast(
+                      allMin
+                        ? "Show Desktop: minimized all open windows"
+                        : "Show Desktop: restored open windows"
+                    );
+                  })
+                  .catch(() => {});
+              }}
             />
 
             {activeTopMenu && (

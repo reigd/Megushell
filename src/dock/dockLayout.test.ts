@@ -4,11 +4,15 @@ import {
   TRASH_SLOT_ID,
   buildDockEntries,
   computeDockMagnificationShifts,
+  computeDockRestCenters,
   decideDockClickAction,
   isDragClearOfDock,
   recordRecentApp,
   reorderPinnedList,
+  resolveDockMagnificationFocusOffset,
+  resolveHoveredDockSlot,
 } from "./dockLayout";
+import { computeDockMagnificationScale } from "../design/dock.tokens";
 import type { DockPersistedConfig, TrackedWindow } from "../shared/ipc/types";
 
 function makeBaseConfig(): DockPersistedConfig {
@@ -288,5 +292,108 @@ describe("Dock click rules & drag behavior", () => {
     expect(layout.itemShifts.get(first.item.slotId)).toBeCloseTo(-16, 3);
     expect(layout.itemShifts.get(mid.item.slotId)).toBeCloseTo(0, 3);
     expect(layout.itemShifts.get(third.item.slotId)).toBeCloseTo(16, 3);
+  });
+
+  it("inverts fisheye shifts cleanly for outer edge slots and sustains continuous hover across gaps", () => {
+    const config = makeBaseConfig();
+    const entries = buildDockEntries({ config, windows: [], backgroundProcesses: [] });
+    const baseSize = 64;
+    const peakSize = 104;
+    const { restCenters, separatorRestCenters, restOuterSpan } = computeDockRestCenters(
+      entries,
+      baseSize
+    );
+
+    const checkOuterSlot = (slotId: string) => {
+      const restC = restCenters.get(slotId)!;
+      const steadySizes = new Map<string, number>();
+      for (const e of entries) {
+        if (e.type !== "item") continue;
+        const c = restCenters.get(e.item.slotId)!;
+        steadySizes.set(
+          e.item.slotId,
+          baseSize * computeDockMagnificationScale(restC - c, baseSize, peakSize, true)
+        );
+      }
+      const shifts = computeDockMagnificationShifts(entries, baseSize, restOuterSpan, steadySizes);
+      const shiftedScreenOffset = restC + (shifts.itemShifts.get(slotId) ?? 0);
+
+      const focus = resolveDockMagnificationFocusOffset(
+        entries,
+        shiftedScreenOffset,
+        baseSize,
+        peakSize,
+        true
+      );
+      expect(focus).toBeCloseTo(restC, 0);
+      expect(computeDockMagnificationScale(focus - restC, baseSize, peakSize, true)).toBeCloseTo(
+        peakSize / baseSize,
+        3
+      );
+    };
+
+    checkOuterSlot(FINDER_SLOT_ID);
+    checkOuterSlot(TRASH_SLOT_ID);
+
+    // Continuous hover across an 8px inter-icon gap between Finder and Browser
+    const flatSizes = new Map<string, number>();
+    for (const e of entries) {
+      if (e.type === "item") flatSizes.set(e.item.slotId, baseSize);
+    }
+    const flatShifts = computeDockMagnificationShifts(entries, baseSize, restOuterSpan, flatSizes);
+    const finderCenter = restCenters.get(FINDER_SLOT_ID)!;
+    const browserCenter = restCenters.get("pin:browser")!;
+    const gapMid = (finderCenter + browserCenter) * 0.5;
+
+    const gapHover = resolveHoveredDockSlot({
+      entries,
+      restCenters,
+      separatorRestCenters,
+      itemShifts: flatShifts.itemShifts,
+      separatorShifts: flatShifts.separatorShifts,
+      itemSizes: flatSizes,
+      baseSize,
+      restOuterSpan,
+      totalDelta: flatShifts.totalDelta,
+      pointerOffsetPx: gapMid - 1,
+      inwardCrossPastCapsulePx: 0,
+    });
+    expect(gapHover.withinLocalEnvelope).toBe(true);
+    expect(gapHover.slotId).toBe(FINDER_SLOT_ID);
+
+    // Separator clears hovered slot while staying inside capsule envelope
+    const sepRight = separatorRestCenters.get("sep-right")!;
+    const sepHover = resolveHoveredDockSlot({
+      entries,
+      restCenters,
+      separatorRestCenters,
+      itemShifts: flatShifts.itemShifts,
+      separatorShifts: flatShifts.separatorShifts,
+      itemSizes: flatSizes,
+      baseSize,
+      restOuterSpan,
+      totalDelta: flatShifts.totalDelta,
+      pointerOffsetPx: sepRight,
+      inwardCrossPastCapsulePx: 0,
+    });
+    expect(sepHover.withinLocalEnvelope).toBe(true);
+    expect(sepHover.slotId).toBeNull();
+
+    // Moving into open desktop above unmagnified icons exits the local hit envelope
+    const aboveUnmagnified = resolveHoveredDockSlot({
+      entries,
+      restCenters,
+      separatorRestCenters,
+      itemShifts: flatShifts.itemShifts,
+      separatorShifts: flatShifts.separatorShifts,
+      itemSizes: flatSizes,
+      baseSize,
+      restOuterSpan,
+      totalDelta: flatShifts.totalDelta,
+      pointerOffsetPx: finderCenter,
+      inwardCrossPastCapsulePx: 30,
+    });
+    expect(aboveUnmagnified.withinLocalEnvelope).toBe(false);
+    expect(aboveUnmagnified.slotId).toBeNull();
   });
 });

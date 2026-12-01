@@ -771,6 +771,7 @@ GgResult gg_position_window(
   if (!SetWindowPos(hwnd, insert_after, left, top, width, height, flags)) {
     return gg::win32_err(GetLastError(), "SetWindowPos failed");
   }
+  gg::notify_owner_window_positioned(hwnd, show != 0);
   return gg::ok_result();
 }
 

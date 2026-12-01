@@ -5,6 +5,7 @@
 
 #include "common.hpp"
 
+#include <dwmapi.h>
 #include <mmdeviceapi.h>
 #include <endpointvolume.h>
 #include <propkey.h>
@@ -21,6 +22,7 @@
 #include <cmath>
 #include <cwctype>
 #include <filesystem>
+#include <mutex>
 #include <string>
 #include <unordered_set>
 #include <vector>
@@ -300,6 +302,145 @@ bool enable_shutdown_privilege() {
   }
   CloseHandle(token);
   return ok;
+}
+
+bool ends_with_ci(std::wstring_view haystack, std::wstring_view suffix) noexcept {
+  if (haystack.size() < suffix.size()) return false;
+  const std::wstring_view tail = haystack.substr(haystack.size() - suffix.size());
+  return _wcsnicmp(tail.data(), suffix.data(), suffix.size()) == 0;
+}
+
+bool is_desktop_toggle_eligible(HWND w) noexcept {
+  if (!w || !IsWindow(w) || !IsWindowVisible(w) || IsIconic(w)) {
+    return false;
+  }
+  DWORD cloaked = 0;
+  if (SUCCEEDED(DwmGetWindowAttribute(w, DWMWA_CLOAKED, &cloaked, sizeof(cloaked))) && cloaked != 0) {
+    return false;
+  }
+  const LONG_PTR ex = GetWindowLongPtrW(w, GWL_EXSTYLE);
+  if (ex & (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE)) {
+    return false;
+  }
+  if (ex & WS_EX_LAYERED) {
+    BYTE alpha = 255;
+    DWORD flags = 0;
+    if (GetLayeredWindowAttributes(w, nullptr, &alpha, &flags) && (flags & LWA_ALPHA) && alpha == 0) {
+      return false;
+    }
+  }
+  if (GetWindow(w, GW_OWNER) != nullptr && (ex & WS_EX_APPWINDOW) == 0) {
+    return false;
+  }
+
+  wchar_t cls[128]{};
+  if (GetClassNameW(w, cls, static_cast<int>(std::size(cls))) > 0) {
+    if (_wcsicmp(cls, L"Progman") == 0 ||
+        _wcsicmp(cls, L"WorkerW") == 0 ||
+        _wcsicmp(cls, L"Shell_TrayWnd") == 0 ||
+        _wcsicmp(cls, L"Shell_SecondaryTrayWnd") == 0 ||
+        _wcsicmp(cls, L"Windows.UI.Core.CoreWindow") == 0 ||
+        _wcsicmp(cls, L"Shell_InputSwitchTopLevelWindow") == 0 ||
+        _wcsicmp(cls, L"TaskListThumbnailWnd") == 0 ||
+        _wcsicmp(cls, L"ForegroundStaging") == 0 ||
+        _wcsicmp(cls, L"ApplicationManager_DesktopShellWindow") == 0 ||
+        _wcsicmp(cls, L"XamlExplorerHostIslandWindow") == 0 ||
+        _wcsicmp(cls, L"MultitaskingViewFrame") == 0 ||
+        _wcsicmp(cls, L"EdgeUiInputTopWndClass") == 0 ||
+        _wcsicmp(cls, L"EdgeUiInputWndClass") == 0 ||
+        _wcsicmp(cls, L"DummyDWMListenerWindow") == 0 ||
+        _wcsicmp(cls, L"Shell_CharmWindow") == 0) {
+      return false;
+    }
+  }
+
+  RECT rc{};
+  if (!GetWindowRect(w, &rc) || (rc.right - rc.left) <= 2 || (rc.bottom - rc.top) <= 2) {
+    return false;
+  }
+  const bool is_uwp_frame = (_wcsicmp(cls, L"ApplicationFrameWindow") == 0);
+  if (GetWindowTextLengthW(w) == 0 && !is_uwp_frame) {
+    return false;
+  }
+  const LONG_PTR style = GetWindowLongPtrW(w, GWL_STYLE);
+  if ((style & WS_MINIMIZEBOX) == 0 && !is_uwp_frame) {
+    return false;
+  }
+
+  DWORD pid = 0;
+  GetWindowThreadProcessId(w, &pid);
+  if (pid != 0) {
+    gg::UniqueHandle proc(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid));
+    if (proc.valid()) {
+      WCHAR buf[MAX_PATH * 2]{};
+      DWORD size = static_cast<DWORD>(std::size(buf));
+      if (QueryFullProcessImageNameW(proc.h, 0, buf, &size) && size > 0) {
+        const std::wstring_view exe(buf, size);
+        static constexpr const wchar_t* kExcluded[] = {
+            L"\\searchhost.exe",
+            L"\\startmenuexperiencehost.exe",
+            L"\\shellexperiencehost.exe",
+            L"\\textinputhost.exe",
+            L"\\lockapp.exe",
+            L"\\screenclippinghost.exe",
+            L"\\widgets.exe",
+        };
+        for (const wchar_t* suffix : kExcluded) {
+          if (ends_with_ci(exe, suffix)) return false;
+        }
+      }
+    }
+  }
+  return true;
+}
+
+void toggle_desktop_windows() {
+  static std::mutex s_mtx;
+  static std::vector<HWND> s_minimized;
+
+  std::vector<HWND> to_restore;
+  {
+    std::lock_guard<std::mutex> lock(s_mtx);
+    std::vector<HWND> visible;
+    EnumWindows(
+        [](HWND w, LPARAM lp) -> BOOL {
+          auto* list = reinterpret_cast<std::vector<HWND>*>(lp);
+          if (is_desktop_toggle_eligible(w)) {
+            list->push_back(w);
+          }
+          return TRUE;
+        },
+        reinterpret_cast<LPARAM>(&visible));
+
+    if (!visible.empty()) {
+      s_minimized = std::move(visible);
+      for (HWND w : s_minimized) {
+        ShowWindowAsync(w, SW_MINIMIZE);
+      }
+      return;
+    }
+    if (!s_minimized.empty()) {
+      to_restore = std::move(s_minimized);
+      s_minimized.clear();
+    }
+  }
+
+  HWND frontmost = nullptr;
+  for (HWND w : to_restore) {
+    if (IsWindow(w)) {
+      frontmost = w;
+      break;
+    }
+  }
+  for (auto it = to_restore.rbegin(); it != to_restore.rend(); ++it) {
+    HWND w = *it;
+    if (IsWindow(w) && IsIconic(w)) {
+      ShowWindowAsync(w, SW_RESTORE);
+    }
+  }
+  if (frontmost && IsWindow(frontmost)) {
+    gg_activate_window(reinterpret_cast<intptr_t>(frontmost));
+  }
 }
 
 }  // namespace
@@ -642,6 +783,10 @@ GgResult gg_open_system_action(const char* action_utf8, const char* arg_utf8) {
   }
   if (action == "display-settings") {
     ShellExecuteW(nullptr, L"open", L"ms-settings:display", nullptr, nullptr, SW_SHOWNORMAL);
+    return gg::ok_result();
+  }
+  if (action == "show-desktop") {
+    toggle_desktop_windows();
     return gg::ok_result();
   }
   if (action == "open-folder") {

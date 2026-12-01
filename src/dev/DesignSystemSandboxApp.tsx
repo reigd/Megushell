@@ -10,10 +10,11 @@ import { resolveEffectiveTheme, useAppearanceStore } from "../design/appearanceS
 import { generateSquirclePath } from "../design/squircle";
 import { getWallpaperPreset, WALLPAPER_PRESETS } from "../assets/slots/wallpapers";
 import {
+  AppleLogoSlot,
   BatteryStatusIcon,
   ControlCenterStatusIcon,
+  CustomMenuBarLogo,
   EthernetStatusIcon,
-  ShellMenuEmblem,
   SpotlightStatusIcon,
   VolumeStatusIcon,
   WifiStatusIcon,
@@ -544,8 +545,11 @@ export function DesignSystemSandboxApp({
             <div className="gg-audit-card">
               <h3>Replaceable Asset Slots (src/assets/slots/)</h3>
               <div className="gg-icon-slot-row">
-                <span className="gg-icon-slot-pill" title="Menu emblem slot">
-                  <ShellMenuEmblem size={16} />
+                <span className="gg-icon-slot-pill" title="Apple logo slot (default)">
+                  <AppleLogoSlot size={16} />
+                </span>
+                <span className="gg-icon-slot-pill" title="Golden Gate custom emblem slot">
+                  <CustomMenuBarLogo size={16} />
                 </span>
                 <span className="gg-icon-slot-pill" title="Wi-Fi status">
                   <WifiStatusIcon size={16} />

@@ -416,17 +416,80 @@ HWND ensure_appbar_target() {
   return r.msg_target;
 }
 
+bool ends_with_ci(std::wstring_view haystack, std::wstring_view suffix) noexcept {
+  if (haystack.size() < suffix.size()) return false;
+  const std::wstring_view tail = haystack.substr(haystack.size() - suffix.size());
+  return _wcsnicmp(tail.data(), suffix.data(), suffix.size()) == 0;
+}
+
 bool is_desktop_or_shell_class(HWND hwnd) {
   WCHAR cls[128]{};
   if (GetClassNameW(hwnd, cls, 128) <= 0) return false;
   return _wcsicmp(cls, L"Progman") == 0 ||
          _wcsicmp(cls, L"WorkerW") == 0 ||
          _wcsicmp(cls, L"Shell_TrayWnd") == 0 ||
-         _wcsicmp(cls, L"Shell_SecondaryTrayWnd") == 0;
+         _wcsicmp(cls, L"Shell_SecondaryTrayWnd") == 0 ||
+         _wcsicmp(cls, L"Windows.UI.Core.CoreWindow") == 0 ||
+         _wcsicmp(cls, L"Shell_InputSwitchTopLevelWindow") == 0 ||
+         _wcsicmp(cls, L"TaskListThumbnailWnd") == 0 ||
+         _wcsicmp(cls, L"ForegroundStaging") == 0 ||
+         _wcsicmp(cls, L"ApplicationManager_DesktopShellWindow") == 0 ||
+         _wcsicmp(cls, L"XamlExplorerHostIslandWindow") == 0 ||
+         _wcsicmp(cls, L"MultitaskingViewFrame") == 0 ||
+         _wcsicmp(cls, L"EdgeUiInputTopWndClass") == 0 ||
+         _wcsicmp(cls, L"EdgeUiInputWndClass") == 0 ||
+         _wcsicmp(cls, L"DummyDWMListenerWindow") == 0 ||
+         _wcsicmp(cls, L"Shell_CharmWindow") == 0;
 }
 
+bool is_desktop_layer_window(HWND hwnd) {
+  if (!IsWindowVisible(hwnd)) return false;
+  WCHAR cls[64]{};
+  if (GetClassNameW(hwnd, cls, 64) <= 0) return false;
+  if (_wcsicmp(cls, L"Progman") != 0 && _wcsicmp(cls, L"WorkerW") != 0) {
+    return false;
+  }
+  return FindWindowExW(hwnd, nullptr, L"SHELLDLL_DefView", nullptr) != nullptr;
+}
+
+bool is_excluded_overlay_process(DWORD pid, HWND hwnd) {
+  gg::UniqueHandle proc(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid));
+  if (!proc.valid()) return false;
+  WCHAR buf[MAX_PATH * 2]{};
+  DWORD size = static_cast<DWORD>(std::size(buf));
+  if (!QueryFullProcessImageNameW(proc.h, 0, buf, &size) || size == 0) {
+    return false;
+  }
+  const std::wstring_view exe(buf, size);
+  static constexpr const wchar_t* kExcluded[] = {
+      L"\\searchhost.exe",
+      L"\\startmenuexperiencehost.exe",
+      L"\\shellexperiencehost.exe",
+      L"\\textinputhost.exe",
+      L"\\lockapp.exe",
+      L"\\screenclippinghost.exe",
+      L"\\widgets.exe",
+      L"\\nvidia overlay.exe",
+      L"\\nvidia share.exe",
+      L"\\nvcontainer.exe",
+  };
+  for (const wchar_t* suffix : kExcluded) {
+    if (ends_with_ci(exe, suffix)) return true;
+  }
+  if (ends_with_ci(exe, L"\\applicationframehost.exe") && GetWindowTextLengthW(hwnd) == 0) {
+    return true;
+  }
+  return false;
+}
+
+struct MonBounds {
+  HMONITOR hmon = nullptr;
+  RECT rcMonitor{};
+  RECT rcWork{};
+};
+
 struct MonRectCollect {
-  std::vector<RECT> monitors;
+  std::vector<MonBounds> monitors;
 };
 
 BOOL CALLBACK collect_mon_rects(HMONITOR hmon, HDC, LPRECT, LPARAM lparam) {
@@ -434,50 +497,134 @@ BOOL CALLBACK collect_mon_rects(HMONITOR hmon, HDC, LPRECT, LPARAM lparam) {
   MONITORINFO mi{};
   mi.cbSize = sizeof(mi);
   if (GetMonitorInfoW(hmon, &mi)) {
-    ctx->monitors.push_back(mi.rcMonitor);
+    ctx->monitors.push_back(MonBounds{hmon, mi.rcMonitor, mi.rcWork});
   }
   return TRUE;
 }
 
+bool is_eligible_coverage_window(HWND hwnd, DWORD self_pid, HMONITOR target_hmon, RECT* out_rc) {
+  if (!hwnd || !IsWindow(hwnd) || !IsWindowVisible(hwnd) || IsIconic(hwnd)) {
+    return false;
+  }
+  if (is_desktop_or_shell_class(hwnd)) {
+    return false;
+  }
+  DWORD pid = 0;
+  GetWindowThreadProcessId(hwnd, &pid);
+  if (pid == 0 || pid == self_pid) {
+    return false;
+  }
+  const LONG_PTR ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+  if (ex & (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE)) {
+    return false;
+  }
+  if ((ex & (WS_EX_LAYERED | WS_EX_TRANSPARENT)) == (WS_EX_LAYERED | WS_EX_TRANSPARENT)) {
+    return false;
+  }
+  if (ex & WS_EX_LAYERED) {
+    BYTE alpha = 255;
+    DWORD flags = 0;
+    if (GetLayeredWindowAttributes(hwnd, nullptr, &alpha, &flags) && (flags & LWA_ALPHA) && alpha == 0) {
+      return false;
+    }
+  }
+  DWORD cloaked = 0;
+  if (SUCCEEDED(DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED, &cloaked, sizeof(cloaked))) && cloaked != 0) {
+    return false;
+  }
+  RECT rc{};
+  if (FAILED(DwmGetWindowAttribute(hwnd, DWMWA_EXTENDED_FRAME_BOUNDS, &rc, sizeof(rc)))) {
+    if (!GetWindowRect(hwnd, &rc)) return false;
+  }
+  if ((rc.right - rc.left) <= 2 || (rc.bottom - rc.top) <= 2) {
+    return false;
+  }
+  if (target_hmon && MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) != target_hmon) {
+    return false;
+  }
+  if (out_rc) *out_rc = rc;
+  return true;
+}
+
+void classify_window_coverage(
+    HWND hwnd,
+    const RECT& rc,
+    const MonBounds& target,
+    bool* out_fs,
+    bool* out_max) {
+  *out_fs = false;
+  *out_max = false;
+
+  const LONG style = GetWindowLongW(hwnd, GWL_STYLE);
+  const bool zoomed = (IsZoomed(hwnd) != FALSE);
+  const bool borderless = (style & WS_CAPTION) != WS_CAPTION;
+  constexpr int kEdgeTol = 2;
+  const bool covers_mon =
+      rc.left <= target.rcMonitor.left + kEdgeTol &&
+      rc.top <= target.rcMonitor.top + kEdgeTol &&
+      rc.right >= target.rcMonitor.right - kEdgeTol &&
+      rc.bottom >= target.rcMonitor.bottom - kEdgeTol;
+  const bool covers_above_work_top =
+      (target.rcWork.top > target.rcMonitor.top + 4) && (rc.top <= target.rcMonitor.top + kEdgeTol);
+  bool is_true_fs = covers_mon && (borderless || covers_above_work_top);
+
+  const int work_w = (std::max)(1, static_cast<int>(target.rcWork.right - target.rcWork.left));
+  const int work_h = (std::max)(1, static_cast<int>(target.rcWork.bottom - target.rcWork.top));
+  const int win_w = static_cast<int>(rc.right - rc.left);
+  const int win_h = static_cast<int>(rc.bottom - rc.top);
+  const bool fills_work =
+      rc.left <= target.rcWork.left + 8 &&
+      rc.top <= target.rcWork.top + 8 &&
+      rc.right >= target.rcWork.right - 8 &&
+      rc.bottom >= target.rcWork.bottom - 8 &&
+      win_w >= (work_w * 96) / 100 &&
+      win_h >= (work_h * 94) / 100;
+  bool is_max = zoomed || fills_work;
+
+  if (is_true_fs || is_max) {
+    DWORD pid = 0;
+    GetWindowThreadProcessId(hwnd, &pid);
+    if (pid != 0 && is_excluded_overlay_process(pid, hwnd)) {
+      is_true_fs = false;
+      is_max = false;
+    }
+  }
+
+  *out_fs = is_true_fs;
+  *out_max = is_max;
+}
+
 struct FsZOrderScan {
-  RECT target_mon{};
+  MonBounds target{};
   DWORD self_pid = 0;
+  bool saw_first_app_window = false;
   bool found_fullscreen = false;
+  bool found_maximized = false;
 };
 
 BOOL CALLBACK scan_top_fullscreen_wnd(HWND hwnd, LPARAM lparam) {
   auto* scan = reinterpret_cast<FsZOrderScan*>(lparam);
-  if (!IsWindowVisible(hwnd) || IsIconic(hwnd) || is_desktop_or_shell_class(hwnd)) {
-    return TRUE;
-  }
-  DWORD pid = 0;
-  GetWindowThreadProcessId(hwnd, &pid);
-  if (pid == scan->self_pid) return TRUE;
-  const LONG_PTR ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
-  if (ex & (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE)) return TRUE;
-  BOOL cloaked = FALSE;
-  if (SUCCEEDED(DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED, &cloaked, sizeof(cloaked))) && cloaked) {
-    return TRUE;
+  if (is_desktop_layer_window(hwnd)) {
+    return FALSE;
   }
   RECT rc{};
-  if (FAILED(DwmGetWindowAttribute(hwnd, DWMWA_EXTENDED_FRAME_BOUNDS, &rc, sizeof(rc)))) {
-    GetWindowRect(hwnd, &rc);
-  }
-  RECT inter{};
-  if (!IntersectRect(&inter, &rc, &scan->target_mon)) {
+  if (!is_eligible_coverage_window(hwnd, scan->self_pid, scan->target.hmon, &rc)) {
     return TRUE;
   }
-  const LONG style = GetWindowLongW(hwnd, GWL_STYLE);
-  const bool borderless = (style & WS_CAPTION) != WS_CAPTION;
-  const bool covers_mon =
-      rc.left <= scan->target_mon.left &&
-      rc.top <= scan->target_mon.top &&
-      rc.right >= scan->target_mon.right &&
-      rc.bottom >= scan->target_mon.bottom;
-  if (borderless && covers_mon) {
+  bool w_fs = false;
+  bool w_max = false;
+  classify_window_coverage(hwnd, rc, scan->target, &w_fs, &w_max);
+  if (!scan->saw_first_app_window && w_fs) {
     scan->found_fullscreen = true;
   }
-  return FALSE;
+  scan->saw_first_app_window = true;
+  if (w_max) {
+    scan->found_maximized = true;
+  }
+  if (scan->found_maximized && (scan->found_fullscreen || scan->saw_first_app_window)) {
+    return FALSE;
+  }
+  return TRUE;
 }
 
 }  // namespace
@@ -547,13 +694,14 @@ GgResult gg_appbar_remove_all(void) {
   return gg::ok_result();
 }
 
-GgResult gg_query_fullscreen_state(
+GgResult gg_query_fullscreen_state_ex(
     int32_t monitor_index,
     uint8_t* out_is_fullscreen,
+    uint8_t* out_is_maximized,
     uint8_t* out_is_d3d_exclusive,
     int32_t* out_quns_code,
     intptr_t* out_fg_hwnd) {
-  if (!out_is_fullscreen || !out_is_d3d_exclusive || !out_quns_code || !out_fg_hwnd) {
+  if (!out_is_fullscreen || !out_is_maximized || !out_is_d3d_exclusive || !out_quns_code || !out_fg_hwnd) {
     return gg::err_result(ERROR_INVALID_PARAMETER, "null output parameter");
   }
 
@@ -567,70 +715,73 @@ GgResult gg_query_fullscreen_state(
   const bool d3d_excl = (quns == QUNS_RUNNING_D3D_FULL_SCREEN);
   *out_is_d3d_exclusive = d3d_excl ? 1 : 0;
 
-  // In isolated desktops or when no window holds foreground, SHQueryUserNotificationState
-  // can report QUNS_BUSY with fg == nullptr. Only treat QUNS_BUSY as fullscreen when an
-  // active non-shell foreground window intersects the queried monitor.
   bool is_fs = d3d_excl || (quns == QUNS_PRESENTATION_MODE);
+  bool is_max = false;
+  const DWORD self_pid = GetCurrentProcessId();
   const bool has_real_fg = (fg && IsWindow(fg) && !is_desktop_or_shell_class(fg));
 
   MonRectCollect col;
   EnumDisplayMonitors(nullptr, nullptr, collect_mon_rects, reinterpret_cast<LPARAM>(&col));
-  RECT target_mon{};
+  MonBounds target{};
   bool has_target = false;
   if (monitor_index >= 0 && static_cast<size_t>(monitor_index) < col.monitors.size()) {
-    target_mon = col.monitors[static_cast<size_t>(monitor_index)];
+    target = col.monitors[static_cast<size_t>(monitor_index)];
     has_target = true;
   } else if (has_real_fg) {
     HMONITOR hmon = MonitorFromWindow(fg, MONITOR_DEFAULTTONEAREST);
     MONITORINFO mi{};
     mi.cbSize = sizeof(mi);
     if (GetMonitorInfoW(hmon, &mi)) {
-      target_mon = mi.rcMonitor;
+      target = MonBounds{hmon, mi.rcMonitor, mi.rcWork};
       has_target = true;
     }
   } else if (!col.monitors.empty()) {
-    target_mon = col.monitors[0];
+    target = col.monitors[0];
     has_target = true;
   }
 
-  if (has_real_fg && has_target) {
-    RECT win_rc{};
-    if (FAILED(DwmGetWindowAttribute(fg, DWMWA_EXTENDED_FRAME_BOUNDS, &win_rc, sizeof(win_rc)))) {
-      GetWindowRect(fg, &win_rc);
-    }
-    RECT inter{};
-    const bool fg_on_target = IntersectRect(&inter, &win_rc, &target_mon) != FALSE;
-    if (quns == QUNS_BUSY && fg_on_target) {
-      is_fs = true;
-    }
-    DWORD fg_pid = 0;
-    GetWindowThreadProcessId(fg, &fg_pid);
-    if (fg_pid != GetCurrentProcessId()) {
-      const LONG style = GetWindowLongW(fg, GWL_STYLE);
-      const bool borderless = (style & WS_CAPTION) != WS_CAPTION;
-      const bool covers_mon =
-          win_rc.left <= target_mon.left &&
-          win_rc.top <= target_mon.top &&
-          win_rc.right >= target_mon.right &&
-          win_rc.bottom >= target_mon.bottom;
-      if (covers_mon && borderless) {
+  if (has_target) {
+    RECT fg_rc{};
+    if (has_real_fg && is_eligible_coverage_window(fg, self_pid, target.hmon, &fg_rc)) {
+      if (quns == QUNS_BUSY) {
         is_fs = true;
       }
+      bool fg_fs = false;
+      bool fg_max = false;
+      classify_window_coverage(fg, fg_rc, target, &fg_fs, &fg_max);
+      is_fs = is_fs || fg_fs;
+      is_max = is_max || fg_max;
     }
-  }
 
-  if (!is_fs && has_target) {
-    FsZOrderScan scan{};
-    scan.target_mon = target_mon;
-    scan.self_pid = GetCurrentProcessId();
-    EnumWindows(scan_top_fullscreen_wnd, reinterpret_cast<LPARAM>(&scan));
-    if (scan.found_fullscreen) {
-      is_fs = true;
+    if (!is_fs || !is_max) {
+      FsZOrderScan scan{};
+      scan.target = target;
+      scan.self_pid = self_pid;
+      EnumWindows(scan_top_fullscreen_wnd, reinterpret_cast<LPARAM>(&scan));
+      is_fs = is_fs || scan.found_fullscreen;
+      is_max = is_max || scan.found_maximized;
     }
   }
 
   *out_is_fullscreen = is_fs ? 1 : 0;
+  *out_is_maximized = is_max ? 1 : 0;
   return gg::ok_result();
+}
+
+GgResult gg_query_fullscreen_state(
+    int32_t monitor_index,
+    uint8_t* out_is_fullscreen,
+    uint8_t* out_is_d3d_exclusive,
+    int32_t* out_quns_code,
+    intptr_t* out_fg_hwnd) {
+  uint8_t ignored_max = 0;
+  return gg_query_fullscreen_state_ex(
+      monitor_index,
+      out_is_fullscreen,
+      &ignored_max,
+      out_is_d3d_exclusive,
+      out_quns_code,
+      out_fg_hwnd);
 }
 
 }  // extern "C"

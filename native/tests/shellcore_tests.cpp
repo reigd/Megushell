@@ -128,6 +128,74 @@ TEST(ShellCoreS2, NonActivatingAndSetWindowRgnBench) {
   DestroyWindow(hwnd);
 }
 
+TEST(ShellCoreS2, CompanionBackdropBlurLifecycleAndInsetBounds) {
+  WNDCLASSEXW wc{};
+  wc.cbSize = sizeof(wc);
+  wc.lpfnWndProc = DefWindowProcW;
+  wc.hInstance = GetModuleHandleW(nullptr);
+  wc.lpszClassName = L"GGTestBlurOwnerWnd";
+  RegisterClassExW(&wc);
+
+  HWND hwnd = CreateWindowExW(
+      WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+      L"GGTestBlurOwnerWnd",
+      L"BlurOwner",
+      WS_POPUP,
+      100,
+      120,
+      520,
+      96,
+      nullptr,
+      nullptr,
+      GetModuleHandleW(nullptr),
+      nullptr);
+  ASSERT_NE(hwnd, nullptr);
+  ASSERT_EQ(gg_make_window_non_activating(reinterpret_cast<intptr_t>(hwnd), 1).code, 0);
+  ASSERT_EQ(gg_position_window(reinterpret_cast<intptr_t>(hwnd), 100, 120, 520, 96, 1, 1).code, 0);
+
+  // Never hide owner from screenshots (`WDA_NONE == 0`).
+  DWORD affinity = 0xFFFFFFFFu;
+  EXPECT_TRUE(GetWindowDisplayAffinity(hwnd, &affinity));
+  EXPECT_EQ(affinity, 0u);
+
+  GgResult sync_res = gg_sync_window_backdrop_blur(
+      reinterpret_cast<intptr_t>(hwnd), 1, 120, 130, 440, 72, 26, 12.5f, 1.2f);
+  ASSERT_EQ(sync_res.code, 0) << sync_res.message;
+
+  uint8_t active = 0;
+  int32_t b_left = 0, b_top = 0, b_width = 0, b_height = 0;
+  float b_sigma = 0.0f;
+  ASSERT_EQ(gg_get_window_backdrop_blur_state(
+                reinterpret_cast<intptr_t>(hwnd), &active, &b_left, &b_top, &b_width, &b_height, &b_sigma)
+                .code,
+            0);
+  EXPECT_EQ(active, 1);
+  // Rounded capsule blur companion is inset by 1 px on each side so the owner rim covers the edge.
+  EXPECT_EQ(b_left, 121);
+  EXPECT_EQ(b_top, 131);
+  EXPECT_EQ(b_width, 438);
+  EXPECT_EQ(b_height, 70);
+  EXPECT_NEAR(b_sigma, 12.5f, 0.01f);
+
+  // Hiding owner via gg_position_window must deactivate the companion blur window immediately.
+  ASSERT_EQ(gg_position_window(reinterpret_cast<intptr_t>(hwnd), 100, 120, 520, 96, 0, 0).code, 0);
+  ASSERT_EQ(gg_get_window_backdrop_blur_state(
+                reinterpret_cast<intptr_t>(hwnd), &active, &b_left, &b_top, &b_width, &b_height, &b_sigma)
+                .code,
+            0);
+  EXPECT_EQ(active, 0);
+
+  // Re-showing owner must restore companion blur automatically without re-syncing JS/Rust spec.
+  ASSERT_EQ(gg_position_window(reinterpret_cast<intptr_t>(hwnd), 100, 120, 520, 96, 1, 1).code, 0);
+  ASSERT_EQ(gg_get_window_backdrop_blur_state(
+                reinterpret_cast<intptr_t>(hwnd), &active, &b_left, &b_top, &b_width, &b_height, &b_sigma)
+                .code,
+            0);
+  EXPECT_EQ(active, 1);
+
+  DestroyWindow(hwnd);
+}
+
 TEST(ShellCoreS1, ScreenRectCaptureReturnsValidPngOrGracefulError) {
   uint8_t* png = nullptr;
   uint32_t len = 0;
@@ -563,4 +631,315 @@ TEST(ShellCoreM3, OpenFolderRejectsMissingOrDisallowedFolderKeys) {
   EXPECT_NE(gg_open_system_action("open-folder", nullptr).code, 0);
   EXPECT_NE(gg_open_system_action("open-folder", "").code, 0);
   EXPECT_NE(gg_open_system_action("open-folder", "not-allowed").code, 0);
+}
+
+TEST(ShellCoreS4, MaximizedAndFullscreenDetectionAndOverlayExclusion) {
+  const auto dummy_exe = exe_dir() / L"crash_dummy.exe";
+  ASSERT_TRUE(std::filesystem::exists(dummy_exe));
+
+  auto launch_dummy = [&](const wchar_t* flag_and_ms) -> PROCESS_INFORMATION {
+    std::wstring cmd = L"\"" + dummy_exe.wstring() + L"\" " + flag_and_ms;
+    std::vector<wchar_t> cmd_mut(cmd.begin(), cmd.end());
+    cmd_mut.push_back(L'\0');
+    STARTUPINFOW si{};
+    si.cb = sizeof(si);
+    PROCESS_INFORMATION pi{};
+    EXPECT_TRUE(CreateProcessW(nullptr, cmd_mut.data(), nullptr, nullptr, FALSE, 0, nullptr, nullptr, &si, &pi));
+    return pi;
+  };
+
+  auto wait_and_close = [&](PROCESS_INFORMATION& pi) {
+    if (pi.hProcess) {
+      WaitForSingleObject(pi.hProcess, 6000);
+      CloseHandle(pi.hThread);
+      CloseHandle(pi.hProcess);
+    }
+  };
+
+  uint8_t is_fs = 0;
+  uint8_t is_max = 0;
+  uint8_t is_d3d = 0;
+  int32_t quns = 0;
+  intptr_t fg = 0;
+
+  // 1. Standard maximized window sets is_maximized == 1, is_fullscreen == 0
+  {
+    PROCESS_INFORMATION pi = launch_dummy(L"--maximized-ms 2500");
+    Sleep(320);
+    ASSERT_EQ(gg_query_fullscreen_state_ex(0, &is_fs, &is_max, &is_d3d, &quns, &fg).code, 0);
+    EXPECT_EQ(is_max, 1);
+    EXPECT_EQ(is_fs, 0);
+    EXPECT_EQ(is_d3d, 0);
+    wait_and_close(pi);
+    Sleep(80);
+    ASSERT_EQ(gg_query_fullscreen_state_ex(0, &is_fs, &is_max, &is_d3d, &quns, &fg).code, 0);
+    EXPECT_EQ(is_max, 0);
+  }
+
+  // 2. Borderless fullscreen window sets is_fullscreen == 1
+  {
+    PROCESS_INFORMATION pi = launch_dummy(L"--fullscreen-ms 2500");
+    Sleep(320);
+    ASSERT_EQ(gg_query_fullscreen_state_ex(0, &is_fs, &is_max, &is_d3d, &quns, &fg).code, 0);
+    EXPECT_EQ(is_fs, 1);
+    wait_and_close(pi);
+    Sleep(80);
+    ASSERT_EQ(gg_query_fullscreen_state_ex(0, &is_fs, &is_max, &is_d3d, &quns, &fg).code, 0);
+    EXPECT_EQ(is_fs, 0);
+  }
+
+  // 3. Normal small window sets both is_maximized == 0 and is_fullscreen == 0
+  {
+    PROCESS_INFORMATION pi = launch_dummy(L"--window-ms 1500");
+    Sleep(320);
+    ASSERT_EQ(gg_query_fullscreen_state_ex(0, &is_fs, &is_max, &is_d3d, &quns, &fg).code, 0);
+    EXPECT_EQ(is_max, 0);
+    EXPECT_EQ(is_fs, 0);
+    wait_and_close(pi);
+  }
+}
+
+TEST(ShellCoreS2, NonActivatingOverlayStripsResizeFrameAndClampsNcHitTest) {
+  WNDCLASSEXW wc{};
+  wc.cbSize = sizeof(wc);
+  wc.lpfnWndProc = DefWindowProcW;
+  wc.hInstance = GetModuleHandleW(nullptr);
+  wc.lpszClassName = L"GGTestNoResizeOverlayWnd";
+  RegisterClassExW(&wc);
+
+  HWND hwnd = CreateWindowExW(
+      WS_EX_TOPMOST,
+      L"GGTestNoResizeOverlayWnd",
+      L"NoResizeOverlay",
+      WS_POPUP | WS_THICKFRAME | WS_MAXIMIZEBOX | WS_MINIMIZEBOX | WS_VISIBLE,
+      100,
+      100,
+      480,
+      24,
+      nullptr,
+      nullptr,
+      GetModuleHandleW(nullptr),
+      nullptr);
+  ASSERT_NE(hwnd, nullptr);
+
+  ASSERT_EQ(gg_make_window_non_activating(reinterpret_cast<intptr_t>(hwnd), 1).code, 0);
+
+  const LONG_PTR style = GetWindowLongPtrW(hwnd, GWL_STYLE);
+  EXPECT_EQ(style & (WS_THICKFRAME | WS_MAXIMIZEBOX | WS_MINIMIZEBOX), 0);
+
+  RECT rc{};
+  ASSERT_TRUE(GetWindowRect(hwnd, &rc));
+  EXPECT_EQ(SendMessageW(hwnd, WM_NCHITTEST, 0, MAKELPARAM(rc.left, rc.top)), HTCLIENT);
+  EXPECT_EQ(SendMessageW(hwnd, WM_NCHITTEST, 0, MAKELPARAM(rc.right - 1, rc.bottom - 1)), HTCLIENT);
+
+  EXPECT_EQ(SendMessageW(hwnd, WM_SYSCOMMAND, SC_SIZE, 0), 0);
+  RECT after{};
+  ASSERT_TRUE(GetWindowRect(hwnd, &after));
+  EXPECT_EQ(after.left, rc.left);
+  EXPECT_EQ(after.top, rc.top);
+  EXPECT_EQ(after.right, rc.right);
+  EXPECT_EQ(after.bottom, rc.bottom);
+
+  DestroyWindow(hwnd);
+}
+
+TEST(ShellCoreS2, FullWindowInteractiveOverlayNeverTurnsPassthrough) {
+  WNDCLASSEXW wc{};
+  wc.cbSize = sizeof(wc);
+  wc.lpfnWndProc = DefWindowProcW;
+  wc.hInstance = GetModuleHandleW(nullptr);
+  wc.lpszClassName = L"GGTestFullBarOverlayWnd";
+  RegisterClassExW(&wc);
+
+  POINT cur{};
+  const bool have_cursor = (GetCursorPos(&cur) != FALSE);
+  const int wx = (have_cursor && cur.x < 400) ? 500 : 20;
+  const int wy = (have_cursor && cur.y < 300) ? 400 : 20;
+
+  HWND hwnd = CreateWindowExW(
+      WS_EX_TOPMOST,
+      L"GGTestFullBarOverlayWnd",
+      L"FullBarOverlay",
+      WS_POPUP | WS_VISIBLE,
+      wx,
+      wy,
+      320,
+      24,
+      nullptr,
+      nullptr,
+      GetModuleHandleW(nullptr),
+      nullptr);
+  ASSERT_NE(hwnd, nullptr);
+  ASSERT_EQ(gg_make_window_non_activating(reinterpret_cast<intptr_t>(hwnd), 1).code, 0);
+
+  int32_t l = 0, t = 0, r = 0, b = 0;
+  uint8_t is_pt = 0;
+  if (have_cursor) {
+    // Partial 3px strip when cursor is outside must become click-through.
+    GgRegionRect strip_rect{0, 0, 320, 3, 0};
+    ASSERT_EQ(gg_set_window_click_through_rects(reinterpret_cast<intptr_t>(hwnd), &strip_rect, 1).code, 0);
+    ASSERT_EQ(gg_get_window_click_through_bounds(
+                  reinterpret_cast<intptr_t>(hwnd), &l, &t, &r, &b, &is_pt).code,
+              0);
+    EXPECT_EQ(is_pt, 1);
+    EXPECT_NE(GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_TRANSPARENT, 0);
+  }
+
+  // Full-window rect must stay interactive (not click-through) regardless of cursor position.
+  GgRegionRect full_rect{0, 0, 320, 24, 0};
+  ASSERT_EQ(gg_set_window_click_through_rects(reinterpret_cast<intptr_t>(hwnd), &full_rect, 1).code, 0);
+  ASSERT_EQ(gg_get_window_click_through_bounds(
+                reinterpret_cast<intptr_t>(hwnd), &l, &t, &r, &b, &is_pt).code,
+            0);
+  EXPECT_EQ(is_pt, 0);
+  EXPECT_EQ(GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_TRANSPARENT, 0);
+
+  EXPECT_EQ(gg_clear_window_region(reinterpret_cast<intptr_t>(hwnd)).code, 0);
+  DestroyWindow(hwnd);
+}
+
+TEST(ShellCoreS6, ActivateWindowRaisesBuriedNormalWindowAboveActive) {
+  WNDCLASSEXW wc{};
+  wc.cbSize = sizeof(wc);
+  wc.lpfnWndProc = DefWindowProcW;
+  wc.hInstance = GetModuleHandleW(nullptr);
+  wc.lpszClassName = L"GGTestActivateZOrderWnd";
+  RegisterClassExW(&wc);
+
+  HWND win_a = CreateWindowExW(
+      0,
+      L"GGTestActivateZOrderWnd",
+      L"GGActivateTestA",
+      WS_OVERLAPPEDWINDOW | WS_VISIBLE,
+      120,
+      120,
+      360,
+      240,
+      nullptr,
+      nullptr,
+      GetModuleHandleW(nullptr),
+      nullptr);
+  HWND win_b = CreateWindowExW(
+      0,
+      L"GGTestActivateZOrderWnd",
+      L"GGActivateTestB",
+      WS_OVERLAPPEDWINDOW | WS_VISIBLE,
+      140,
+      140,
+      360,
+      240,
+      nullptr,
+      nullptr,
+      GetModuleHandleW(nullptr),
+      nullptr);
+  ASSERT_NE(win_a, nullptr);
+  ASSERT_NE(win_b, nullptr);
+
+  auto pump_briefly = []() {
+    MSG msg{};
+    for (int i = 0; i < 6; ++i) {
+      while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
+        TranslateMessage(&msg);
+        DispatchMessageW(&msg);
+      }
+      Sleep(25);
+    }
+  };
+
+  auto is_above = [](HWND upper, HWND lower) -> bool {
+    for (HWND cur = GetWindow(lower, GW_HWNDPREV); cur != nullptr; cur = GetWindow(cur, GW_HWNDPREV)) {
+      if (cur == upper) return true;
+    }
+    return false;
+  };
+
+  SetWindowPos(win_b, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE);
+  pump_briefly();
+  ASSERT_TRUE(is_above(win_b, win_a));
+
+  EXPECT_EQ(gg_activate_window(reinterpret_cast<intptr_t>(win_a)).code, 0);
+  pump_briefly();
+  EXPECT_FALSE(is_above(win_b, win_a));
+  EXPECT_EQ(GetWindowLongPtrW(win_a, GWL_EXSTYLE) & WS_EX_TOPMOST, 0);
+
+  ShowWindow(win_a, SW_MINIMIZE);
+  SetWindowPos(win_b, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE);
+  pump_briefly();
+
+  EXPECT_EQ(gg_activate_window(reinterpret_cast<intptr_t>(win_a)).code, 0);
+  pump_briefly();
+  EXPECT_FALSE(IsIconic(win_a));
+  EXPECT_FALSE(is_above(win_b, win_a));
+  EXPECT_EQ(GetWindowLongPtrW(win_a, GWL_EXSTYLE) & WS_EX_TOPMOST, 0);
+
+  DestroyWindow(win_b);
+  DestroyWindow(win_a);
+}
+
+TEST(ShellCoreM3, ShowDesktopTogglesNormalWindowMinimizeAndRestore) {
+  if (FindWindowW(L"Shell_TrayWnd", nullptr) != nullptr) {
+    GTEST_SKIP() << "Live Explorer desktop detected; skipping Show Desktop minimize check";
+  }
+
+  WNDCLASSEXW wc{};
+  wc.cbSize = sizeof(wc);
+  wc.lpfnWndProc = DefWindowProcW;
+  wc.hInstance = GetModuleHandleW(nullptr);
+  wc.lpszClassName = L"GGTestShowDesktopWnd";
+  RegisterClassExW(&wc);
+
+  HWND normal_hwnd = CreateWindowExW(
+      0,
+      L"GGTestShowDesktopWnd",
+      L"NormalApp",
+      WS_OVERLAPPEDWINDOW | WS_VISIBLE,
+      120,
+      120,
+      360,
+      240,
+      nullptr,
+      nullptr,
+      GetModuleHandleW(nullptr),
+      nullptr);
+  HWND overlay_hwnd = CreateWindowExW(
+      WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+      L"GGTestShowDesktopWnd",
+      L"Overlay",
+      WS_POPUP | WS_VISIBLE,
+      0,
+      0,
+      400,
+      24,
+      nullptr,
+      nullptr,
+      GetModuleHandleW(nullptr),
+      nullptr);
+  ASSERT_NE(normal_hwnd, nullptr);
+  ASSERT_NE(overlay_hwnd, nullptr);
+
+  auto pump_briefly = []() {
+    MSG msg{};
+    for (int i = 0; i < 6; ++i) {
+      while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
+        TranslateMessage(&msg);
+        DispatchMessageW(&msg);
+      }
+      Sleep(25);
+    }
+  };
+
+  pump_briefly();
+  ASSERT_FALSE(IsIconic(normal_hwnd));
+
+  ASSERT_EQ(gg_open_system_action("show-desktop", "").code, 0);
+  pump_briefly();
+  EXPECT_TRUE(IsIconic(normal_hwnd));
+  EXPECT_FALSE(IsIconic(overlay_hwnd));
+
+  ASSERT_EQ(gg_open_system_action("show-desktop", "").code, 0);
+  pump_briefly();
+  EXPECT_FALSE(IsIconic(normal_hwnd));
+
+  DestroyWindow(overlay_hwnd);
+  DestroyWindow(normal_hwnd);
 }

@@ -1,3 +1,8 @@
+import {
+  DOCK_METRICS,
+  computeDockMagnificationArchLift,
+  computeDockMagnificationScale,
+} from "../design/dock.tokens";
 import type {
   BackgroundAppProcess,
   DockContextMenuPayload,
@@ -436,6 +441,222 @@ export function computeDockMagnificationShifts(
 
   const backingScale = restSpanPx > 0 ? (restSpanPx + totalDelta) / restSpanPx : 1;
   return { itemShifts, separatorShifts, totalDelta, backingScale };
+}
+
+export interface DockRestLayout {
+  restCenters: Map<string, number>;
+  separatorRestCenters: Map<string, number>;
+  totalSpan: number;
+  restOuterSpan: number;
+}
+
+/**
+ * Computes uniform centered rest coordinates for every item and separator in the Dock.
+ */
+export function computeDockRestCenters(
+  entries: readonly DockRenderEntry[],
+  baseSize: number
+): DockRestLayout {
+  const itemCount = entries.filter((e) => e.type === "item").length;
+  const sepCount = entries.length - itemCount;
+  const sepTotalWidth = DOCK_METRICS.separatorWidth + DOCK_METRICS.separatorMarginX * 2;
+  const totalSpan =
+    itemCount * baseSize +
+    sepCount * sepTotalWidth +
+    Math.max(0, entries.length - 1) * DOCK_METRICS.capsuleGap;
+  const restOuterSpan = totalSpan + DOCK_METRICS.capsulePaddingX * 2;
+
+  let cursor = -totalSpan / 2;
+  const restCenters = new Map<string, number>();
+  const separatorRestCenters = new Map<string, number>();
+
+  for (const entry of entries) {
+    if (entry.type === "separator") {
+      separatorRestCenters.set(entry.id, cursor + sepTotalWidth / 2);
+      cursor += sepTotalWidth + DOCK_METRICS.capsuleGap;
+    } else {
+      restCenters.set(entry.item.slotId, cursor + baseSize / 2);
+      cursor += baseSize + DOCK_METRICS.capsuleGap;
+    }
+  }
+
+  return { restCenters, separatorRestCenters, totalSpan, restOuterSpan };
+}
+
+/**
+ * Inverts the steady-state centered fisheye displacement map so the magnified peak
+ * stays aligned with the cursor even on outer edge icons (Finder / Trash).
+ */
+export function resolveDockMagnificationFocusOffset(
+  entries: readonly DockRenderEntry[],
+  pointerOffsetPx: number,
+  baseSize: number,
+  peakSize: number,
+  magnificationEnabled: boolean
+): number {
+  if (!magnificationEnabled || peakSize <= baseSize) {
+    return pointerOffsetPx;
+  }
+
+  const { restCenters, restOuterSpan } = computeDockRestCenters(entries, baseSize);
+  const items: Array<{ slotId: string; restCenter: number }> = [];
+  for (const entry of entries) {
+    if (entry.type !== "item") continue;
+    const rc = restCenters.get(entry.item.slotId);
+    if (rc !== undefined) {
+      items.push({ slotId: entry.item.slotId, restCenter: rc });
+    }
+  }
+  if (items.length === 0) return pointerOffsetPx;
+
+  const steadySizes = new Map<string, number>();
+  const steadyScreenOffset = (u: number): number => {
+    steadySizes.clear();
+    for (const item of items) {
+      const scale = computeDockMagnificationScale(
+        u - item.restCenter,
+        baseSize,
+        peakSize,
+        true
+      );
+      steadySizes.set(item.slotId, baseSize * scale);
+    }
+    const shifts = computeDockMagnificationShifts(entries, baseSize, restOuterSpan, steadySizes);
+
+    const first = items[0]!;
+    const firstX = first.restCenter + (shifts.itemShifts.get(first.slotId) ?? 0);
+    if (u <= first.restCenter) {
+      const s0 = (steadySizes.get(first.slotId) ?? baseSize) / Math.max(1, baseSize);
+      return firstX + (u - first.restCenter) * s0;
+    }
+
+    const last = items[items.length - 1]!;
+    const lastX = last.restCenter + (shifts.itemShifts.get(last.slotId) ?? 0);
+    if (u >= last.restCenter) {
+      const sn = (steadySizes.get(last.slotId) ?? baseSize) / Math.max(1, baseSize);
+      return lastX + (u - last.restCenter) * sn;
+    }
+
+    for (let i = 0; i < items.length - 1; i += 1) {
+      const a = items[i]!;
+      const b = items[i + 1]!;
+      if (u >= a.restCenter && u <= b.restCenter) {
+        const ax = a.restCenter + (shifts.itemShifts.get(a.slotId) ?? 0);
+        const bx = b.restCenter + (shifts.itemShifts.get(b.slotId) ?? 0);
+        const span = b.restCenter - a.restCenter;
+        const t = span > 0 ? (u - a.restCenter) / span : 0;
+        return ax + t * (bx - ax);
+      }
+    }
+
+    return u;
+  };
+
+  const bound = Math.max(restOuterSpan + peakSize, Math.abs(pointerOffsetPx) + peakSize);
+  let lo = -bound;
+  let hi = bound;
+  for (let iter = 0; iter < 16; iter += 1) {
+    const mid = 0.5 * (lo + hi);
+    if (steadyScreenOffset(mid) < pointerOffsetPx) {
+      lo = mid;
+    } else {
+      hi = mid;
+    }
+  }
+  return 0.5 * (lo + hi);
+}
+
+/**
+ * Resolves continuous hovered Dock slot and local magnified hit-envelope containment
+ * across inter-icon gaps without dropping hover mid-sweep.
+ */
+export function resolveHoveredDockSlot(params: {
+  entries: readonly DockRenderEntry[];
+  restCenters: ReadonlyMap<string, number>;
+  separatorRestCenters: ReadonlyMap<string, number>;
+  itemShifts: ReadonlyMap<string, number>;
+  separatorShifts: ReadonlyMap<string, number>;
+  itemSizes: ReadonlyMap<string, number>;
+  baseSize: number;
+  restOuterSpan: number;
+  totalDelta: number;
+  pointerOffsetPx: number;
+  inwardCrossPastCapsulePx: number;
+}): { slotId: string | null; withinLocalEnvelope: boolean } {
+  const {
+    entries,
+    restCenters,
+    separatorRestCenters,
+    itemShifts,
+    separatorShifts,
+    itemSizes,
+    baseSize,
+    restOuterSpan,
+    totalDelta,
+    pointerOffsetPx,
+    inwardCrossPastCapsulePx,
+  } = params;
+
+  const expandedHalfSpan = (restOuterSpan + totalDelta) * 0.5;
+  const items: Array<{ slotId: string; liveCenter: number; size: number }> = [];
+  for (const entry of entries) {
+    if (entry.type !== "item") continue;
+    const rc = restCenters.get(entry.item.slotId);
+    if (rc === undefined) continue;
+    const shift = itemShifts.get(entry.item.slotId) ?? 0;
+    const size = itemSizes.get(entry.item.slotId) ?? baseSize;
+    items.push({ slotId: entry.item.slotId, liveCenter: rc + shift, size });
+  }
+
+  let nearestItem: { slotId: string; liveCenter: number; size: number } | null = null;
+  let nearestDist = Number.POSITIVE_INFINITY;
+  for (const it of items) {
+    const d = Math.abs(pointerOffsetPx - it.liveCenter);
+    if (d < nearestDist) {
+      nearestDist = d;
+      nearestItem = it;
+    }
+  }
+
+  let withinLocalEnvelope = false;
+  if (inwardCrossPastCapsulePx <= 0) {
+    withinLocalEnvelope = Math.abs(pointerOffsetPx) <= expandedHalfSpan + 6;
+  } else if (Math.abs(pointerOffsetPx) <= expandedHalfSpan + 8 && nearestItem) {
+    const localProtrusion = Math.max(
+      0,
+      nearestItem.size -
+        baseSize +
+        computeDockMagnificationArchLift(nearestItem.size, baseSize) -
+        DOCK_METRICS.capsulePaddingY
+    );
+    withinLocalEnvelope = inwardCrossPastCapsulePx <= localProtrusion + 12;
+  }
+
+  if (!withinLocalEnvelope) {
+    return { slotId: null, withinLocalEnvelope: false };
+  }
+
+  const sepHalf = (DOCK_METRICS.separatorWidth + DOCK_METRICS.separatorMarginX * 2) * 0.5;
+  const sepClearHalf = sepHalf + DOCK_METRICS.capsuleGap * 0.35;
+  for (const [sepId, sepRest] of separatorRestCenters) {
+    const sepCenter = sepRest + (separatorShifts.get(sepId) ?? 0);
+    if (Math.abs(pointerOffsetPx - sepCenter) <= sepClearHalf) {
+      return { slotId: null, withinLocalEnvelope: true };
+    }
+  }
+
+  for (const it of items) {
+    const halfBand = (it.size + DOCK_METRICS.capsuleGap) * 0.5;
+    if (Math.abs(pointerOffsetPx - it.liveCenter) <= halfBand) {
+      return { slotId: it.slotId, withinLocalEnvelope: true };
+    }
+  }
+
+  if (nearestItem && nearestDist <= (nearestItem.size + DOCK_METRICS.capsuleGap) * 0.65) {
+    return { slotId: nearestItem.slotId, withinLocalEnvelope: true };
+  }
+
+  return { slotId: null, withinLocalEnvelope: true };
 }
 
 export function buildContextMenuPayload(

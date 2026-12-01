@@ -13,7 +13,13 @@ std::filesystem::path marker_path() {
   return std::filesystem::path(std::wstring_view(buf, n)).parent_path() / L"guardian_fallback_marker.txt";
 }
 
-void show_test_window(bool fullscreen, DWORD duration_ms) {
+enum class DummyWindowMode {
+  Normal,
+  Maximized,
+  Fullscreen,
+};
+
+void show_test_window(DummyWindowMode mode, DWORD duration_ms) {
   WNDCLASSEXW wc{};
   wc.cbSize = sizeof(wc);
   wc.lpfnWndProc = DefWindowProcW;
@@ -26,7 +32,13 @@ void show_test_window(bool fullscreen, DWORD duration_ms) {
   int w = 480;
   int h = 320;
   DWORD style = WS_OVERLAPPEDWINDOW | WS_VISIBLE;
-  if (fullscreen) {
+  if (mode == DummyWindowMode::Maximized) {
+    style = WS_OVERLAPPEDWINDOW | WS_VISIBLE | WS_MAXIMIZE;
+    x = CW_USEDEFAULT;
+    y = CW_USEDEFAULT;
+    w = CW_USEDEFAULT;
+    h = CW_USEDEFAULT;
+  } else if (mode == DummyWindowMode::Fullscreen) {
     style = WS_POPUP | WS_VISIBLE;
     x = 0;
     y = 0;
@@ -37,6 +49,9 @@ void show_test_window(bool fullscreen, DWORD duration_ms) {
   HWND hwnd = CreateWindowExW(
       0, L"GGShellCrashDummyWindow", L"GGShell Test Window", style, x, y, w, h, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
   if (hwnd) {
+    if (mode == DummyWindowMode::Maximized) {
+      ShowWindow(hwnd, SW_SHOWMAXIMIZED);
+    }
     SetForegroundWindow(hwnd);
     const DWORD start = GetTickCount();
     MSG msg{};
@@ -61,12 +76,17 @@ int wmain(int argc, wchar_t** argv) {
     }
     if (arg1 == L"--fullscreen-ms" && argc >= 3) {
       DWORD ms = static_cast<DWORD>(std::stoul(std::wstring(argv[2])));
-      show_test_window(true, ms);
+      show_test_window(DummyWindowMode::Fullscreen, ms);
+      return 0;
+    }
+    if (arg1 == L"--maximized-ms" && argc >= 3) {
+      DWORD ms = static_cast<DWORD>(std::stoul(std::wstring(argv[2])));
+      show_test_window(DummyWindowMode::Maximized, ms);
       return 0;
     }
     if (arg1 == L"--window-ms" && argc >= 3) {
       DWORD ms = static_cast<DWORD>(std::stoul(std::wstring(argv[2])));
-      show_test_window(false, ms);
+      show_test_window(DummyWindowMode::Normal, ms);
       return 0;
     }
   }

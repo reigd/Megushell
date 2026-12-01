@@ -1,4 +1,4 @@
-import { AppleLogoSlot, GgshellAppLogoIcon } from "../assets/slots/icons";
+import { AppleLogoSlot, CustomMenuBarLogo, GgshellAppLogoIcon } from "../assets/slots/icons";
 import { useAppearanceStore } from "../design/appearanceStore";
 import { PillSwitch } from "./AppearancePane";
 
@@ -41,6 +41,42 @@ export function CustomizationPane() {
               aria-hidden="true"
             >
               <GgshellAppLogoIcon size={18} />
+            </span>
+          </div>
+        </div>
+
+        <div className="gg-set-row">
+          <div className="gg-set-row-copy">
+            <span className="gg-set-row-title">Логотип верхней панели</span>
+            <span className="gg-set-row-desc">
+              Выкл. (Apple) — классический логотип Apple; вкл. — минималистичный фирменный значок Golden Gate.
+            </span>
+          </div>
+
+          <div className="gg-branded-switch-wrap">
+            <span
+              className={`gg-branded-switch-side ${!store.useCustomMenuBarLogo ? "is-active" : ""}`.trim()}
+              data-testid="menubar-logo-apple"
+              title="Логотип Apple"
+              aria-hidden="true"
+            >
+              <AppleLogoSlot size={16} />
+            </span>
+
+            <PillSwitch
+              label="Логотип верхней панели"
+              testId="customization-menubar-logo-switch"
+              checked={store.useCustomMenuBarLogo}
+              onChange={(next) => void store.persistShellPatch({ useCustomMenuBarLogo: next })}
+            />
+
+            <span
+              className={`gg-branded-switch-side ${store.useCustomMenuBarLogo ? "is-active" : ""}`.trim()}
+              data-testid="menubar-logo-custom"
+              title="Минималистичный значок Golden Gate"
+              aria-hidden="true"
+            >
+              <CustomMenuBarLogo size={16} />
             </span>
           </div>
         </div>

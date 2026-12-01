@@ -173,7 +173,7 @@ export function GlassDockCapsule({
                       scale: magnification ? 1 : isHovered ? 1.05 : 1,
                       width: scaledSize,
                       height: scaledSize,
-                      y: -(scaledSize - iconSize) * 0.48,
+                      y: -(scaledSize - iconSize) * (0.5 + DOCK_METRICS.magnificationArchLiftRatio),
                     }}
                     transition={spring}
                   >

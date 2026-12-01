@@ -48,6 +48,17 @@ export interface RegionRect {
   radius: number;
 }
 
+export interface BackdropBlurSpec {
+  enabled: boolean;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  radius: number;
+  blurSigma: number;
+  saturation: number;
+}
+
 export interface TrackedWindow {
   hwnd: number;
   pid: number;
@@ -70,6 +81,7 @@ export interface BackgroundAppProcess {
 
 export interface FullscreenState {
   isFullscreen: boolean;
+  isMaximized: boolean;
   isD3dExclusive: boolean;
   qunsCode: number;
   foregroundHwnd: number;
@@ -131,7 +143,7 @@ export interface DockSettingsState {
 }
 
 export interface DockPersistedConfig {
-  version: 1;
+  version: number;
   pinnedApps: DockPinRecord[];
   recentApps: DockRecentRecord[];
   settings: DockSettingsState;
@@ -232,6 +244,7 @@ export type SystemActionKind =
   | "sound-settings"
   | "bluetooth-settings"
   | "display-settings"
+  | "show-desktop"
   | "open-folder"
   | "open-path"
   | "lock"
@@ -247,6 +260,7 @@ export interface ShellSettings {
   reduceTransparency: boolean;
   reduceMotion: boolean;
   showMenuBarBackground: boolean;
+  useCustomMenuBarLogo: boolean;
   menuBarAutohide: MenuBarAutohideMode;
   showClockSeconds: boolean;
   clockUse24h: boolean;
@@ -348,6 +362,7 @@ export interface NativeBridge {
   getMonitors(): Promise<MonitorSnapshot[]>;
   captureBlurredWallpaper(monitorIndex: number, blurRadius: number): Promise<BlurredWallpaperResult>;
   setWindowClickThroughRects(windowLabel: string, rects: RegionRect[]): Promise<void>;
+  syncWindowBackdropBlur(windowLabel: string, spec: BackdropBlurSpec): Promise<void>;
   toggleOverlaySpike(visible: boolean, useDwmFallback: boolean): Promise<OverlaySpikeStatus>;
   getForegroundHwnd(): Promise<number>;
   setMenuKeyboardHook(enabled: boolean, swallowNavKeys: boolean): Promise<void>;

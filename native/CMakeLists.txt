@@ -10,6 +10,7 @@ option(GGSHELL_BUILD_TESTS "Build GoogleTest unit tests and spike harness" ON)
 add_library(shellcore STATIC
   src/appearance_and_glass.cpp
   src/window_overlay.cpp
+  src/overlay_backdrop_blur.cpp
   src/menu_keyboard_hook.cpp
   src/appbar_and_fullscreen.cpp
   src/taskbar_guard.cpp
@@ -47,6 +48,9 @@ target_link_libraries(shellcore PUBLIC
   dxgi
   dxguid
   windowscodecs
+  magnification
+  windowsapp
+  coremessaging
   advapi32
   iphlpapi
   ws2_32

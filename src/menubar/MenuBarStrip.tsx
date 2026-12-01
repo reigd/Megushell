@@ -5,7 +5,7 @@ import {
   BatteryStatusIcon,
   ControlCenterStatusIcon,
   EthernetStatusIcon,
-  ShellMenuEmblem,
+  MenuBarLogo,
   SpotlightStatusIcon,
   VolumeStatusIcon,
   WifiStatusIcon,
@@ -35,6 +35,7 @@ export interface MenuBarStripProps {
   forceShowBatteryInPreview?: boolean;
   onTriggerClick: (key: BarTriggerKey, buttonEl: HTMLButtonElement) => void;
   onTriggerHover: (key: BarTriggerKey, buttonEl: HTMLButtonElement) => void;
+  onShowDesktop?: () => void;
 }
 
 export function MenuBarStrip({
@@ -49,6 +50,7 @@ export function MenuBarStrip({
   forceShowBatteryInPreview = false,
   onTriggerClick,
   onTriggerHover,
+  onShowDesktop,
 }: MenuBarStripProps) {
   const appearance = resolveMenuBarAppearance({
     wallpaperTopLuminance,
@@ -104,6 +106,17 @@ export function MenuBarStrip({
       aria-label="GGShell menu bar"
     >
       <div className="gg-mb-left">
+        <button
+          type="button"
+          data-action="show-desktop"
+          aria-label="Show Desktop"
+          className="gg-mb-desktop-corner"
+          onMouseDown={(e) => {
+            if (e.button !== 0) return;
+            e.preventDefault();
+            onShowDesktop?.();
+          }}
+        />
         {menus.map((m) => (
           <button
             key={m.key}
@@ -125,7 +138,11 @@ export function MenuBarStrip({
               }
             }}
           >
-            {m.isEmblem ? <ShellMenuEmblem size={15} /> : m.title}
+            {m.isEmblem ? (
+              <MenuBarLogo useCustomLogo={settings.useCustomMenuBarLogo ?? false} size={16} />
+            ) : (
+              m.title
+            )}
           </button>
         ))}
       </div>

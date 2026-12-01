@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { cleanup, render } from "@testing-library/react";
+import { act, cleanup, fireEvent, render } from "@testing-library/react";
 
 vi.hoisted(() => {
   if (typeof globalThis.ResizeObserver === "undefined") {
@@ -144,5 +144,313 @@ describe("DockBar backdrop mode", () => {
     expect(backing?.querySelector(".glass-surface")).toBeTruthy();
     expect(backing?.querySelector(".gg-glass--native")).toBeNull();
     expect(backing?.querySelector(".gg-dock-native-wallpaper-slice")).toBeNull();
+  });
+
+  it("emits exact unpadded glass capsule bounds separately from click-through headroom and null when hidden or opaque", () => {
+    const mockCapsule = { left: 100, top: 80, width: 320, height: 75, right: 420, bottom: 155 };
+    const spyRect = vi
+      .spyOn(HTMLElement.prototype, "getBoundingClientRect")
+      .mockReturnValue(mockCapsule as DOMRect);
+
+    const onClickThrough = vi.fn();
+    const onGlassCapsule = vi.fn();
+    const { rerender } = render(
+      <DockBar
+        entries={BASE_ENTRIES}
+        settings={BASE_SETTINGS}
+        slider={0.5}
+        theme="dark"
+        reduceTransparency={false}
+        reduceMotion={false}
+        launchingSlotIds={new Set()}
+        flashingSlotIds={new Set()}
+        poofs={[]}
+        isFullscreenHidden={false}
+        isD3dExclusive={false}
+        activeMenu={null}
+        onDismissMenu={() => {}}
+        onClickSlot={() => {}}
+        onOpenContextMenu={() => {}}
+        onMenuAction={() => {}}
+        onDropFiles={() => {}}
+        onReorderPinned={() => {}}
+        onRemovePinned={() => {}}
+        onClickThroughRectsChange={onClickThrough}
+        onGlassCapsuleRectChange={onGlassCapsule}
+      />,
+    );
+
+    const lastGlass = onGlassCapsule.mock.calls.at(-1)?.[0];
+    const lastClick = onClickThrough.mock.calls.at(-1)?.[0]?.[0];
+    expect(lastGlass).toEqual({
+      x: 100,
+      y: 80,
+      width: 320,
+      height: 75,
+      radius: 25,
+    });
+    expect(lastClick.width).toBeGreaterThan(lastGlass.width);
+    expect(lastClick.height).toBeGreaterThan(lastGlass.height);
+
+    rerender(
+      <DockBar
+        entries={BASE_ENTRIES}
+        settings={BASE_SETTINGS}
+        slider={0.5}
+        theme="dark"
+        reduceTransparency={true}
+        reduceMotion={false}
+        launchingSlotIds={new Set()}
+        flashingSlotIds={new Set()}
+        poofs={[]}
+        isFullscreenHidden={false}
+        isD3dExclusive={false}
+        activeMenu={null}
+        onDismissMenu={() => {}}
+        onClickSlot={() => {}}
+        onOpenContextMenu={() => {}}
+        onMenuAction={() => {}}
+        onDropFiles={() => {}}
+        onReorderPinned={() => {}}
+        onRemovePinned={() => {}}
+        onClickThroughRectsChange={onClickThrough}
+        onGlassCapsuleRectChange={onGlassCapsule}
+      />,
+    );
+    expect(onGlassCapsule.mock.calls.at(-1)?.[0]).toBeNull();
+    spyRect.mockRestore();
+  });
+
+  it("clears glass blur and makes window 100% click-through when fullscreen-hidden, and restores on edge reveal unless D3D exclusive", () => {
+    const mockCapsule = { left: 100, top: 80, width: 320, height: 75, right: 420, bottom: 155 };
+    const spyRect = vi
+      .spyOn(HTMLElement.prototype, "getBoundingClientRect")
+      .mockReturnValue(mockCapsule as DOMRect);
+
+    const onClickThrough = vi.fn();
+    const onGlassCapsule = vi.fn();
+    const { rerender } = render(
+      <DockBar
+        entries={BASE_ENTRIES}
+        settings={BASE_SETTINGS}
+        slider={0.5}
+        theme="dark"
+        reduceTransparency={false}
+        reduceMotion={false}
+        launchingSlotIds={new Set()}
+        flashingSlotIds={new Set()}
+        poofs={[]}
+        isFullscreenHidden={true}
+        isD3dExclusive={false}
+        edgeRevealActive={false}
+        activeMenu={null}
+        onDismissMenu={() => {}}
+        onClickSlot={() => {}}
+        onOpenContextMenu={() => {}}
+        onMenuAction={() => {}}
+        onDropFiles={() => {}}
+        onReorderPinned={() => {}}
+        onRemovePinned={() => {}}
+        onClickThroughRectsChange={onClickThrough}
+        onGlassCapsuleRectChange={onGlassCapsule}
+      />
+    );
+
+    expect(onGlassCapsule.mock.calls.at(-1)?.[0]).toBeNull();
+    expect(onClickThrough.mock.calls.at(-1)?.[0]).toEqual([]);
+
+    rerender(
+      <DockBar
+        entries={BASE_ENTRIES}
+        settings={BASE_SETTINGS}
+        slider={0.5}
+        theme="dark"
+        reduceTransparency={false}
+        reduceMotion={false}
+        launchingSlotIds={new Set()}
+        flashingSlotIds={new Set()}
+        poofs={[]}
+        isFullscreenHidden={true}
+        isD3dExclusive={false}
+        edgeRevealActive={true}
+        activeMenu={null}
+        onDismissMenu={() => {}}
+        onClickSlot={() => {}}
+        onOpenContextMenu={() => {}}
+        onMenuAction={() => {}}
+        onDropFiles={() => {}}
+        onReorderPinned={() => {}}
+        onRemovePinned={() => {}}
+        onClickThroughRectsChange={onClickThrough}
+        onGlassCapsuleRectChange={onGlassCapsule}
+      />
+    );
+
+    expect(onGlassCapsule.mock.calls.at(-1)?.[0]).toEqual({
+      x: 100,
+      y: 80,
+      width: 320,
+      height: 75,
+      radius: 25,
+    });
+    expect(onClickThrough.mock.calls.at(-1)?.[0]?.length).toBe(1);
+
+    rerender(
+      <DockBar
+        entries={BASE_ENTRIES}
+        settings={BASE_SETTINGS}
+        slider={0.5}
+        theme="dark"
+        reduceTransparency={false}
+        reduceMotion={false}
+        launchingSlotIds={new Set()}
+        flashingSlotIds={new Set()}
+        poofs={[]}
+        isFullscreenHidden={true}
+        isD3dExclusive={true}
+        edgeRevealActive={true}
+        activeMenu={null}
+        onDismissMenu={() => {}}
+        onClickSlot={() => {}}
+        onOpenContextMenu={() => {}}
+        onMenuAction={() => {}}
+        onDropFiles={() => {}}
+        onReorderPinned={() => {}}
+        onRemovePinned={() => {}}
+        onClickThroughRectsChange={onClickThrough}
+        onGlassCapsuleRectChange={onGlassCapsule}
+      />
+    );
+
+    expect(onGlassCapsule.mock.calls.at(-1)?.[0]).toBeNull();
+    expect(onClickThrough.mock.calls.at(-1)?.[0]).toEqual([]);
+    spyRect.mockRestore();
+  });
+
+  it("magnifies with arch lift, sustains hover pill across inter-icon gaps without unmounting, and resets on leave", () => {
+    vi.useFakeTimers();
+    let nowMs = 1000;
+    const rafQueue: Array<{ id: number; cb: FrameRequestCallback }> = [];
+    let rafId = 1;
+    const spyPerf = vi.spyOn(performance, "now").mockImplementation(() => nowMs);
+    const spyRaf = vi.spyOn(window, "requestAnimationFrame").mockImplementation((cb) => {
+      const id = rafId++;
+      rafQueue.push({ id, cb });
+      return id;
+    });
+    const spyCaf = vi.spyOn(window, "cancelAnimationFrame").mockImplementation((id) => {
+      const idx = rafQueue.findIndex((q) => q.id === id);
+      if (idx >= 0) rafQueue.splice(idx, 1);
+    });
+    const flushFrames = (count: number, stepMs = 16) => {
+      for (let i = 0; i < count; i += 1) {
+        nowMs += stepMs;
+        const batch = rafQueue.splice(0, rafQueue.length);
+        for (const item of batch) item.cb(nowMs);
+      }
+    };
+
+    const mockCapsule = { left: 100, top: 80, width: 320, height: 75, right: 420, bottom: 155 };
+    const spyRect = vi
+      .spyOn(HTMLElement.prototype, "getBoundingClientRect")
+      .mockReturnValue(mockCapsule as DOMRect);
+
+    const midItem: DockRenderEntry = {
+      type: "item",
+      item: {
+        slotId: "pin:browser",
+        kind: "app",
+        section: "pinned",
+        label: "Safari",
+        exePath: "C:\\Program Files\\GGBrowser\\browser.exe",
+        aumid: "",
+        args: "",
+        iconKey: "browser",
+        iconDataUrl: null,
+        iconFullBleed: true,
+        isPinned: true,
+        isRecent: false,
+        indicator: "none",
+        isForeground: false,
+        isFlashing: false,
+        windows: [],
+        pids: [],
+      },
+    };
+    const entries: DockRenderEntry[] = [BASE_ENTRIES[0]!, midItem, BASE_ENTRIES[1]!, BASE_ENTRIES[2]!];
+
+    const { container } = render(
+      <DockBar
+        embedded
+        entries={entries}
+        settings={{ ...BASE_SETTINGS, iconSize: 64, magnificationEnabled: true, magnifiedSize: 104 }}
+        slider={0.5}
+        theme="dark"
+        reduceTransparency={false}
+        reduceMotion={false}
+        launchingSlotIds={new Set()}
+        flashingSlotIds={new Set()}
+        poofs={[]}
+        isFullscreenHidden={false}
+        isD3dExclusive={false}
+        activeMenu={null}
+        onDismissMenu={() => {}}
+        onClickSlot={() => {}}
+        onOpenContextMenu={() => {}}
+        onMenuAction={() => {}}
+        onDropFiles={() => {}}
+        onReorderPinned={() => {}}
+        onRemovePinned={() => {}}
+      />
+    );
+
+    const capsule = container.querySelector(".gg-dock-capsule") as HTMLElement;
+    expect(capsule).toBeTruthy();
+
+    // Hover Safari (centered near capCenter = 260)
+    act(() => {
+      fireEvent.pointerEnter(capsule, { clientX: 224, clientY: 112 });
+      flushFrames(25);
+    });
+
+    const pill1 = container.querySelector(".gg-dock-hover-pill");
+    expect(pill1).toBeTruthy();
+    expect(pill1?.textContent).toContain("Safari");
+
+    const tiles = container.querySelectorAll<HTMLElement>(".gg-dock-tile");
+    const safariTransform = tiles[1]?.style.transform ?? "";
+    expect(safariTransform).toContain("scale(");
+    const scaleMatch = safariTransform.match(/scale\(([\d.]+)\)/);
+    expect(Number(scaleMatch?.[1] ?? 1)).toBeGreaterThan(1.4);
+    const yMatch = safariTransform.match(/translate3d\(-50%,\s*(-?[\d.]+)px/);
+    expect(Number(yMatch?.[1] ?? 0)).toBeLessThan(-10);
+
+    // Move across the inter-icon gap toward Finder without unmounting the pill element
+    act(() => {
+      fireEvent.pointerMove(capsule, { clientX: 190, clientY: 112 });
+      flushFrames(12);
+    });
+
+    const pill2 = container.querySelector(".gg-dock-hover-pill");
+    expect(pill2).toBe(pill1);
+
+    // Leave capsule and settle spring back to rest scale 1.0000 and 0px lift
+    act(() => {
+      fireEvent.pointerLeave(capsule);
+      flushFrames(35);
+    });
+
+    expect(container.querySelector(".gg-dock-hover-pill")).toBeNull();
+    const settledTransform = tiles[1]?.style.transform ?? "";
+    const settledY = settledTransform.match(/translate3d\(-50%,\s*(-?[\d.]+)px/);
+    const settledScale = settledTransform.match(/scale\(([\d.]+)\)/);
+    expect(Number(settledY?.[1] ?? 99)).toBeCloseTo(0, 2);
+    expect(Number(settledScale?.[1] ?? 0)).toBeCloseTo(1, 3);
+
+    spyRect.mockRestore();
+    spyCaf.mockRestore();
+    spyRaf.mockRestore();
+    spyPerf.mockRestore();
+    vi.useRealTimers();
   });
 });

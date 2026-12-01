@@ -1,4 +1,5 @@
 import type {
+  BackdropBlurSpec,
   BackgroundAppProcess,
   BlurredWallpaperResult,
   CursorAndModifiers,
@@ -61,7 +62,7 @@ function renderMockWallpaperDataUrl(blurRadius: number): string {
 
 function createInitialMockDockConfig(): DockPersistedConfig {
   return {
-    version: 1,
+    version: 2,
     pinnedApps: [
       {
         id: "browser",
@@ -132,8 +133,8 @@ function createInitialMockDockConfig(): DockPersistedConfig {
     ],
     settings: {
       iconSize: 64,
-      magnificationEnabled: false,
-      magnifiedSize: 96,
+      magnificationEnabled: true,
+      magnifiedSize: 104,
       position: "bottom",
       minimizeEffect: "scale",
       animateOpeningApplications: true,
@@ -158,6 +159,7 @@ export function createMockNativeBridge(): NativeBridge {
   let nextHwnd = 1050;
   let nextPid = 12000;
   let altDown = false;
+  let showDesktopHiddenHwnds: number[] = [];
   let dockConfig = createInitialMockDockConfig();
   let shellSettings: ShellSettings = {
     version: 1,
@@ -166,6 +168,7 @@ export function createMockNativeBridge(): NativeBridge {
     reduceTransparency: false,
     reduceMotion: false,
     showMenuBarBackground: false,
+    useCustomMenuBarLogo: false,
     menuBarAutohide: "fullscreen",
     showClockSeconds: false,
     clockUse24h: false,
@@ -395,6 +398,10 @@ export function createMockNativeBridge(): NativeBridge {
       // No-op in web sandbox.
     },
 
+    async syncWindowBackdropBlur(_windowLabel: string, _spec: BackdropBlurSpec): Promise<void> {
+      // No-op in web sandbox.
+    },
+
     async toggleOverlaySpike(visible: boolean, _useDwmFallback: boolean): Promise<OverlaySpikeStatus> {
       overlayVisible = visible;
       return {
@@ -423,6 +430,7 @@ export function createMockNativeBridge(): NativeBridge {
     async getFullscreenState(_monitorIndex: number): Promise<FullscreenState> {
       return {
         isFullscreen: false,
+        isMaximized: false,
         isD3dExclusive: false,
         qunsCode: 1,
         foregroundHwnd: fgHwnd,
@@ -746,7 +754,36 @@ export function createMockNativeBridge(): NativeBridge {
       }
     },
 
-    async openSystemAction(_action: SystemActionKind, _arg?: string): Promise<void> {
+    async openSystemAction(action: SystemActionKind, _arg?: string): Promise<void> {
+      if (action === "show-desktop") {
+        const visible = mockWindows.filter((w) => !w.isMinimized);
+        if (visible.length > 0) {
+          const hiddenIds = visible.map((w) => w.hwnd);
+          const hiddenSet = new Set(hiddenIds);
+          showDesktopHiddenHwnds = hiddenIds;
+          mockWindows = mockWindows.map((w) =>
+            hiddenSet.has(w.hwnd) ? { ...w, isMinimized: true, isForeground: false } : w
+          );
+          fgHwnd = 0;
+          for (const h of hiddenIds) {
+            emitWin("minimizestart", h);
+          }
+        } else if (showDesktopHiddenHwnds.length > 0) {
+          const restoreSet = new Set(showDesktopHiddenHwnds);
+          const firstRestored = showDesktopHiddenHwnds[0] ?? 0;
+          mockWindows = mockWindows.map((w) =>
+            restoreSet.has(w.hwnd)
+              ? { ...w, isMinimized: false, isForeground: w.hwnd === firstRestored }
+              : { ...w, isForeground: false }
+          );
+          fgHwnd = firstRestored;
+          showDesktopHiddenHwnds = [];
+          emitWin("minimizeend", firstRestored);
+          if (firstRestored) {
+            emitWin("foreground", firstRestored);
+          }
+        }
+      }
       // System dialogs and power actions are simulated inside sandbox views.
     },
 

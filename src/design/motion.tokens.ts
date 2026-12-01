@@ -11,7 +11,7 @@ export type CubicBezier = readonly [number, number, number, number];
 
 // BASELINE: frame-compare against /reference 60fps clips in M4 (see docs/fidelity.md).
 export const MOTION_SPRINGS = {
-  dockMagnify: { type: "spring", stiffness: 420, damping: 32, mass: 0.7 } satisfies SpringSpec,
+  dockMagnify: { type: "spring", stiffness: 520, damping: 41, mass: 0.8 } satisfies SpringSpec,
   dockNeighborSpread: { type: "spring", stiffness: 390, damping: 30, mass: 0.75 } satisfies SpringSpec,
   dockDragGap: { type: "spring", stiffness: 380, damping: 28, mass: 0.85 } satisfies SpringSpec,
   autoHideSlide: { type: "spring", stiffness: 340, damping: 32, mass: 0.9 } satisfies SpringSpec,
@@ -24,6 +24,9 @@ export const MOTION_TIMINGS = {
     macEaseOut: [0.22, 1, 0.36, 1] satisfies CubicBezier,
     macStandard: [0.32, 0.72, 0, 1] satisfies CubicBezier,
     linear: [0, 0, 1, 1] satisfies CubicBezier,
+  },
+  dockMagnification: {
+    pointerSmoothTauSec: 0.012,
   },
   dockHoverLabel: {
     enterSec: 0.08,
@@ -46,8 +49,8 @@ export const MOTION_TIMINGS = {
     particleCount: 6,
   },
   dockAutoHide: {
-    revealDelayMs: 140,
-    hideDelayMs: 380,
+    revealDelayMs: 120,
+    hideDelayMs: 220,
   },
   menu: {
     openDurationSec: 0.06,

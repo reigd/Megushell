@@ -182,6 +182,7 @@ LRESULT CALLBACK ll_mouse_proc(int nCode, WPARAM wParam, LPARAM lParam) {
   if (nCode == HC_ACTION && r.mouse_active.load(std::memory_order_acquire)) {
     const auto* ms = reinterpret_cast<const MSLLHOOKSTRUCT*>(lParam);
     if (ms && !(ms->flags & LLMHF_INJECTED)) {
+      const POINT clamped_pt = gg::clamp_point_to_monitors(ms->pt);
       const bool is_down =
           wParam == WM_LBUTTONDOWN ||
           wParam == WM_RBUTTONDOWN ||
@@ -197,17 +198,23 @@ LRESULT CALLBACK ll_mouse_proc(int nCode, WPARAM wParam, LPARAM lParam) {
           wParam == WM_MOUSEHWHEEL;
 
       if (is_nav && r.passthrough_wanted.load(std::memory_order_acquire)) {
+        if (wParam == WM_MOUSEWHEEL || wParam == WM_MOUSEHWHEEL || is_down) {
+          gg::notify_backdrop_scene_activity();
+        }
         const bool mouse_down =
             (wParam == WM_MOUSEMOVE) &&
             (((GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0) ||
              ((GetAsyncKeyState(VK_RBUTTON) & 0x8000) != 0) ||
              ((GetAsyncKeyState(VK_MBUTTON) & 0x8000) != 0));
-        if (gg::overlay_peek_needs_passthrough_sync(ms->pt.x, ms->pt.y, mouse_down)) {
+        if (mouse_down) {
+          gg::notify_backdrop_scene_activity();
+        }
+        if (gg::overlay_peek_needs_passthrough_sync(clamped_pt.x, clamped_pt.y, mouse_down)) {
           {
             std::lock_guard<std::mutex> lk(r.queue_mtx);
             r.pending_passthrough = QueuedPassthroughSync{
-                ms->pt.x,
-                ms->pt.y,
+                clamped_pt.x,
+                clamped_pt.y,
                 static_cast<uint8_t>(mouse_down ? 1 : 0)};
             r.has_pending_passthrough = true;
           }
@@ -218,7 +225,7 @@ LRESULT CALLBACK ll_mouse_proc(int nCode, WPARAM wParam, LPARAM lParam) {
       if (is_down && r.outside_click_wanted.load(std::memory_order_acquire)) {
         {
           std::lock_guard<std::mutex> lk(r.queue_mtx);
-          r.mouse_queue.push_back(QueuedMouseClick{ms->pt.x, ms->pt.y});
+          r.mouse_queue.push_back(QueuedMouseClick{clamped_pt.x, clamped_pt.y});
         }
         r.queue_cv.notify_one();
       }

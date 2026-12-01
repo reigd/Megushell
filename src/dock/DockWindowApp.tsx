@@ -1,7 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { resolveEffectiveTheme, useAppearanceStore } from "../design/appearanceStore";
+import { computeDockMagnificationArchLift } from "../design/dock.tokens";
+import { resolveGlassMaterial } from "../design/glass.tokens";
+import { MOTION_TIMINGS } from "../design/motion.tokens";
 import { getNativeBridge } from "../shared/ipc/bridge";
-import type { DockWindowBounds, MonitorSnapshot, RegionRect } from "../shared/ipc/types";
+import type { BackdropBlurSpec, DockWindowBounds, MonitorSnapshot, RegionRect } from "../shared/ipc/types";
+import { buildDockKeepOpenScreenRect, evaluateDockEdgeHover } from "./dockAutoHide";
 import { DockBar } from "./DockBar";
 import { useDockController } from "./useDockController";
 
@@ -14,9 +18,20 @@ export function DockWindowApp() {
   const [edgeRevealActive, setEdgeRevealActive] = useState(false);
 
   const revealTimerRef = useRef<number | null>(null);
+  const hideTimerRef = useRef<number | null>(null);
+  const edgeRevealActiveRef = useRef<boolean>(false);
+  const dockRestRectRef = useRef<RegionRect | null>(null);
+  const pointerInsideDockRef = useRef<boolean>(false);
+  const isDraggingRef = useRef<boolean>(false);
+  const isContextMenuOpenRef = useRef<boolean>(false);
+  isContextMenuOpenRef.current = dock.isContextMenuOpen;
   const lastRectSigRef = useRef<string>("");
   const lastBoundsSigRef = useRef<string>("");
   const lastAppBarSigRef = useRef<string>("");
+  const lastCapsuleRectRef = useRef<RegionRect | null>(null);
+  const lastBlurSigRef = useRef<string>("");
+  const winBoundsRef = useRef<DockWindowBounds | null>(null);
+  winBoundsRef.current = winBounds;
 
   const slider = appearance.liquidGlass;
   const theme = resolveEffectiveTheme(appearance.themePreference, appearance.systemDarkMode);
@@ -70,9 +85,13 @@ export function DockWindowApp() {
     if (!dock.ready || !monitor || !bridge.isNative) return;
     const scale = Math.max(1, (monitor.dpiX || 96) / 96);
     const thickLogical = settings.iconSize + 24;
-    const magHeadroomLogical =
-      (settings.magnificationEnabled ? Math.max(settings.iconSize, settings.magnifiedSize) : settings.iconSize) +
-      80;
+    const peakLogical = settings.magnificationEnabled
+      ? Math.max(settings.iconSize, settings.magnifiedSize)
+      : settings.iconSize;
+    const archLiftLogical = settings.magnificationEnabled
+      ? computeDockMagnificationArchLift(peakLogical, settings.iconSize)
+      : 0;
+    const magHeadroomLogical = peakLogical + archLiftLogical + 80;
     const totalDepthPx = Math.round((thickLogical + magHeadroomLogical) * scale);
 
     const bounds: DockWindowBounds =
@@ -104,7 +123,7 @@ export function DockWindowApp() {
       void bridge.ensureDockOverlayWindow(true, bounds).catch(() => {});
     }
 
-    const shouldReserveAppBar = !settings.autoHide && !dock.isFullscreenHidden;
+    const shouldReserveAppBar = false;
     const reservePx = Math.round((settings.iconSize + 22) * scale);
     const appBarSig = `${settings.position}:${reservePx}:${monitor.index}:${shouldReserveAppBar}`;
     if (appBarSig !== lastAppBarSigRef.current) {
@@ -115,10 +134,8 @@ export function DockWindowApp() {
     }
   }, [
     bridge,
-    dock.isFullscreenHidden,
     dock.ready,
     monitor,
-    settings.autoHide,
     settings.iconSize,
     settings.magnificationEnabled,
     settings.magnifiedSize,
@@ -127,80 +144,137 @@ export function DockWindowApp() {
 
   // Edge cursor reveal polling ONLY while autoHide or fullscreen-hidden (zero idle overhead otherwise)
   useEffect(() => {
-    if (!bridge.isNative || !monitor) return;
-    if (!settings.autoHide && !dock.isFullscreenHidden) {
-      setEdgeRevealActive(false);
-      return;
-    }
-    if (dock.isFullscreenHidden && dock.isD3dExclusive) {
+    const clearTimers = () => {
+      if (revealTimerRef.current !== null) {
+        window.clearTimeout(revealTimerRef.current);
+        revealTimerRef.current = null;
+      }
+      if (hideTimerRef.current !== null) {
+        window.clearTimeout(hideTimerRef.current);
+        hideTimerRef.current = null;
+      }
+    };
+
+    if (
+      !bridge.isNative ||
+      !monitor ||
+      (!settings.autoHide && !dock.isFullscreenHidden) ||
+      (dock.isFullscreenHidden && dock.isD3dExclusive)
+    ) {
+      clearTimers();
+      edgeRevealActiveRef.current = false;
       setEdgeRevealActive(false);
       return;
     }
 
     let alive = true;
+    let inFlight = false;
+    const scale = Math.max(1, (monitor.dpiX || 96) / 96);
+
     const poll = window.setInterval(() => {
+      if (inFlight) return;
+      inFlight = true;
       void bridge
         .getCursorAndModifiers()
         .then((c) => {
           if (!alive) return;
-          const atEdge =
-            (settings.position === "bottom" &&
-              c.screenX >= monitor.left &&
-              c.screenX <= monitor.right &&
-              c.screenY >= monitor.bottom - 3) ||
-            (settings.position === "left" &&
-              c.screenY >= monitor.top &&
-              c.screenY <= monitor.bottom &&
-              c.screenX <= monitor.left + 3) ||
-            (settings.position === "right" &&
-              c.screenY >= monitor.top &&
-              c.screenY <= monitor.bottom &&
-              c.screenX >= monitor.right - 3);
+          const bounds = winBoundsRef.current;
+          const restRect = dockRestRectRef.current;
+          const magHeadroomPx =
+            settings.magnificationEnabled && pointerInsideDockRef.current
+              ? (Math.max(0, settings.magnifiedSize - settings.iconSize) +
+                  computeDockMagnificationArchLift(
+                    Math.max(settings.iconSize, settings.magnifiedSize),
+                    settings.iconSize
+                  ) +
+                  4) *
+                scale
+              : 0;
+          const dockKeepOpenRect =
+            bounds && restRect
+              ? buildDockKeepOpenScreenRect(
+                  {
+                    left: bounds.left + restRect.x,
+                    top: bounds.top + restRect.y,
+                    right: bounds.left + restRect.x + restRect.width,
+                    bottom: bounds.top + restRect.y + restRect.height,
+                  },
+                  monitor,
+                  settings.position,
+                  magHeadroomPx
+                )
+              : null;
 
-          const nearDockBand =
-            edgeRevealActive &&
-            winBounds !== null &&
-            c.screenX >= winBounds.left &&
-            c.screenX <= winBounds.left + winBounds.width &&
-            c.screenY >= winBounds.top &&
-            c.screenY <= winBounds.top + winBounds.height;
+          const { atTriggerEdge, shouldStayRevealed } = evaluateDockEdgeHover({
+            cursor: c,
+            monitor,
+            position: settings.position,
+            dockKeepOpenRect,
+            isInteracting: isDraggingRef.current || isContextMenuOpenRef.current,
+          });
 
-          if (atEdge) {
-            if (!edgeRevealActive && revealTimerRef.current === null) {
-              revealTimerRef.current = window.setTimeout(() => {
-                revealTimerRef.current = null;
-                if (alive) setEdgeRevealActive(true);
-              }, 140);
-            }
-          } else if (!nearDockBand) {
-            if (revealTimerRef.current !== null) {
+          if (!edgeRevealActiveRef.current) {
+            if (atTriggerEdge) {
+              if (revealTimerRef.current === null) {
+                revealTimerRef.current = window.setTimeout(() => {
+                  revealTimerRef.current = null;
+                  if (!alive) return;
+                  if (winBoundsRef.current) {
+                    void bridge.ensureDockOverlayWindow(true, winBoundsRef.current).catch(() => {});
+                  }
+                  edgeRevealActiveRef.current = true;
+                  setEdgeRevealActive(true);
+                }, MOTION_TIMINGS.dockAutoHide.revealDelayMs);
+              }
+            } else if (revealTimerRef.current !== null) {
               window.clearTimeout(revealTimerRef.current);
               revealTimerRef.current = null;
             }
-            if (edgeRevealActive) setEdgeRevealActive(false);
+          } else if (shouldStayRevealed) {
+            if (hideTimerRef.current !== null) {
+              window.clearTimeout(hideTimerRef.current);
+              hideTimerRef.current = null;
+            }
+          } else if (hideTimerRef.current === null) {
+            hideTimerRef.current = window.setTimeout(() => {
+              hideTimerRef.current = null;
+              if (!alive) return;
+              edgeRevealActiveRef.current = false;
+              setEdgeRevealActive(false);
+            }, MOTION_TIMINGS.dockAutoHide.hideDelayMs);
           }
         })
-        .catch(() => {});
-    }, 95);
+        .catch(() => {})
+        .finally(() => {
+          inFlight = false;
+        });
+    }, 45);
 
     return () => {
       alive = false;
       window.clearInterval(poll);
-      if (revealTimerRef.current !== null) {
-        window.clearTimeout(revealTimerRef.current);
-        revealTimerRef.current = null;
-      }
+      clearTimers();
     };
   }, [
     bridge,
     dock.isD3dExclusive,
     dock.isFullscreenHidden,
-    edgeRevealActive,
     monitor,
     settings.autoHide,
+    settings.iconSize,
+    settings.magnificationEnabled,
+    settings.magnifiedSize,
     settings.position,
-    winBounds,
   ]);
+
+  const handleDockRestRectChange = useCallback((rect: RegionRect | null, pointerInsideDock: boolean) => {
+    dockRestRectRef.current = rect;
+    pointerInsideDockRef.current = pointerInsideDock;
+  }, []);
+
+  const handleDraggingChange = useCallback((dragging: boolean) => {
+    isDraggingRef.current = dragging;
+  }, []);
 
   const handleClickThroughRects = useCallback(
     (rects: RegionRect[]) => {
@@ -214,6 +288,76 @@ export function DockWindowApp() {
   );
 
   const dpr = window.devicePixelRatio || 1;
+
+  const pushBackdropBlur = useCallback(
+    (rect: RegionRect | null, bounds: DockWindowBounds | null) => {
+      if (!bridge.isNative) return;
+      const mat = resolveGlassMaterial({
+        slider,
+        theme,
+        reduceTransparency,
+        kind: "dock",
+      });
+      const spec: BackdropBlurSpec =
+        rect && bounds && mat.refractionEnabled && mat.backdropBlurSigmaPx > 0.1
+          ? {
+              enabled: true,
+              x: bounds.left + rect.x,
+              y: bounds.top + rect.y,
+              width: rect.width,
+              height: rect.height,
+              radius: rect.radius,
+              blurSigma: Math.round(mat.backdropBlurSigmaPx * dpr * 100) / 100,
+              saturation: mat.backdropSaturation,
+            }
+          : {
+              enabled: false,
+              x: 0,
+              y: 0,
+              width: 0,
+              height: 0,
+              radius: 0,
+              blurSigma: 0,
+              saturation: 1,
+            };
+      const sig = `${spec.enabled}|${spec.x},${spec.y},${spec.width},${spec.height},${spec.radius}|${spec.blurSigma}|${spec.saturation}`;
+      if (sig === lastBlurSigRef.current) return;
+      lastBlurSigRef.current = sig;
+      void bridge.syncWindowBackdropBlur("dock", spec).catch(() => {});
+    },
+    [bridge, dpr, reduceTransparency, slider, theme]
+  );
+
+  const handleGlassCapsuleRect = useCallback(
+    (rect: RegionRect | null) => {
+      lastCapsuleRectRef.current = rect;
+      pushBackdropBlur(rect, winBoundsRef.current);
+    },
+    [pushBackdropBlur]
+  );
+
+  useEffect(() => {
+    pushBackdropBlur(lastCapsuleRectRef.current, winBounds);
+  }, [pushBackdropBlur, winBounds]);
+
+  useEffect(() => {
+    return () => {
+      if (bridge.isNative) {
+        void bridge
+          .syncWindowBackdropBlur("dock", {
+            enabled: false,
+            x: 0,
+            y: 0,
+            width: 0,
+            height: 0,
+            radius: 0,
+            blurSigma: 0,
+            saturation: 1,
+          })
+          .catch(() => {});
+      }
+    };
+  }, [bridge]);
 
   return (
     <div style={{ width: "100vw", height: "100vh", position: "relative", background: "transparent" }}>
@@ -243,6 +387,9 @@ export function DockWindowApp() {
         onReorderPinned={(src, idx) => void dock.reorderPinnedSlot(src, idx)}
         onRemovePinned={(item, x, y) => void dock.removePinnedSlot(item, x, y)}
         onClickThroughRectsChange={handleClickThroughRects}
+        onGlassCapsuleRectChange={handleGlassCapsuleRect}
+        onDockRestRectChange={handleDockRestRectChange}
+        onDraggingChange={handleDraggingChange}
       />
     </div>
   );

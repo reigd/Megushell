@@ -4,7 +4,7 @@ export const DOCK_METRICS = {
   iconSizeBaselineTarget: 64,
   iconSizeMin: 16,
   iconSizeMax: 128,
-  magnifiedSizeDefault: 96,
+  magnifiedSizeDefault: 104,
   magnifiedSizeMax: 128,
   capsulePaddingX: 11,
   capsulePaddingY: 8,
@@ -26,7 +26,8 @@ export const DOCK_METRICS = {
   hoverLabelRadius: 8,
   hoverLabelFontSize: 12,
   magnificationNeighborCount: 3,
-  magnificationSigmaMultiplier: 1.45,
+  magnificationSigmaMultiplier: 1.02,
+  magnificationArchLiftRatio: 0.62,
 } as const;
 
 export type DockPosition = "bottom" | "left" | "right";
@@ -73,7 +74,18 @@ export function computeDockMagnificationScale(
   const gaussian = Math.exp(-(absDist * absDist) / (2 * sigma * sigma));
   const edgeFade = 1 - Math.pow(absDist / maxReachPx, 4);
   const scale = 1 + (maxScale - 1) * Math.max(0, gaussian * edgeFade);
-  return Math.min(maxScale, Math.round(scale * 1000) / 1000);
+  return Math.min(maxScale, Math.round(scale * 100000) / 100000);
+}
+
+/**
+ * Computes Golden Gate concave arch lift (in px) applied perpendicular to the Dock edge
+ * as an icon magnifies above `baseIconSize`.
+ */
+export function computeDockMagnificationArchLift(
+  currentSize: number,
+  baseIconSize: number
+): number {
+  return Math.max(0, currentSize - baseIconSize) * DOCK_METRICS.magnificationArchLiftRatio;
 }
 
 export function resolveDockIndicatorStyle(

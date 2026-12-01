@@ -5,6 +5,7 @@ import {
   resolveGlassSliderNotch,
 } from "./glass.tokens";
 import {
+  computeDockMagnificationArchLift,
   computeDockMagnificationScale,
   DOCK_METRICS,
   resolveDockCapsuleRadius,
@@ -119,11 +120,14 @@ describe("glass.tokens", () => {
       kind: "dock",
       wallpaperLuminance: 0.42,
     });
-    expect(parseTintAlpha(dockLightClear.cssVars["--gg-glass-tint"])).toBeGreaterThanOrEqual(0.4);
-    expect(parseTintAlpha(dockLightClear.cssVars["--gg-glass-tint"])).toBeLessThanOrEqual(0.52);
+    expect(parseTintAlpha(dockLightClear.cssVars["--gg-glass-tint"])).toBeGreaterThanOrEqual(0.12);
+    expect(parseTintAlpha(dockLightClear.cssVars["--gg-glass-tint"])).toBeLessThanOrEqual(0.28);
     expect(parseTintAlpha(dockLightMid.cssVars["--gg-glass-tint"])).toBeLessThan(
       parseTintAlpha(dockLightOpaque.cssVars["--gg-glass-tint"]),
     );
+    expect(dockLightClear.backdropBlurSigmaPx).toBeCloseTo(7.5, 2);
+    expect(dockLightMid.backdropBlurSigmaPx).toBeCloseTo(12.5, 2);
+    expect(dockLightOpaque.backdropBlurSigmaPx).toBeCloseTo(22.0, 2);
     expect(dockLightClear.cssVars["--gg-glass-meniscus"]).not.toBe("none");
 
     const darkOnDark = resolveGlassMaterial({
@@ -168,6 +172,10 @@ describe("dock.tokens", () => {
     // Never scales past 128pt baseline ceiling even if requested higher.
     const clampedMax = computeDockMagnificationScale(0, 64, 180, true);
     expect(clampedMax).toBe(2);
+
+    // Golden Gate arch lift: 0 at rest, 0.62 * delta when magnified.
+    expect(computeDockMagnificationArchLift(64, 64)).toBe(0);
+    expect(computeDockMagnificationArchLift(104, 64)).toBeCloseTo(24.8, 3);
   });
 
   it("distinguishes active running dot from lighter background-running dot", () => {

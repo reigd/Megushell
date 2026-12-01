@@ -4,7 +4,7 @@ import {
   BatteryStatusIcon,
   ControlCenterStatusIcon,
   EthernetStatusIcon,
-  ShellMenuEmblem,
+  MenuBarLogo,
   SpotlightStatusIcon,
   VolumeStatusIcon,
   WifiStatusIcon,
@@ -21,6 +21,7 @@ export interface GlassMenuBarPreviewProps {
   wallpaperTopLuminance?: number;
   openSurface: OpenBarSurface;
   useEthernetIcon?: boolean;
+  useCustomLogo?: boolean;
   onToggleSurface: (surface: OpenBarSurface) => void;
 }
 
@@ -34,6 +35,7 @@ export function GlassMenuBarPreview({
   wallpaperTopLuminance = 0.72,
   openSurface,
   useEthernetIcon = false,
+  useCustomLogo = false,
   onToggleSurface,
 }: GlassMenuBarPreviewProps) {
   const barAppearance = resolveMenuBarAppearance({
@@ -70,7 +72,7 @@ export function GlassMenuBarPreview({
             if (openSurface === "app") onToggleSurface("apple");
           }}
         >
-          <ShellMenuEmblem size={14} />
+          <MenuBarLogo useCustomLogo={useCustomLogo} size={15} />
         </button>
 
         <button

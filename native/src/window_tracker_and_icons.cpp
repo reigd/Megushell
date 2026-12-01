@@ -214,6 +214,22 @@ void CALLBACK win_event_proc(
     case EVENT_OBJECT_UNCLOAKED:
       kind = 10;
       break;
+    case EVENT_SYSTEM_MOVESIZEEND:
+      kind = 12;
+      break;
+    case EVENT_OBJECT_LOCATIONCHANGE: {
+      if (GetAncestor(hwnd, GA_ROOT) != hwnd || !IsWindowVisible(hwnd)) return;
+      gg::notify_backdrop_scene_activity();
+      static std::atomic<ULONGLONG> last_loc_emit_ms{0};
+      const ULONGLONG now = GetTickCount64();
+      ULONGLONG prev = last_loc_emit_ms.load(std::memory_order_relaxed);
+      if (now - prev < 120) return;
+      if (!last_loc_emit_ms.compare_exchange_strong(prev, now, std::memory_order_acq_rel)) {
+        return;
+      }
+      kind = 12;
+      break;
+    }
     default:
       return;
   }
@@ -221,6 +237,7 @@ void CALLBACK win_event_proc(
     std::lock_guard<std::mutex> lk(trk().flash_mtx);
     trk().flashing_hwnds.erase(hwnd);
   }
+  gg::notify_backdrop_scene_activity();
   emit_tracker_event(kind, hwnd);
 }
 
@@ -354,6 +371,22 @@ HRESULT save_hbitmap_as_png(
   return S_OK;
 }
 
+bool is_buried_under_normal_window(HWND hwnd) noexcept {
+  if (!hwnd || !IsWindow(hwnd)) return false;
+  if ((GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0) {
+    return false;
+  }
+  for (HWND prev = GetWindow(hwnd, GW_HWNDPREV); prev != nullptr; prev = GetWindow(prev, GW_HWNDPREV)) {
+    if ((GetWindowLongPtrW(prev, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0) {
+      continue;
+    }
+    if (!IsIconic(prev) && is_taskbar_eligible(prev)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 }  // namespace
 
 extern "C" {
@@ -482,7 +515,9 @@ GgResult gg_start_window_tracker(GgWindowEventCallback cb, void* user_data) {
       const DWORD events[][2] = {
           {EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND},
           {EVENT_SYSTEM_MINIMIZESTART, EVENT_SYSTEM_MINIMIZEEND},
+          {EVENT_SYSTEM_MOVESIZEEND, EVENT_SYSTEM_MOVESIZEEND},
           {EVENT_OBJECT_CREATE, EVENT_OBJECT_HIDE},
+          {EVENT_OBJECT_LOCATIONCHANGE, EVENT_OBJECT_LOCATIONCHANGE},
           {EVENT_OBJECT_NAMECHANGE, EVENT_OBJECT_NAMECHANGE},
           {EVENT_OBJECT_CLOAKED, EVENT_OBJECT_UNCLOAKED},
       };
@@ -546,29 +581,57 @@ GgResult gg_activate_window(intptr_t hwnd_raw) {
   if (!IsWindow(hwnd)) return gg::err_result(ERROR_INVALID_WINDOW_HANDLE, "invalid HWND");
 
   if (IsIconic(hwnd)) {
-    ShowWindowAsync(hwnd, SW_RESTORE);
+    DWORD_PTR unused = 0;
+    const LRESULT sent = SendMessageTimeoutW(
+        hwnd, WM_SYSCOMMAND, SC_RESTORE, 0, SMTO_ABORTIFHUNG | SMTO_NORMAL, 250, &unused);
+    if (sent == 0 || IsIconic(hwnd)) {
+      ShowWindowAsync(hwnd, SW_RESTORE);
+    }
   }
   AllowSetForegroundWindow(ASFW_ANY);
 
   HWND fg = GetForegroundWindow();
   DWORD fg_tid = fg ? GetWindowThreadProcessId(fg, nullptr) : 0;
+  DWORD target_tid = GetWindowThreadProcessId(hwnd, nullptr);
   DWORD cur_tid = GetCurrentThreadId();
-  bool attached = false;
+
+  bool attached_fg = false;
+  bool attached_target = false;
   if (fg_tid != 0 && fg_tid != cur_tid) {
-    attached = AttachThreadInput(cur_tid, fg_tid, TRUE) != FALSE;
+    attached_fg = AttachThreadInput(cur_tid, fg_tid, TRUE) != FALSE;
+  }
+  if (target_tid != 0 && target_tid != cur_tid && target_tid != fg_tid) {
+    attached_target = AttachThreadInput(cur_tid, target_tid, TRUE) != FALSE;
   }
 
+  SetWindowPos(hwnd, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
   BringWindowToTop(hwnd);
   BOOL ok = SetForegroundWindow(hwnd);
-  if (!ok) {
+  if (!ok || GetForegroundWindow() != hwnd) {
     SwitchToThisWindow(hwnd, TRUE);
+    SetWindowPos(hwnd, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
+    BringWindowToTop(hwnd);
     ok = SetForegroundWindow(hwnd);
   }
 
-  if (attached) {
+  if (is_buried_under_normal_window(hwnd)) {
+    SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+    SetWindowPos(hwnd, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
+    ok = SetForegroundWindow(hwnd);
+  }
+
+  if (attached_target) {
+    AttachThreadInput(cur_tid, target_tid, FALSE);
+  }
+  if (attached_fg) {
     AttachThreadInput(cur_tid, fg_tid, FALSE);
   }
-  return ok ? gg::ok_result() : gg::err_result(-1, "SetForegroundWindow rejected by OS foreground lock");
+  const bool raised =
+      (ok != FALSE) ||
+      (GetForegroundWindow() == hwnd) ||
+      (IsWindow(hwnd) && !IsIconic(hwnd) && !is_buried_under_normal_window(hwnd));
+  return raised ? gg::ok_result()
+                : gg::err_result(-1, "SetForegroundWindow rejected by OS foreground lock");
 }
 
 GgResult gg_close_window(intptr_t hwnd_raw) {
