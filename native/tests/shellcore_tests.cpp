@@ -142,6 +142,36 @@ TEST(ShellCoreS2, NonActivatingAndSetWindowRgnBench) {
   DestroyWindow(hwnd);
 }
 
+TEST(ShellCoreS2, WindowCloakTogglesDwmAttributeCleanly) {
+  HWND hwnd = CreateWindowExW(
+      WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+      L"STATIC",
+      L"CloakTest",
+      WS_POPUP,
+      40,
+      40,
+      160,
+      120,
+      nullptr,
+      nullptr,
+      GetModuleHandleW(nullptr),
+      nullptr);
+  ASSERT_NE(hwnd, nullptr);
+
+  ASSERT_EQ(gg_set_window_cloaked(reinterpret_cast<intptr_t>(hwnd), 1).code, 0);
+  DWORD cloaked = 0;
+  ASSERT_TRUE(SUCCEEDED(DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED, &cloaked, sizeof(cloaked))));
+  EXPECT_NE(cloaked, 0u);
+
+  ASSERT_EQ(gg_set_window_cloaked(reinterpret_cast<intptr_t>(hwnd), 0).code, 0);
+  cloaked = 99;
+  ASSERT_TRUE(SUCCEEDED(DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED, &cloaked, sizeof(cloaked))));
+  EXPECT_EQ(cloaked, 0u);
+
+  EXPECT_NE(gg_set_window_cloaked(0, 1).code, 0);
+  DestroyWindow(hwnd);
+}
+
 TEST(ShellCoreS2, CompanionBackdropBlurLifecycleAndInsetBounds) {
   WNDCLASSEXW wc{};
   wc.cbSize = sizeof(wc);

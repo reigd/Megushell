@@ -1614,6 +1614,73 @@ pub(crate) fn capture_popover_backdrop_json(
     }))
 }
 
+pub(crate) fn begin_cloaked_popover_transition(state: &AppState, hwnd: isize) -> u64 {
+    let seq = state.popover_reveal_seq.fetch_add(1, Ordering::AcqRel) + 1;
+    state.popover_cloaked.store(true, Ordering::Release);
+    // SAFETY: Clear any prior companion blur and cloak popover before resizing/showing it.
+    unsafe {
+        let _ = ffi::gg_sync_window_backdrop_blur(hwnd, 0, 0, 0, 0, 0, 0, 0.0, 1.0);
+        let _ = ffi::gg_set_window_cloaked(hwnd, 1);
+    }
+    seq
+}
+
+pub(crate) fn try_reveal_popover_for_seq(app: &AppHandle, state: &AppState, seq: u64) -> bool {
+    if !should_reveal_popover_for_seq(state, seq) {
+        return false;
+    }
+    if let Some(win) = app.get_webview_window("popover") {
+        if let Ok(hwnd) = hwnd_from_webview(&win) {
+            // SAFETY: Uncloak popover window after frontend committed the new content frame.
+            unsafe {
+                let _ = ffi::gg_set_window_cloaked(hwnd, 0);
+            }
+        }
+    }
+    true
+}
+
+fn should_reveal_popover_for_seq(state: &AppState, seq: u64) -> bool {
+    if state.popover_reveal_seq.load(Ordering::Acquire) != seq {
+        return false;
+    }
+    state.popover_cloaked.swap(false, Ordering::AcqRel)
+}
+
+pub(crate) fn spawn_popover_reveal_fallback(app: AppHandle, seq: u64) {
+    drop(tauri::async_runtime::spawn_blocking(move || {
+        std::thread::sleep(std::time::Duration::from_millis(180));
+        if let Some(st) = app.try_state::<AppState>() {
+            let _ = try_reveal_popover_for_seq(&app, &st, seq);
+        }
+    }));
+}
+
+pub(crate) fn hide_and_cloak_popover(app: &AppHandle, state: &AppState) -> AppResult<()> {
+    state.popover_reveal_seq.fetch_add(1, Ordering::AcqRel);
+    state.popover_cloaked.store(true, Ordering::Release);
+    if let Some(win) = app.get_webview_window("popover") {
+        let hwnd = hwnd_from_webview(&win)?;
+        // SAFETY: Clear live companion blur, cloak before hiding, and hide non-activating popover cleanly.
+        unsafe {
+            let _ = ffi::gg_sync_window_backdrop_blur(hwnd, 0, 0, 0, 0, 0, 0, 0.0, 1.0);
+            let _ = ffi::gg_set_window_cloaked(hwnd, 1);
+            let _ = ffi::gg_position_window(hwnd, 0, 0, 1, 1, 0, 0);
+        }
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub fn reveal_popover_window(
+    app: AppHandle,
+    state: tauri::State<'_, AppState>,
+    seq: u64,
+) -> AppResult<()> {
+    let _ = try_reveal_popover_for_seq(&app, &state, seq);
+    Ok(())
+}
+
 pub(crate) fn get_or_create_popover_window(app: &AppHandle) -> AppResult<WebviewWindow> {
     match app.get_webview_window("popover") {
         Some(existing) => Ok(existing),
@@ -1689,6 +1756,8 @@ pub async fn open_dock_context_menu_popover(
         compute_popover_window_rect(anchor_x, anchor_y, &position, win_count, target_mon);
     let scale = (target_mon.dpi_x.max(96) as f64) / 96.0;
     let win = get_or_create_popover_window(&app)?;
+    let hwnd = hwnd_from_webview(&win)?;
+    let reveal_seq = begin_cloaked_popover_transition(&state, hwnd);
     let backdrop = capture_popover_backdrop_json(&win, left, top, width, height);
 
     if let Some(obj) = payload.as_object_mut() {
@@ -1702,6 +1771,7 @@ pub async fn open_dock_context_menu_popover(
                 "scale": scale,
             }),
         );
+        obj.insert("_revealSeq".to_string(), serde_json::json!(reveal_seq));
         if let Some(snap) = backdrop {
             obj.insert("_backdrop".to_string(), snap);
         } else {
@@ -1713,12 +1783,12 @@ pub async fn open_dock_context_menu_popover(
         *guard = Some(payload.clone());
     }
 
-    let hwnd = hwnd_from_webview(&win)?;
-    // SAFETY: Positioned non-activating and topmost above Dock.
+    // SAFETY: Positioned cloaked, non-activating, and topmost above Dock until frontend commits frame.
     let res = unsafe { ffi::gg_position_window(hwnd, left, top, width, height, 1, 1) };
     ffi::check_result(res)?;
 
     let _ = app.emit("ggshell://dock-context-menu", payload);
+    spawn_popover_reveal_fallback(app, reveal_seq);
     Ok(())
 }
 
@@ -1741,14 +1811,7 @@ pub fn close_popover_window(app: AppHandle, state: tauri::State<'_, AppState>) -
     if let Ok(mut guard) = state.pending_shell_popover.lock() {
         *guard = None;
     }
-    if let Some(win) = app.get_webview_window("popover") {
-        let hwnd = hwnd_from_webview(&win)?;
-        // SAFETY: Disable companion blur and hide non-activating popover cleanly.
-        unsafe {
-            let _ = ffi::gg_sync_window_backdrop_blur(hwnd, 0, 0, 0, 0, 0, 0, 0.0, 1.0);
-            let _ = ffi::gg_position_window(hwnd, 0, 0, 1, 1, 0, 0);
-        }
-    }
+    hide_and_cloak_popover(&app, &state)?;
     let _ = app.emit("ggshell://shell-popover-closed", ());
     Ok(())
 }
@@ -2115,5 +2178,24 @@ mod tests {
         assert!(res[1].icon_data_url.is_none());
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn popover_reveal_seq_rejects_stale_sequences_and_allows_latest_once() {
+        let dir = std::env::temp_dir();
+        let state = AppState::new(dir.clone(), dir);
+
+        state.popover_reveal_seq.store(1, Ordering::Release);
+        state.popover_cloaked.store(true, Ordering::Release);
+        let seq2 = state.popover_reveal_seq.fetch_add(1, Ordering::AcqRel) + 1;
+        state.popover_cloaked.store(true, Ordering::Release);
+
+        assert_eq!(seq2, 2);
+        assert!(!should_reveal_popover_for_seq(&state, 1));
+        assert!(state.popover_cloaked.load(Ordering::Acquire));
+
+        assert!(should_reveal_popover_for_seq(&state, seq2));
+        assert!(!state.popover_cloaked.load(Ordering::Acquire));
+        assert!(!should_reveal_popover_for_seq(&state, seq2));
     }
 }

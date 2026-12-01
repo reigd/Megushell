@@ -118,38 +118,35 @@ export function WifiStatusIcon({
   offline = false,
   ...rest
 }: IconProps & { signal?: number; offline?: boolean }) {
-  const outerOpacity = offline ? 0.25 : signal >= 65 ? 1 : 0.28;
-  const midOpacity = offline ? 0.25 : signal >= 35 ? 1 : 0.28;
-  const innerOpacity = offline ? 0.25 : signal >= 10 ? 1 : 0.35;
+  const outerOpacity = offline ? 0.26 : signal >= 60 ? 1 : 0.28;
+  const midOpacity = offline ? 0.26 : signal >= 25 ? 1 : 0.28;
+  const dotOpacity = offline ? 0.26 : 1;
   return (
     <svg width={size} height={size} viewBox="0 0 18 18" fill="none" aria-hidden="true" {...rest}>
       <path
-        d="M2.15 6.45C6.1 3.05 11.9 3.05 15.85 6.45"
+        d="M1.85 6.85C5.85 3.1 12.15 3.1 16.15 6.85"
         stroke="currentColor"
         strokeOpacity={outerOpacity}
-        strokeWidth="1.55"
+        strokeWidth="2.05"
         strokeLinecap="round"
       />
       <path
-        d="M4.7 9.2C7.18 7.05 10.82 7.05 13.3 9.2"
+        d="M4.65 9.85C7.1 7.55 10.9 7.55 13.35 9.85"
         stroke="currentColor"
         strokeOpacity={midOpacity}
-        strokeWidth="1.55"
+        strokeWidth="2.05"
         strokeLinecap="round"
       />
       <path
-        d="M7.25 11.88C8.32 10.96 9.68 10.96 10.75 11.88"
-        stroke="currentColor"
-        strokeOpacity={innerOpacity}
-        strokeWidth="1.55"
-        strokeLinecap="round"
+        d="M7.1 12.7C8.18 11.75 9.82 11.75 10.9 12.7L9.36 14.5C9.17 14.72 8.83 14.72 8.64 14.5L7.1 12.7Z"
+        fill="currentColor"
+        fillOpacity={dotOpacity}
       />
-      <circle cx="9" cy="14.2" r="1.25" fill="currentColor" fillOpacity={offline ? 0.3 : 1} />
       {offline && (
         <path
           d="M3.1 14.9L14.9 3.1"
           stroke="currentColor"
-          strokeWidth="1.6"
+          strokeWidth="1.75"
           strokeLinecap="round"
         />
       )}
@@ -175,50 +172,77 @@ export function EthernetStatusIcon({ size = 16, ...rest }: IconProps) {
 }
 
 export function VolumeStatusIcon({
-  size = 15,
+  size = 16,
   level = 0.72,
   ...rest
 }: IconProps & { level?: number }) {
+  const rawMaskId = useId();
+  const maskId = `gg-vol-mute-mask-${rawMaskId.replace(/:/g, "")}`;
+  const muted = level <= 0;
   const showWave1 = level > 0;
   const showWave2 = level >= 0.34;
   const showWave3 = level >= 0.67;
   return (
-    <svg width={size} height={size} viewBox="0 0 18 18" fill="none" aria-hidden="true" {...rest}>
+    <svg
+      width={Math.round((size * 22) / 18)}
+      height={size}
+      viewBox="0 0 22 18"
+      fill="none"
+      aria-hidden="true"
+      {...rest}
+    >
+      {muted && (
+        <defs>
+          <mask id={maskId}>
+            <rect width="22" height="18" fill="#ffffff" />
+            <path
+              d="M3.4 2.4L17.4 15.6"
+              stroke="#000000"
+              strokeWidth="2.9"
+              strokeLinecap="round"
+            />
+          </mask>
+        </defs>
+      )}
       <path
-        d="M2.3 7.3H4.75L8.35 4.2V13.8L4.75 10.7H2.3C1.97 10.7 1.7 10.43 1.7 10.1V7.9C1.7 7.57 1.97 7.3 2.3 7.3Z"
+        d="M2.2 6.8C1.65 6.8 1.2 7.25 1.2 7.8V10.2C1.2 10.75 1.65 11.2 2.2 11.2H5.15L9.15 14.45C9.68 14.88 10.45 14.5 10.45 13.82V4.18C10.45 3.5 9.68 3.12 9.15 3.55L5.15 6.8H2.2Z"
         fill="currentColor"
+        mask={muted ? `url(#${maskId})` : undefined}
       />
-      {showWave1 && (
+      {muted ? (
         <path
-          d="M10.45 7.25C11.1 8.15 11.1 9.85 10.45 10.75"
+          d="M3.4 2.4L17.4 15.6"
           stroke="currentColor"
-          strokeWidth="1.4"
+          strokeWidth="1.65"
           strokeLinecap="round"
         />
-      )}
-      {showWave2 && (
-        <path
-          d="M12.45 5.8C13.55 7.45 13.55 10.55 12.45 12.2"
-          stroke="currentColor"
-          strokeWidth="1.4"
-          strokeLinecap="round"
-        />
-      )}
-      {showWave3 && (
-        <path
-          d="M14.45 4.35C16.05 6.8 16.05 11.2 14.45 13.65"
-          stroke="currentColor"
-          strokeWidth="1.4"
-          strokeLinecap="round"
-        />
-      )}
-      {!showWave1 && (
-        <path
-          d="M10.9 6.8L15.1 11.2M15.1 6.8L10.9 11.2"
-          stroke="currentColor"
-          strokeWidth="1.45"
-          strokeLinecap="round"
-        />
+      ) : (
+        <>
+          {showWave1 && (
+            <path
+              d="M13.1 6.75C14.15 7.95 14.15 10.05 13.1 11.25"
+              stroke="currentColor"
+              strokeWidth="1.65"
+              strokeLinecap="round"
+            />
+          )}
+          {showWave2 && (
+            <path
+              d="M15.65 4.85C17.55 7.1 17.55 10.9 15.65 13.15"
+              stroke="currentColor"
+              strokeWidth="1.65"
+              strokeLinecap="round"
+            />
+          )}
+          {showWave3 && (
+            <path
+              d="M18.25 3.05C20.9 6.3 20.9 11.7 18.25 14.95"
+              stroke="currentColor"
+              strokeWidth="1.65"
+              strokeLinecap="round"
+            />
+          )}
+        </>
       )}
     </svg>
   );

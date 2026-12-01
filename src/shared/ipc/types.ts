@@ -209,6 +209,7 @@ export interface DockContextMenuPayload {
   position: DockPosition;
   _hostRect?: ShellPopoverHostRect;
   _backdrop?: ScreenBackdropSnapshot;
+  _revealSeq?: number;
 }
 
 export interface DockMenuActionEvent {
@@ -454,6 +455,7 @@ export interface ShellPopoverPayload {
   trackedWindows?: TrackedWindow[];
   _hostRect?: ShellPopoverHostRect;
   _backdrop?: ScreenBackdropSnapshot;
+  _revealSeq?: number;
 }
 
 export interface PowerDialogPayload {
@@ -505,6 +507,7 @@ export interface NativeBridge {
   openDockContextMenuPopover(payload: DockContextMenuPayload): Promise<void>;
   getPendingDockMenuPayload(): Promise<DockContextMenuPayload | null>;
   closePopoverWindow(): Promise<void>;
+  revealPopoverWindow(seq: number): Promise<void>;
   dispatchDockMenuAction(action: DockMenuActionEvent): Promise<void>;
   onDockContextMenuPayload(cb: (payload: DockContextMenuPayload) => void): Promise<() => void>;
   onDockMenuAction(cb: (action: DockMenuActionEvent) => void): Promise<() => void>;

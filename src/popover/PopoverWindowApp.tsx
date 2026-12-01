@@ -46,6 +46,14 @@ const FALLBACK_STATUS: SystemStatusSnapshot = {
   nearbyShareMode: 0,
 };
 
+const isFloatingGlassPopover = (kind?: ShellPopoverKind | null): boolean =>
+  kind === "control-center" ||
+  kind === "calendar" ||
+  kind === "spotlight" ||
+  kind === "network" ||
+  kind === "sound" ||
+  kind === "input-source";
+
 export function PopoverWindowApp() {
   const bridge = useMemo(() => getNativeBridge(), []);
   const store = useAppearanceStore();
@@ -60,8 +68,12 @@ export function PopoverWindowApp() {
   const lastRectSigRef = useRef<string>("");
   const lastBlurRectsSigRef = useRef<string>("");
   const ccCssRectsRef = useRef<FloatingGlassTileRect[]>([]);
+  const revealedSeqRef = useRef<number | null>(null);
   const shellPayloadRef = useRef<ShellPopoverPayload | null>(null);
   shellPayloadRef.current = shellPayload;
+  const activeRevealSeq = dockPayload?._revealSeq ?? shellPayload?._revealSeq ?? null;
+  const activeRevealSeqRef = useRef<number | null>(null);
+  activeRevealSeqRef.current = activeRevealSeq;
 
   const effectiveTheme = resolveEffectiveTheme(store.themePreference, store.systemDarkMode);
 
@@ -77,12 +89,12 @@ export function PopoverWindowApp() {
   );
 
   const syncControlCenterBlurAndRects = useCallback(
-    (cssRects: FloatingGlassTileRect[], payload: ShellPopoverPayload | null) => {
-      if (!bridge.isNative) return;
-      if (!payload || payload.kind !== "control-center") {
+    (cssRects: FloatingGlassTileRect[], payload: ShellPopoverPayload | null): Promise<void> => {
+      if (!bridge.isNative) return Promise.resolve();
+      if (!payload || !isFloatingGlassPopover(payload.kind)) {
         if (lastBlurRectsSigRef.current !== "disabled") {
           lastBlurRectsSigRef.current = "disabled";
-          void bridge
+          return bridge
             .syncWindowBackdropBlurRects("popover", {
               enabled: false,
               rects: [],
@@ -91,7 +103,7 @@ export function PopoverWindowApp() {
             })
             .catch(() => {});
         }
-        return;
+        return Promise.resolve();
       }
 
       const dpr = payload._hostRect?.scale || window.devicePixelRatio || 1;
@@ -126,9 +138,9 @@ export function PopoverWindowApp() {
       const sig = enabled
         ? `on|${screenRects.map((r) => `${r.x},${r.y},${r.width},${r.height},${r.radius}`).join("|")}|${blurSigma}|${mat.backdropSaturation}`
         : "disabled";
-      if (sig === lastBlurRectsSigRef.current) return;
+      if (sig === lastBlurRectsSigRef.current) return Promise.resolve();
       lastBlurRectsSigRef.current = sig;
-      void bridge
+      return bridge
         .syncWindowBackdropBlurRects("popover", {
           enabled,
           rects: screenRects,
@@ -143,7 +155,11 @@ export function PopoverWindowApp() {
   const handleCcFloatingRects = useCallback(
     (rects: FloatingGlassTileRect[]) => {
       ccCssRectsRef.current = rects;
-      syncControlCenterBlurAndRects(rects, shellPayloadRef.current);
+      const seq = activeRevealSeqRef.current;
+      if (seq !== null && revealedSeqRef.current !== seq) {
+        return;
+      }
+      void syncControlCenterBlurAndRects(rects, shellPayloadRef.current);
     },
     [syncControlCenterBlurAndRects]
   );
@@ -172,6 +188,8 @@ export function PopoverWindowApp() {
       .onDockContextMenuPayload((next) => {
         if (!alive) return;
         openedAtRef.current = performance.now();
+        lastRectSigRef.current = "";
+        lastBlurRectsSigRef.current = "";
         setShellPayload(null);
         setDockPayload(next);
       })
@@ -184,6 +202,8 @@ export function PopoverWindowApp() {
       .onShellPopoverPayload((next) => {
         if (!alive) return;
         openedAtRef.current = performance.now();
+        lastRectSigRef.current = "";
+        lastBlurRectsSigRef.current = "";
         setDockPayload(null);
         setShellPayload(next);
         setAltHeld(Boolean(next.altHeld));
@@ -295,17 +315,50 @@ export function PopoverWindowApp() {
     }
   }, [dockPayload, shellPayload]);
 
-  // Keep native multi-rect backdrop blur synced with Control Center lifecycle and appearance settings
+  // Keep native multi-rect backdrop blur synced with floating glass popovers (Control Center / Calendar)
   useEffect(() => {
-    if (!shellPayload || shellPayload.kind !== "control-center") {
+    if (!shellPayload || !isFloatingGlassPopover(shellPayload.kind)) {
       ccCssRectsRef.current = [];
-      syncControlCenterBlurAndRects([], null);
+      void syncControlCenterBlurAndRects([], null);
+      return;
+    }
+    const seq = shellPayload._revealSeq ?? null;
+    if (seq !== null && revealedSeqRef.current !== seq) {
       return;
     }
     if (ccCssRectsRef.current.length > 0) {
-      syncControlCenterBlurAndRects(ccCssRectsRef.current, shellPayload);
+      void syncControlCenterBlurAndRects(ccCssRectsRef.current, shellPayload);
     }
   }, [shellPayload, syncControlCenterBlurAndRects]);
+
+  // Reveal cloaked popover HWND strictly after React commits + WebView2 swaps two fresh frames
+  useEffect(() => {
+    if (!bridge.isNative || activeRevealSeq === null || revealedSeqRef.current === activeRevealSeq) {
+      return;
+    }
+    let alive = true;
+    let raf2 = 0;
+    const raf1 = window.requestAnimationFrame(() => {
+      raf2 = window.requestAnimationFrame(() => {
+        if (!alive) return;
+        revealedSeqRef.current = activeRevealSeq;
+        if (isFloatingGlassPopover(shellPayload?.kind) && ccCssRectsRef.current.length > 0) {
+          void syncControlCenterBlurAndRects(ccCssRectsRef.current, shellPayload).finally(() => {
+            if (alive) {
+              void bridge.revealPopoverWindow(activeRevealSeq).catch(() => {});
+            }
+          });
+        } else {
+          void bridge.revealPopoverWindow(activeRevealSeq).catch(() => {});
+        }
+      });
+    });
+    return () => {
+      alive = false;
+      window.cancelAnimationFrame(raf1);
+      if (raf2) window.cancelAnimationFrame(raf2);
+    };
+  }, [activeRevealSeq, bridge, shellPayload, syncControlCenterBlurAndRects]);
 
   useEffect(() => {
     return () => {
@@ -324,7 +377,7 @@ export function PopoverWindowApp() {
 
   // Report exact clickable bounds for single-panel right-side & Spotlight status popovers
   useEffect(() => {
-    if (!shellPayload || shellPayload.kind === "menubar-menu" || shellPayload.kind === "control-center") {
+    if (!shellPayload || shellPayload.kind === "menubar-menu" || isFloatingGlassPopover(shellPayload.kind)) {
       return;
     }
     const el = statusPopoverWrapRef.current;
@@ -580,9 +633,12 @@ export function PopoverWindowApp() {
     const statusPosStyle: React.CSSProperties = isSpotlight
       ? {
           position: "absolute",
-          left: "50%",
-          transform: "translateX(-50%)",
+          left: 0,
+          right: 0,
           top: "6px",
+          display: "flex",
+          justifyContent: "center",
+          pointerEvents: "none",
         }
       : {
           position: "absolute",
@@ -605,6 +661,7 @@ export function PopoverWindowApp() {
       >
         <div ref={statusPopoverWrapRef} style={statusPosStyle}>
           <MenuBarStatusPopover
+            key={shellPayload.kind}
             kind={shellPayload.kind}
             slider={store.liquidGlass}
             theme={effectiveTheme}
@@ -612,7 +669,7 @@ export function PopoverWindowApp() {
             reduceMotion={store.reduceMotion}
             backdrop={shellPayload._backdrop ?? null}
             glassBackdropMode={
-              shellPayload.kind === "control-center" && bridge.isNative
+              isFloatingGlassPopover(shellPayload.kind) && bridge.isNative
                 ? "native-transparent"
                 : "dom-refraction"
             }
@@ -623,7 +680,7 @@ export function PopoverWindowApp() {
             recentItems={shellPayload.recentItems}
             menus={(shellPayload.menuSnapshot as TopMenuDefinition[] | undefined) ?? []}
             onFloatingGlassRectsChange={
-              shellPayload.kind === "control-center" ? handleCcFloatingRects : undefined
+              isFloatingGlassPopover(shellPayload.kind) ? handleCcFloatingRects : undefined
             }
             onVolumeChange={(level, muted) => {
               setLiveStatus((prev) => ({ ...prev, volumeLevel: level, volumeMuted: muted }));
@@ -644,8 +701,10 @@ export function PopoverWindowApp() {
               );
             }}
             onBrightnessChange={(percent) => {
-              setLiveStatus((prev) => ({ ...prev, brightnessPercent: percent }));
-              void bridge.setDisplayBrightness(percent);
+              setLiveStatus((prev) =>
+                prev.brightnessPercent === percent ? prev : { ...prev, brightnessPercent: percent }
+              );
+              void bridge.setDisplayBrightness(percent).catch(() => {});
             }}
             onSelectInputSource={(hkl) => {
               const targetHwnd = shellPayload.targetHwnd ?? 0;

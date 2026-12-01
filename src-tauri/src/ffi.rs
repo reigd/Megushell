@@ -358,6 +358,7 @@ extern "C" {
         show: u8,
         topmost: u8,
     ) -> GgResult;
+    pub fn gg_set_window_cloaked(hwnd: isize, cloaked: u8) -> GgResult;
     pub fn gg_get_cursor_and_modifiers(
         out_x: *mut i32,
         out_y: *mut i32,

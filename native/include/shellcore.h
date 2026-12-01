@@ -281,6 +281,7 @@ GgResult gg_position_window(
     int32_t height,
     uint8_t show,
     uint8_t topmost);
+GgResult gg_set_window_cloaked(intptr_t hwnd, uint8_t cloaked);
 GgResult gg_get_cursor_and_modifiers(int32_t* out_x, int32_t* out_y, uint8_t* out_alt_down);
 
 // M3: Menu bar, status telemetry, system actions & settings

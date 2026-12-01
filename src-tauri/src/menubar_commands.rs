@@ -1,6 +1,7 @@
 use crate::commands::{
-    capture_popover_backdrop_json, get_or_create_popover_window, hwnd_from_webview,
-    read_monitors_internal, set_menu_keyboard_hook_mode_internal, write_json_atomic,
+    begin_cloaked_popover_transition, capture_popover_backdrop_json, get_or_create_popover_window,
+    hide_and_cloak_popover, hwnd_from_webview, read_monitors_internal,
+    set_menu_keyboard_hook_mode_internal, spawn_popover_reveal_fallback, write_json_atomic,
     MonitorSnapshotDto,
 };
 use crate::error::{AppError, AppResult};
@@ -8,7 +9,7 @@ use crate::ffi;
 use crate::state::AppState;
 use serde::{Deserialize, Serialize};
 use std::path::Path;
-use std::sync::OnceLock;
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindowBuilder};
 
 const MENUBAR_APPBAR_BASE_ID: u32 = 100;
@@ -425,16 +426,93 @@ pub async fn set_keyboard_layout(target_hwnd: isize, hkl: String) -> AppResult<(
     .map_err(|e| AppError::Invalid(format!("worker join failed: {e}")))?
 }
 
+struct BrightnessWorkerState {
+    pending: Option<u8>,
+    shutdown: bool,
+}
+
+struct BrightnessCoalescer {
+    shared: Arc<(Mutex<BrightnessWorkerState>, Condvar)>,
+    worker: Option<std::thread::JoinHandle<()>>,
+}
+
+impl BrightnessCoalescer {
+    fn with_applier<F>(mut applier: F) -> Self
+    where
+        F: FnMut(u8) + Send + 'static,
+    {
+        let shared = Arc::new((
+            Mutex::new(BrightnessWorkerState {
+                pending: None,
+                shutdown: false,
+            }),
+            Condvar::new(),
+        ));
+        let worker_shared = Arc::clone(&shared);
+        let worker = std::thread::Builder::new()
+            .name("ggshell-brightness".to_string())
+            .spawn(move || {
+                let (lock, cv) = &*worker_shared;
+                loop {
+                    let next_percent = {
+                        let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+                        while guard.pending.is_none() && !guard.shutdown {
+                            guard = cv.wait(guard).unwrap_or_else(|e| e.into_inner());
+                        }
+                        if guard.shutdown && guard.pending.is_none() {
+                            break;
+                        }
+                        guard.pending.take()
+                    };
+                    if let Some(pct) = next_percent {
+                        applier(pct);
+                    }
+                }
+            })
+            .ok();
+        Self { shared, worker }
+    }
+
+    fn enqueue(&self, percent: u8) {
+        let clamped = percent.min(100);
+        let (lock, cv) = &*self.shared;
+        let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+        guard.pending = Some(clamped);
+        cv.notify_one();
+    }
+}
+
+impl Drop for BrightnessCoalescer {
+    fn drop(&mut self) {
+        {
+            let (lock, cv) = &*self.shared;
+            let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+            guard.shutdown = true;
+            cv.notify_all();
+        }
+        if let Some(handle) = self.worker.take() {
+            let _ = handle.join();
+        }
+    }
+}
+
+fn brightness_coalescer() -> &'static BrightnessCoalescer {
+    static WORKER: OnceLock<BrightnessCoalescer> = OnceLock::new();
+    WORKER.get_or_init(|| {
+        BrightnessCoalescer::with_applier(|percent| {
+            // SAFETY: Clamped brightness percentage passed sequentially to shellcore.
+            let res = unsafe { ffi::gg_set_display_brightness(percent) };
+            if let Err(err) = ffi::check_result(res) {
+                eprintln!("[menubar] set_display_brightness({percent}) failed: {err}");
+            }
+        })
+    })
+}
+
 #[tauri::command]
 pub async fn set_display_brightness(percent: u8) -> AppResult<()> {
-    let clamped = percent.min(100);
-    tauri::async_runtime::spawn_blocking(move || {
-        // SAFETY: Clamped brightness percentage passed to shellcore.
-        let res = unsafe { ffi::gg_set_display_brightness(clamped) };
-        ffi::check_result(res)
-    })
-    .await
-    .map_err(|e| AppError::Invalid(format!("worker join failed: {e}")))?
+    brightness_coalescer().enqueue(percent.min(100));
+    Ok(())
 }
 
 #[tauri::command]
@@ -817,7 +895,7 @@ pub fn compute_shell_popover_host_rect(
         let pad_x = 28.0;
         let pad_bottom = 48.0;
         let padded_w = 560.0 + pad_x * 2.0;
-        let padded_h = 440.0 + pad_bottom;
+        let padded_h = 468.0 + pad_bottom;
         let host_w_est = ((padded_w * scale).round() as i32).min(mon_w).max(64);
         (
             padded_w,
@@ -827,13 +905,13 @@ pub fn compute_shell_popover_host_rect(
         )
     } else {
         let (w, h) = match kind {
-            "calendar" => (316.0, 444.0),
-            "network" => (296.0, 290.0),
+            "calendar" => (324.0, 424.0),
+            "network" => (324.0, 174.0),
             "battery" => (284.0, 250.0),
-            "sound" => (308.0, 350.0),
+            "sound" => (324.0, 366.0),
             "display" => (292.0, 190.0),
             "bluetooth" => (296.0, 320.0),
-            "input-source" => (260.0, 280.0),
+            "input-source" => (324.0, 274.0),
             "overflow" => (264.0, 120.0),
             "control-center" => (324.0, 720.0),
             _ => (340.0, 340.0),
@@ -918,13 +996,15 @@ pub async fn open_shell_popover(
     let host_rect =
         compute_shell_popover_host_rect(&kind, anchor_x, anchor_bottom, anchor_right, target_mon);
     let win = get_or_create_popover_window(&app)?;
-    let backdrop = if kind == "control-center" {
-        if let Ok(hwnd) = hwnd_from_webview(&win) {
-            // SAFETY: Reset any stale blur before Control Center renders and syncs its own live tile rects.
-            unsafe {
-                let _ = ffi::gg_sync_window_backdrop_blur(hwnd, 0, 0, 0, 0, 0, 0, 0.0, 1.0);
-            }
-        }
+    let hwnd = hwnd_from_webview(&win)?;
+    let reveal_seq = begin_cloaked_popover_transition(&state, hwnd);
+    let backdrop = if kind == "control-center"
+        || kind == "calendar"
+        || kind == "spotlight"
+        || kind == "network"
+        || kind == "sound"
+        || kind == "input-source"
+    {
         None
     } else {
         capture_popover_backdrop_json(
@@ -941,6 +1021,7 @@ pub async fn open_shell_popover(
             "_hostRect".to_string(),
             serde_json::to_value(host_rect).unwrap_or(serde_json::Value::Null),
         );
+        obj.insert("_revealSeq".to_string(), serde_json::json!(reveal_seq));
         if let Some(snap) = backdrop {
             obj.insert("_backdrop".to_string(), snap);
         } else {
@@ -955,8 +1036,7 @@ pub async fn open_shell_popover(
         *guard = Some(payload.clone());
     }
 
-    let hwnd = hwnd_from_webview(&win)?;
-    // SAFETY: Positioned non-activating and topmost over Menu Bar / active windows.
+    // SAFETY: Positioned cloaked, non-activating, and topmost until frontend commits the new popover frame.
     let res = unsafe {
         ffi::gg_position_window(
             hwnd,
@@ -971,6 +1051,7 @@ pub async fn open_shell_popover(
     ffi::check_result(res)?;
 
     let _ = app.emit("ggshell://shell-popover", payload);
+    spawn_popover_reveal_fallback(app, reveal_seq);
     Ok(host_rect)
 }
 
@@ -993,14 +1074,7 @@ pub fn close_shell_popover(app: AppHandle, state: tauri::State<'_, AppState>) ->
     }
     let _ = set_menu_keyboard_hook_mode_internal(&app, &state, false, 0);
     let _ = update_outside_click_watch(&app, false);
-    if let Some(win) = app.get_webview_window("popover") {
-        let hwnd = hwnd_from_webview(&win)?;
-        // SAFETY: Clear live companion blur and hide non-activating popover cleanly.
-        unsafe {
-            let _ = ffi::gg_sync_window_backdrop_blur(hwnd, 0, 0, 0, 0, 0, 0, 0.0, 1.0);
-            let _ = ffi::gg_position_window(hwnd, 0, 0, 1, 1, 0, 0);
-        }
-    }
+    hide_and_cloak_popover(&app, &state)?;
     let _ = app.emit("ggshell://shell-popover-closed", ());
     Ok(())
 }
@@ -1367,5 +1441,60 @@ mod tests {
 
         let recent = enumerate_recent_items_sync().expect("recent items query succeeds");
         assert!(recent.len() <= 10);
+    }
+
+    #[test]
+    fn brightness_coalescer_drops_stale_intermediate_values_and_preserves_latest() {
+        let (first_started_tx, first_started_rx) = std::sync::mpsc::channel::<()>();
+        let (release_first_tx, release_first_rx) = std::sync::mpsc::channel::<()>();
+        let (done_tx, done_rx) = std::sync::mpsc::channel::<u8>();
+        let applied = Arc::new(Mutex::new(Vec::<u8>::new()));
+        let applied_clone = Arc::clone(&applied);
+
+        let mut call_idx = 0usize;
+        let release_rx = Mutex::new(release_first_rx);
+        let coalescer = BrightnessCoalescer::with_applier(move |pct| {
+            if call_idx == 0 {
+                let _ = first_started_tx.send(());
+                let rx = release_rx.lock().unwrap_or_else(|e| e.into_inner());
+                let _ = rx.recv_timeout(std::time::Duration::from_secs(2));
+            }
+            call_idx += 1;
+            applied_clone
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .push(pct);
+            let _ = done_tx.send(pct);
+        });
+
+        coalescer.enqueue(10);
+        first_started_rx
+            .recv_timeout(std::time::Duration::from_secs(2))
+            .expect("first brightness apply starts promptly");
+
+        // Rapid drag updates while hardware apply #1 is blocked: only latest (90) must survive.
+        for v in [20u8, 35, 50, 75, 90] {
+            coalescer.enqueue(v);
+        }
+
+        release_first_tx
+            .send(())
+            .expect("release first brightness apply");
+
+        let first = done_rx
+            .recv_timeout(std::time::Duration::from_secs(2))
+            .expect("first apply finishes");
+        let second = done_rx
+            .recv_timeout(std::time::Duration::from_secs(2))
+            .expect("coalesced latest apply finishes");
+        assert_eq!(first, 10);
+        assert_eq!(second, 90);
+        assert!(done_rx
+            .recv_timeout(std::time::Duration::from_millis(60))
+            .is_err());
+
+        drop(coalescer);
+        let recorded = applied.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        assert_eq!(recorded, vec![10, 90]);
     }
 }

@@ -6,6 +6,7 @@ import {
   Check,
   ChevronLeft,
   ChevronRight,
+  Clock,
   Moon,
   Music,
   Search,
@@ -13,7 +14,7 @@ import {
   Volume1,
   Volume2,
   VolumeX,
-  WifiOff,
+  X,
 } from "lucide-react";
 import type { ResolvedTheme } from "../design/glass.tokens";
 import { MENUBAR_METRICS } from "../design/menubar.tokens";
@@ -25,7 +26,6 @@ import {
   BluetoothStatusIcon,
   DesktopToggleIcon,
   DisplayStatusIcon,
-  EthernetStatusIcon,
   InputSourceBadge,
   MediaNextIcon,
   MediaPauseIcon,
@@ -150,19 +150,23 @@ export function MacGlassSlider({
   onChange,
 }: MacGlassSliderProps) {
   const trackRef = useRef<HTMLDivElement | null>(null);
+  const lastEmittedRef = useRef<number | null>(null);
   const effectiveVariant = variant ?? (segmented ? "segmented" : "pill");
   const span = Math.max(1, max - min);
   const clamped = Math.max(min, Math.min(max, value));
   const ratio = (clamped - min) / span;
 
-  const commitClientX = (clientX: number) => {
+  const commitClientX = (clientX: number, force = false) => {
     const el = trackRef.current;
     if (!el) return;
     const rect = el.getBoundingClientRect();
     if (rect.width <= 0) return;
     const rawRatio = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
     const stepped = Math.round((min + rawRatio * span) / step) * step;
-    onChange(Math.max(min, Math.min(max, stepped)));
+    const next = Math.max(min, Math.min(max, stepped));
+    if (!force && lastEmittedRef.current === next) return;
+    lastEmittedRef.current = next;
+    onChange(next);
   };
 
   return (
@@ -225,11 +229,17 @@ export function MacGlassSlider({
           if (e.button !== 0) return;
           e.preventDefault();
           e.currentTarget.setPointerCapture(e.pointerId);
-          commitClientX(e.clientX);
+          commitClientX(e.clientX, true);
         }}
         onPointerMove={(e) => {
           if (e.buttons !== 1) return;
-          commitClientX(e.clientX);
+          commitClientX(e.clientX, false);
+        }}
+        onPointerUp={() => {
+          lastEmittedRef.current = null;
+        }}
+        onPointerCancel={() => {
+          lastEmittedRef.current = null;
         }}
       >
         {effectiveVariant === "segmented" ? (
@@ -594,7 +604,16 @@ export function MenuBarStatusPopover({
         ];
 
   useLayoutEffect(() => {
-    if (kind !== "control-center") return;
+    if (
+      kind !== "control-center" &&
+      kind !== "calendar" &&
+      kind !== "spotlight" &&
+      kind !== "network" &&
+      kind !== "sound" &&
+      kind !== "input-source"
+    ) {
+      return;
+    }
     const root = ccRootRef.current;
     const report = onFloatingRectsRef.current;
     if (!root || !report) return;
@@ -633,7 +652,17 @@ export function MenuBarStatusPopover({
       mo?.disconnect();
       window.removeEventListener("resize", measure);
     };
-  }, [ccSoundExpanded, kind, status.audioDevices.length]);
+  }, [
+    calMonthOffset,
+    ccSoundExpanded,
+    inputSources.length,
+    kind,
+    spotFilter,
+    spotQuery,
+    spotResults.length,
+    status.audioDevices.length,
+    status.networkKind,
+  ]);
 
   const renderOverflowIcon = (id: MovableStatusItemId) => {
     switch (id) {
@@ -661,34 +690,36 @@ export function MenuBarStatusPopover({
           />
         );
       case "network":
-        return status.networkKind === "ethernet" ? (
-          <EthernetStatusIcon size={15} />
-        ) : (
-          <WifiStatusIcon size={15} signal={status.wifiSignal} offline={status.networkKind === "offline"} />
+        return (
+          <WifiStatusIcon
+            size={15}
+            signal={status.networkKind === "ethernet" ? 100 : status.wifiSignal}
+            offline={status.networkKind === "offline"}
+          />
         );
       case "spotlight":
         return <SpotlightStatusIcon size={15} />;
     }
   };
 
-  if (kind === "control-center") {
-    const ccMotionProps =
-      glassBackdropMode === "native-transparent"
-        ? {
-            initial: { opacity: 0 },
-            animate: { opacity: 1 },
-            exit: { opacity: 0 },
-            transition: { duration: reduceMotion ? 0.05 : 0.14, ease: "easeOut" as const },
-          }
-        : {
-            initial: reduceMotion ? { opacity: 0 } : { opacity: 0, scale: MOTION_TIMINGS.popover.initialScale, y: -4 },
-            animate: { opacity: 1, scale: 1, y: 0 },
-            exit: { opacity: 0, scale: 0.96, transition: { duration: MOTION_TIMINGS.popover.exitDurationSec } },
-            transition,
-          };
+  const floatingMotionProps =
+    glassBackdropMode === "native-transparent"
+      ? {
+          initial: { opacity: 0 },
+          animate: { opacity: 1 },
+          exit: { opacity: 0 },
+          transition: { duration: reduceMotion ? 0.05 : 0.14, ease: "easeOut" as const },
+        }
+      : {
+          initial: reduceMotion ? { opacity: 0 } : { opacity: 0, scale: MOTION_TIMINGS.popover.initialScale, y: -4 },
+          animate: { opacity: 1, scale: 1, y: 0 },
+          exit: { opacity: 0, scale: 0.96, transition: { duration: MOTION_TIMINGS.popover.exitDurationSec } },
+          transition,
+        };
 
+  if (kind === "control-center") {
     return (
-      <motion.div className="gg-popover-shell gg-popover-shell--cc" {...ccMotionProps}>
+      <motion.div className="gg-popover-shell gg-popover-shell--cc" {...floatingMotionProps}>
         <div ref={ccRootRef} className="gg-cc-floating-root">
           <div className="gg-cc-grid-v2">
             {/* Row 1, Col 1-2: Wi-Fi / Ethernet */}
@@ -706,13 +737,11 @@ export function MenuBarStatusPopover({
                 onClick={() => onOpenSystemAction("network-settings")}
               >
                 <span className={`gg-cc-disc ${status.networkKind !== "offline" ? "is-active" : ""}`.trim()}>
-                  {status.networkKind === "ethernet" ? (
-                    <EthernetStatusIcon size={17} />
-                  ) : status.networkKind === "wifi" ? (
-                    <WifiStatusIcon size={17} signal={status.wifiSignal} />
-                  ) : (
-                    <WifiOff size={17} />
-                  )}
+                  <WifiStatusIcon
+                    size={17}
+                    signal={status.networkKind === "ethernet" ? 100 : status.wifiSignal}
+                    offline={status.networkKind === "offline"}
+                  />
                 </span>
                 <span className="gg-cc-pill-copy">
                   <span className="gg-cc-pill-title">
@@ -1112,142 +1141,65 @@ export function MenuBarStatusPopover({
     );
   }
 
-  return (
-    <motion.div
-      className="gg-popover-shell"
-      initial={reduceMotion ? { opacity: 0 } : { opacity: 0, scale: MOTION_TIMINGS.popover.initialScale, y: -4 }}
-      animate={{ opacity: 1, scale: 1, y: 0 }}
-      exit={{ opacity: 0, scale: 0.96, transition: { duration: MOTION_TIMINGS.popover.exitDurationSec } }}
-      transition={transition}
-    >
-      <GlassBackdropCard
-        slider={slider}
-        theme={theme}
-        reduceTransparency={reduceTransparency}
-        kind="popover"
-        width={width}
-        borderRadius={MENUBAR_METRICS.popoverRadius}
-        padding={padding}
-        backdrop={backdrop}
-      >
-        <div className="gg-status-popover-wrap">
-          {kind === "spotlight" && (
-            <>
-              <div className="gg-spot-input-row">
-                <Search size={18} strokeWidth={2} style={{ opacity: 0.72, flexShrink: 0 }} />
-                {bridge.isNative ? (
-                  <div className="gg-spot-native-display" aria-label="Spotlight Search">
-                    {spotQuery ? (
-                      <span>{spotQuery}</span>
-                    ) : (
-                      <span className="gg-spot-placeholder">Spotlight Search</span>
-                    )}
-                    <span className="gg-spot-caret" aria-hidden="true" />
-                  </div>
-                ) : (
-                  <input
-                    ref={spotInputRef}
-                    type="text"
-                    className="gg-spot-input"
-                    placeholder="Spotlight Search · Type math (e.g. 1920 / 2) or command..."
-                    aria-label="Spotlight Search"
-                    value={spotQuery}
-                    onChange={(e) => {
-                      setSpotQuery(e.target.value);
-                      setSpotCursor(0);
-                      setCopiedCalcText(null);
-                    }}
-                    onKeyDown={(e) => {
-                      if (e.key === "Escape") {
-                        e.preventDefault();
-                        onDismiss?.();
-                      } else if (e.key === "ArrowDown" && spotResults.length > 0) {
-                        e.preventDefault();
-                        setSpotCursor((c) => (c + 1) % spotResults.length);
-                      } else if (e.key === "ArrowUp" && spotResults.length > 0) {
-                        e.preventDefault();
-                        setSpotCursor((c) => (c - 1 + spotResults.length) % spotResults.length);
-                      } else if (e.key === "Enter") {
-                        e.preventDefault();
-                        const hit = spotResults[spotCursor] ?? spotResults[0];
-                        if (hit) executeSpotlightItem(hit);
-                      }
-                    }}
-                  />
-                )}
+  if (kind === "calendar") {
+    const timeParts = new Intl.DateTimeFormat("en-US", {
+      hour: settings.clockUse24h ? "2-digit" : "numeric",
+      minute: "2-digit",
+      second: "2-digit",
+      hour12: !settings.clockUse24h,
+    }).formatToParts(now);
+    const partValue = (t: Intl.DateTimeFormatPartTypes) =>
+      timeParts.find((p) => p.type === t)?.value ?? "";
+    const clockMain = `${partValue("hour")}:${partValue("minute")}`;
+    const clockSec = partValue("second");
+    const clockPeriod = !settings.clockUse24h ? partValue("dayPeriod") : "";
+
+    return (
+      <motion.div className="gg-popover-shell gg-popover-shell--cc" {...floatingMotionProps}>
+        <div ref={ccRootRef} className="gg-cc-floating-root gg-cal-floating-root">
+          {/* Tile 1: Live Clock & Date Capsule */}
+          <ControlCenterGlassTile
+            slider={slider}
+            theme={theme}
+            reduceTransparency={reduceTransparency}
+            glassBackdropMode={glassBackdropMode}
+            borderRadius={34}
+            slotClassName="gg-cal-clock-slot"
+          >
+            <div className="gg-cal-clock-inner">
+              <span className="gg-cc-disc is-active" aria-hidden="true">
+                <Clock size={18} strokeWidth={2.1} />
+              </span>
+              <div className="gg-cal-clock-copy">
+                <div className="gg-cal-clock-time">
+                  <span className="gg-cal-clock-main">{clockMain}</span>
+                  <span className="gg-cal-clock-sec">:{clockSec}</span>
+                  {clockPeriod && <span className="gg-cal-clock-period">{clockPeriod}</span>}
+                </div>
+                <div className="gg-cal-clock-date">
+                  {now.toLocaleDateString("en-US", {
+                    weekday: "long",
+                    month: "long",
+                    day: "numeric",
+                  })}
+                </div>
               </div>
+            </div>
+          </ControlCenterGlassTile>
 
-              <div className="gg-spot-tabs" role="tablist" aria-label="Spotlight filter">
-                {SPOTLIGHT_TABS.map((tab) => (
-                  <button
-                    key={tab.id}
-                    type="button"
-                    role="tab"
-                    aria-selected={spotFilter === tab.id}
-                    className={`gg-spot-tab ${spotFilter === tab.id ? "is-active" : ""}`.trim()}
-                    onClick={() => {
-                      setSpotFilter(tab.id);
-                      setSpotCursor(0);
-                    }}
-                  >
-                    {tab.label}
-                  </button>
-                ))}
-              </div>
-
-              <div className="gg-popover-divider" />
-
-              <div className="gg-spot-list" role="listbox" aria-label="Spotlight search results">
-                {spotResults.length === 0 ? (
-                  <div className="gg-spot-empty">No results for “{spotQuery}”</div>
-                ) : (
-                  spotResults.map((item, idx) => (
-                    <button
-                      key={item.id}
-                      type="button"
-                      role="option"
-                      aria-selected={spotCursor === idx}
-                      className={`gg-spot-row ${spotCursor === idx ? "is-active" : ""}`.trim()}
-                      onMouseEnter={() => setSpotCursor(idx)}
-                      onClick={() => executeSpotlightItem(item)}
-                    >
-                      <div className="gg-spot-copy">
-                        <span className="gg-spot-title">{item.title}</span>
-                        <span className="gg-spot-sub">
-                          {item.category === "Calculator" && copiedCalcText === item.title.replace(/^=\s*/, "")
-                            ? "Copied to clipboard"
-                            : item.subtitle}
-                        </span>
-                      </div>
-                      <span className="gg-spot-cat">{item.category}</span>
-                    </button>
-                  ))
-                )}
-              </div>
-            </>
-          )}
-
-          {kind === "calendar" && (
-            <>
+          {/* Tile 2: Floating Month Calendar Card */}
+          <ControlCenterGlassTile
+            slider={slider}
+            theme={theme}
+            reduceTransparency={reduceTransparency}
+            glassBackdropMode={glassBackdropMode}
+            borderRadius={28}
+            slotClassName="gg-cal-card-slot"
+          >
+            <div className="gg-cal-card-inner">
               <div className="gg-cal-header">
-                <div>
-                  <div className="gg-popover-title">
-                    {viewDate.toLocaleDateString("en-US", { month: "long", year: "numeric" })}
-                  </div>
-                  <div className="gg-status-sub">
-                    {now.toLocaleDateString("en-US", {
-                      weekday: "long",
-                      month: "short",
-                      day: "numeric",
-                    })}{" "}
-                    ·{" "}
-                    {now.toLocaleTimeString("en-US", {
-                      hour: "numeric",
-                      minute: "2-digit",
-                      second: "2-digit",
-                      hour12: !settings.clockUse24h,
-                    })}
-                  </div>
+                <div className="gg-cal-month-title">
+                  {viewDate.toLocaleDateString("en-US", { month: "long", year: "numeric" })}
                 </div>
                 <div className="gg-cal-nav">
                   <button
@@ -1256,12 +1208,12 @@ export function MenuBarStatusPopover({
                     aria-label="Previous month"
                     onClick={() => setCalMonthOffset((o) => o - 1)}
                   >
-                    <ChevronLeft size={13} />
+                    <ChevronLeft size={14} strokeWidth={2.2} />
                   </button>
                   {calMonthOffset !== 0 && (
                     <button
                       type="button"
-                      className="gg-cal-nav-btn"
+                      className="gg-cal-nav-btn gg-cal-nav-btn--today"
                       onClick={() => setCalMonthOffset(0)}
                     >
                       Today
@@ -1273,7 +1225,7 @@ export function MenuBarStatusPopover({
                     aria-label="Next month"
                     onClick={() => setCalMonthOffset((o) => o + 1)}
                   >
-                    <ChevronRight size={13} />
+                    <ChevronRight size={14} strokeWidth={2.2} />
                   </button>
                 </div>
               </div>
@@ -1295,78 +1247,379 @@ export function MenuBarStatusPopover({
                   </div>
                 ))}
               </div>
+            </div>
+          </ControlCenterGlassTile>
+        </div>
+      </motion.div>
+    );
+  }
 
-              <div className="gg-popover-divider" />
-              <button
-                type="button"
-                className="gg-status-action-btn"
-                onClick={() => onOpenSystemAction("datetime-settings")}
-              >
-                <span>Date &amp; Time Settings...</span>
-              </button>
-              <button
-                type="button"
-                className="gg-status-action-btn"
-                onClick={onOpenMenuBarSettings}
-              >
-                <span>Clock &amp; Menu Bar Settings...</span>
-              </button>
-            </>
-          )}
-
-          {kind === "network" && (
-            <>
-              <div className="gg-popover-header">
-                <span className="gg-popover-title">
-                  {status.networkKind === "ethernet"
-                    ? "Ethernet"
-                    : status.networkKind === "wifi"
-                      ? "Wi-Fi"
-                      : "Network"}
-                </span>
-                <span
-                  className={`gg-status-pill ${status.networkKind === "offline" ? "is-muted" : ""}`.trim()}
+  if (kind === "spotlight") {
+    return (
+      <motion.div className="gg-popover-shell gg-popover-shell--cc" {...floatingMotionProps}>
+        <div ref={ccRootRef} className="gg-cc-floating-root gg-spot-floating-root">
+          {/* Tile 1: Floating Search Capsule */}
+          <ControlCenterGlassTile
+            slider={slider}
+            theme={theme}
+            reduceTransparency={reduceTransparency}
+            glassBackdropMode={glassBackdropMode}
+            borderRadius={30}
+            slotClassName="gg-spot-search-slot"
+          >
+            <div className="gg-spot-input-row">
+              <span className="gg-cc-disc is-active" aria-hidden="true">
+                <Search size={17} strokeWidth={2.3} />
+              </span>
+              {bridge.isNative ? (
+                <div className="gg-spot-native-display" aria-label="Spotlight Search">
+                  {spotQuery ? (
+                    <span>{spotQuery}</span>
+                  ) : (
+                    <span className="gg-spot-placeholder">Spotlight Search</span>
+                  )}
+                  <span className="gg-spot-caret" aria-hidden="true" />
+                </div>
+              ) : (
+                <input
+                  ref={spotInputRef}
+                  type="text"
+                  className="gg-spot-input"
+                  placeholder="Spotlight Search · Math, apps, windows, commands..."
+                  aria-label="Spotlight Search"
+                  value={spotQuery}
+                  onChange={(e) => {
+                    setSpotQuery(e.target.value);
+                    setSpotCursor(0);
+                    setCopiedCalcText(null);
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === "Escape") {
+                      e.preventDefault();
+                      onDismiss?.();
+                    } else if (e.key === "ArrowDown" && spotResults.length > 0) {
+                      e.preventDefault();
+                      setSpotCursor((c) => (c + 1) % spotResults.length);
+                    } else if (e.key === "ArrowUp" && spotResults.length > 0) {
+                      e.preventDefault();
+                      setSpotCursor((c) => (c - 1 + spotResults.length) % spotResults.length);
+                    } else if (e.key === "Enter") {
+                      e.preventDefault();
+                      const hit = spotResults[spotCursor] ?? spotResults[0];
+                      if (hit) executeSpotlightItem(hit);
+                    }
+                  }}
+                />
+              )}
+              {spotQuery ? (
+                <button
+                  type="button"
+                  className="gg-spot-clear-btn"
+                  aria-label="Clear search"
+                  onClick={() => {
+                    setSpotQuery("");
+                    setSpotCursor(0);
+                    setCopiedCalcText(null);
+                    spotInputRef.current?.focus();
+                  }}
                 >
-                  {status.networkKind === "offline" ? "Offline" : "Connected"}
+                  <X size={13} strokeWidth={2.4} />
+                </button>
+              ) : (
+                <span className="gg-spot-kbd-hint" aria-hidden="true">
+                  ESC
+                </span>
+              )}
+            </div>
+          </ControlCenterGlassTile>
+
+          {/* Row 2: Floating Filter Pills */}
+          <div className="gg-spot-tabs-row" role="tablist" aria-label="Spotlight filter">
+            {SPOTLIGHT_TABS.map((tab) => (
+              <ControlCenterGlassTile
+                key={tab.id}
+                slider={slider}
+                theme={theme}
+                reduceTransparency={reduceTransparency}
+                glassBackdropMode={glassBackdropMode}
+                borderRadius={16}
+                slotClassName="gg-spot-tab-slot"
+              >
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={spotFilter === tab.id}
+                  className={`gg-spot-tab-pill ${spotFilter === tab.id ? "is-active" : ""}`.trim()}
+                  onClick={() => {
+                    setSpotFilter(tab.id);
+                    setSpotCursor(0);
+                  }}
+                >
+                  {tab.label}
+                </button>
+              </ControlCenterGlassTile>
+            ))}
+          </div>
+
+          {/* Tile 3: Floating Results Card */}
+          <ControlCenterGlassTile
+            slider={slider}
+            theme={theme}
+            reduceTransparency={reduceTransparency}
+            glassBackdropMode={glassBackdropMode}
+            borderRadius={26}
+            slotClassName="gg-spot-results-slot"
+          >
+            <div className="gg-spot-list" role="listbox" aria-label="Spotlight search results">
+              {spotResults.length === 0 ? (
+                <div className="gg-spot-empty">No results for “{spotQuery}”</div>
+              ) : (
+                spotResults.map((item, idx) => (
+                  <button
+                    key={item.id}
+                    type="button"
+                    role="option"
+                    aria-selected={spotCursor === idx}
+                    className={`gg-spot-row ${spotCursor === idx ? "is-active" : ""}`.trim()}
+                    onMouseEnter={() => setSpotCursor(idx)}
+                    onClick={() => executeSpotlightItem(item)}
+                  >
+                    <div className="gg-spot-copy">
+                      <span className="gg-spot-title">{item.title}</span>
+                      <span className="gg-spot-sub">
+                        {item.category === "Calculator" && copiedCalcText === item.title.replace(/^=\s*/, "")
+                          ? "Copied to clipboard"
+                          : item.subtitle}
+                      </span>
+                    </div>
+                    <span className="gg-spot-cat">{item.category}</span>
+                  </button>
+                ))
+              )}
+            </div>
+          </ControlCenterGlassTile>
+        </div>
+      </motion.div>
+    );
+  }
+
+  if (kind === "network") {
+    const netTitle =
+      status.networkKind === "ethernet"
+        ? "Ethernet"
+        : status.networkKind === "wifi"
+          ? "Wi-Fi"
+          : "Network";
+    const netConnected = status.networkKind !== "offline";
+    const netName =
+      status.networkName || (status.networkKind === "ethernet" ? "Wired Ethernet" : "No Active Network");
+    const netDetail =
+      status.networkKind === "wifi"
+        ? `Signal ${status.wifiSignal}%`
+        : status.networkKind === "ethernet"
+          ? "Full-duplex wired link"
+          : "Check network cable or Wi-Fi radio";
+
+    return (
+      <motion.div className="gg-popover-shell gg-popover-shell--cc" {...floatingMotionProps}>
+        <div ref={ccRootRef} className="gg-cc-floating-root gg-net-floating-root">
+          {/* Tile 1: Floating Network Status Card */}
+          <ControlCenterGlassTile
+            slider={slider}
+            theme={theme}
+            reduceTransparency={reduceTransparency}
+            glassBackdropMode={glassBackdropMode}
+            borderRadius={28}
+            slotClassName="gg-net-card-slot"
+          >
+            <div className="gg-net-card-inner">
+              <div className="gg-net-header">
+                <span className="gg-net-title">{netTitle}</span>
+                <span className={`gg-net-status-pill ${netConnected ? "" : "is-offline"}`.trim()}>
+                  {netConnected ? "Connected" : "Offline"}
                 </span>
               </div>
 
-              <div className="gg-popover-device is-selected">
-                <span className={`gg-cc-dev-badge ${status.networkKind !== "offline" ? "is-active" : ""}`.trim()}>
-                  {status.networkKind === "ethernet" ? (
-                    <EthernetStatusIcon size={14} />
-                  ) : status.networkKind === "wifi" ? (
-                    <WifiStatusIcon size={14} signal={status.wifiSignal} />
-                  ) : (
-                    <WifiOff size={13} />
-                  )}
+              <div className="gg-net-connection-row">
+                <span className={`gg-cc-disc ${netConnected ? "is-active" : ""}`.trim()} aria-hidden="true">
+                  <WifiStatusIcon
+                    size={17}
+                    signal={status.networkKind === "ethernet" ? 100 : status.wifiSignal}
+                    offline={!netConnected}
+                  />
                 </span>
-                <div style={{ flex: 1, minWidth: 0 }}>
-                  <div style={{ fontWeight: 600, fontSize: "12.5px", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                    {status.networkName || (status.networkKind === "ethernet" ? "Wired Ethernet" : "No Active Network")}
-                  </div>
-                  <div className="gg-status-sub">
-                    {status.networkKind === "wifi"
-                      ? `Signal ${status.wifiSignal}%`
-                      : status.networkKind === "ethernet"
-                        ? "Full-duplex wired link"
-                        : "Check network cable or Wi-Fi radio"}
-                    {status.ipv4 ? ` • ${status.ipv4}` : ""}
-                  </div>
+                <div className="gg-net-copy">
+                  <span className="gg-net-name">{netName}</span>
+                  <span className="gg-net-sub">{netDetail}</span>
                 </div>
               </div>
+            </div>
+          </ControlCenterGlassTile>
+        </div>
+      </motion.div>
+    );
+  }
 
-              <div className="gg-popover-divider" />
-              <button
-                type="button"
-                className="gg-status-action-btn"
-                onClick={() => onOpenSystemAction("network-settings")}
-              >
-                <span>Network Settings...</span>
-              </button>
-            </>
-          )}
+  if (kind === "sound") {
+    return (
+      <motion.div className="gg-popover-shell gg-popover-shell--cc" {...floatingMotionProps}>
+        <div ref={ccRootRef} className="gg-cc-floating-root gg-sound-floating-root">
+          {/* Tile 1: Floating Sound Slider Capsule */}
+          <ControlCenterGlassTile
+            slider={slider}
+            theme={theme}
+            reduceTransparency={reduceTransparency}
+            glassBackdropMode={glassBackdropMode}
+            borderRadius={34}
+            slotClassName="gg-sound-slider-slot"
+          >
+            <div className="gg-cc-slider-capsule">
+              <div className="gg-cc-slider-head">
+                <span className="gg-cc-slider-title">Sound</span>
+                <span className="gg-sound-pct">
+                  {status.volumeMuted || effectiveVolPct === 0 ? "Muted" : `${effectiveVolPct}%`}
+                </span>
+              </div>
+              <MacGlassSlider
+                variant="thin"
+                value={effectiveVolPct}
+                ariaLabel="Master output volume"
+                leftIcon={
+                  status.volumeMuted || effectiveVolPct === 0 ? (
+                    <VolumeX size={14} />
+                  ) : (
+                    <Volume1 size={14} />
+                  )
+                }
+                leftIconLabel={status.volumeMuted ? "Unmute audio" : "Mute audio"}
+                onLeftIconClick={() => onVolumeChange(status.volumeLevel, !status.volumeMuted)}
+                rightIcon={<Volume2 size={16} />}
+                onChange={(pct) => {
+                  const nextLevel = pct / 100;
+                  onVolumeChange(nextLevel, nextLevel === 0);
+                }}
+              />
+            </div>
+          </ControlCenterGlassTile>
 
+          {/* Tile 2: Floating Output Devices Card */}
+          <ControlCenterGlassTile
+            slider={slider}
+            theme={theme}
+            reduceTransparency={reduceTransparency}
+            glassBackdropMode={glassBackdropMode}
+            borderRadius={28}
+            slotClassName="gg-sound-devices-slot"
+          >
+            <div className="gg-sound-devices-inner">
+              <div className="gg-sound-section-title">Output</div>
+              {status.audioDevices.length > 0 ? (
+                <div className="gg-sound-device-list">
+                  {status.audioDevices.map((dev) => (
+                    <button
+                      key={dev.id}
+                      type="button"
+                      className={`gg-popover-device-btn ${dev.isDefault ? "is-selected" : ""}`.trim()}
+                      onClick={() => onSelectAudioDevice?.(dev.id)}
+                    >
+                      <span className={`gg-cc-dev-badge ${dev.isDefault ? "is-active" : ""}`.trim()}>
+                        <Volume2 size={12} />
+                      </span>
+                      <span className="gg-popover-device-name">{dev.name}</span>
+                      {dev.isDefault && <Check size={13} />}
+                    </button>
+                  ))}
+                </div>
+              ) : (
+                <div className="gg-status-sub" style={{ padding: "2px 4px" }}>
+                  Default System Audio Output
+                </div>
+              )}
+            </div>
+          </ControlCenterGlassTile>
+        </div>
+      </motion.div>
+    );
+  }
+
+  if (kind === "input-source") {
+    const activeCode =
+      (
+        status.inputSourceCode ||
+        inputSources.find((s) => s.isActive)?.code ||
+        "EN"
+      )
+        .trim()
+        .toUpperCase()
+        .slice(0, 3) || "EN";
+
+    return (
+      <motion.div className="gg-popover-shell gg-popover-shell--cc" {...floatingMotionProps}>
+        <div ref={ccRootRef} className="gg-cc-floating-root gg-input-floating-root">
+          {/* Tile 1: Floating Input Sources Card */}
+          <ControlCenterGlassTile
+            slider={slider}
+            theme={theme}
+            reduceTransparency={reduceTransparency}
+            glassBackdropMode={glassBackdropMode}
+            borderRadius={28}
+            slotClassName="gg-input-card-slot"
+          >
+            <div className="gg-input-card-inner">
+              <div className="gg-input-header">
+                <span className="gg-input-title">Input Sources</span>
+                <span className="gg-input-active-pill">{activeCode}</span>
+              </div>
+
+              <div className="gg-input-list">
+                {inputSources.map((src) => {
+                  const cleanCode =
+                    (src.code || "EN").trim().toUpperCase().slice(0, 3) || "EN";
+                  return (
+                    <button
+                      key={src.hkl}
+                      type="button"
+                      className={`gg-popover-device-btn ${src.isActive ? "is-selected" : ""}`.trim()}
+                      onClick={() => onSelectInputSource?.(src.hkl)}
+                    >
+                      <span
+                        className={`gg-input-code-badge ${src.isActive ? "is-active" : ""}`.trim()}
+                        aria-hidden="true"
+                      >
+                        {cleanCode}
+                      </span>
+                      <span className="gg-popover-device-name">{src.name}</span>
+                      {src.isActive && <Check size={13} />}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          </ControlCenterGlassTile>
+        </div>
+      </motion.div>
+    );
+  }
+
+  return (
+    <motion.div
+      className="gg-popover-shell"
+      initial={reduceMotion ? { opacity: 0 } : { opacity: 0, scale: MOTION_TIMINGS.popover.initialScale, y: -4 }}
+      animate={{ opacity: 1, scale: 1, y: 0 }}
+      exit={{ opacity: 0, scale: 0.96, transition: { duration: MOTION_TIMINGS.popover.exitDurationSec } }}
+      transition={transition}
+    >
+      <GlassBackdropCard
+        slider={slider}
+        theme={theme}
+        reduceTransparency={reduceTransparency}
+        kind="popover"
+        width={width}
+        borderRadius={MENUBAR_METRICS.popoverRadius}
+        padding={padding}
+        backdrop={backdrop}
+      >
+        <div className="gg-status-popover-wrap">
           {kind === "battery" && (
             <>
               <div className="gg-popover-header">
@@ -1433,66 +1686,6 @@ export function MenuBarStatusPopover({
                 onClick={() => onOpenSystemAction("power-settings")}
               >
                 <span>Battery &amp; Power Settings...</span>
-              </button>
-            </>
-          )}
-
-          {kind === "sound" && (
-            <>
-              <div className="gg-popover-header">
-                <span className="gg-popover-title">Sound</span>
-                <span className="gg-popover-meta">{effectiveVolPct}%</span>
-              </div>
-
-              <MacGlassSlider
-                segmented
-                value={effectiveVolPct}
-                ariaLabel="Master output volume"
-                leftIcon={
-                  status.volumeMuted || effectiveVolPct === 0 ? (
-                    <VolumeX size={16} />
-                  ) : (
-                    <VolumeStatusIcon size={16} level={status.volumeLevel} />
-                  )
-                }
-                leftIconLabel={status.volumeMuted ? "Unmute audio" : "Mute audio"}
-                onLeftIconClick={() => onVolumeChange(status.volumeLevel, !status.volumeMuted)}
-                onChange={(pct) => {
-                  const nextLevel = pct / 100;
-                  onVolumeChange(nextLevel, nextLevel === 0);
-                }}
-              />
-
-              <div className="gg-popover-divider" />
-              <div className="gg-popover-section-label">Output</div>
-              {status.audioDevices.length > 0 ? (
-                <div className="gg-cc-device-list">
-                  {status.audioDevices.map((dev) => (
-                    <button
-                      key={dev.id}
-                      type="button"
-                      className={`gg-popover-device-btn ${dev.isDefault ? "is-selected" : ""}`.trim()}
-                      onClick={() => onSelectAudioDevice?.(dev.id)}
-                    >
-                      <span className={`gg-cc-dev-badge ${dev.isDefault ? "is-active" : ""}`.trim()}>
-                        <Volume2 size={12} />
-                      </span>
-                      <span className="gg-popover-device-name">{dev.name}</span>
-                      {dev.isDefault && <Check size={13} />}
-                    </button>
-                  ))}
-                </div>
-              ) : (
-                <div className="gg-status-sub">Default System Audio Output</div>
-              )}
-
-              <div className="gg-popover-divider" />
-              <button
-                type="button"
-                className="gg-status-action-btn"
-                onClick={() => onOpenSystemAction("sound-settings")}
-              >
-                <span>Sound Settings...</span>
               </button>
             </>
           )}
@@ -1596,39 +1789,6 @@ export function MenuBarStatusPopover({
                 onClick={() => onOpenSystemAction("bluetooth-settings")}
               >
                 <span>Bluetooth Settings...</span>
-              </button>
-            </>
-          )}
-
-          {kind === "input-source" && (
-            <>
-              <div className="gg-popover-header">
-                <span className="gg-popover-title">Input Sources</span>
-                <span className="gg-popover-meta">{status.inputSourceCode || "EN"}</span>
-              </div>
-
-              <div className="gg-cc-device-list">
-                {inputSources.map((src) => (
-                  <button
-                    key={src.hkl}
-                    type="button"
-                    className={`gg-popover-device-btn ${src.isActive ? "is-selected" : ""}`.trim()}
-                    onClick={() => onSelectInputSource?.(src.hkl)}
-                  >
-                    <InputSourceBadge code={src.code} />
-                    <span className="gg-popover-device-name">{src.name}</span>
-                    {src.isActive && <Check size={13} />}
-                  </button>
-                ))}
-              </div>
-
-              <div className="gg-popover-divider" />
-              <button
-                type="button"
-                className="gg-status-action-btn"
-                onClick={() => onOpenSystemAction("keyboard-settings")}
-              >
-                <span>Keyboard Settings...</span>
               </button>
             </>
           )}

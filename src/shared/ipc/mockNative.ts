@@ -675,6 +675,10 @@ export function createMockNativeBridge(): NativeBridge {
       // Popover UI listens directly in sandbox.
     },
 
+    async revealPopoverWindow(_seq: number): Promise<void> {
+      // Sandbox has no native DWM cloak.
+    },
+
     async dispatchDockMenuAction(action: DockMenuActionEvent): Promise<void> {
       for (const listener of menuActionListeners) {
         listener(action);

@@ -6,7 +6,6 @@ import {
   BluetoothStatusIcon,
   ControlCenterStatusIcon,
   DisplayStatusIcon,
-  EthernetStatusIcon,
   InputSourceBadge,
   MenuBarLogo,
   OverflowStatusIcon,
@@ -457,7 +456,7 @@ export function MenuBarStrip({
             onQuickVolumeStep(e.deltaY < 0 ? 0.05 : -0.05);
           }}
         >
-          <VolumeStatusIcon size={15} level={effectiveVolume} />
+          <VolumeStatusIcon size={16} level={effectiveVolume} />
         </button>
       );
     }
@@ -525,15 +524,11 @@ export function MenuBarStrip({
             }
           }}
         >
-          {status.networkKind === "ethernet" ? (
-            <EthernetStatusIcon size={16} />
-          ) : (
-            <WifiStatusIcon
-              size={16}
-              signal={status.wifiSignal}
-              offline={status.networkKind === "offline"}
-            />
-          )}
+          <WifiStatusIcon
+            size={16}
+            signal={status.networkKind === "ethernet" ? 100 : status.wifiSignal}
+            offline={status.networkKind === "offline"}
+          />
         </button>
       );
     }

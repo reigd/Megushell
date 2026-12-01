@@ -149,6 +149,7 @@ function createTauriNativeBridge(): NativeBridge {
     getPendingDockMenuPayload: () =>
       callCommand<DockContextMenuPayload | null>("get_pending_dock_menu_payload"),
     closePopoverWindow: () => callCommand<void>("close_popover_window"),
+    revealPopoverWindow: (seq: number) => callCommand<void>("reveal_popover_window", { seq }),
     dispatchDockMenuAction: (action: DockMenuActionEvent) =>
       callCommand<void>("dispatch_dock_menu_action", { action }),
     onDockContextMenuPayload: async (cb: (payload: DockContextMenuPayload) => void) => {

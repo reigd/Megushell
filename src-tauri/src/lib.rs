@@ -393,6 +393,7 @@ pub fn run() {
             commands::open_dock_context_menu_popover,
             commands::get_pending_dock_menu_payload,
             commands::close_popover_window,
+            commands::reveal_popover_window,
             commands::dispatch_dock_menu_action,
             commands::resolve_icon_preview,
             commands::inspect_drop_paths,

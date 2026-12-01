@@ -582,4 +582,15 @@ GgResult gg_get_window_screen_rect(intptr_t hwnd_raw, int32_t* left, int32_t* to
   return gg::ok_result();
 }
 
+GgResult gg_set_window_cloaked(intptr_t hwnd_raw, uint8_t cloaked) {
+  HWND hwnd = reinterpret_cast<HWND>(hwnd_raw);
+  if (!IsWindow(hwnd)) return gg::err_result(ERROR_INVALID_WINDOW_HANDLE, "invalid HWND");
+  BOOL val = cloaked ? TRUE : FALSE;
+  const HRESULT hr = DwmSetWindowAttribute(hwnd, DWMWA_CLOAK, &val, sizeof(val));
+  if (FAILED(hr)) {
+    return gg::hr_err(hr, "DwmSetWindowAttribute(DWMWA_CLOAK) failed");
+  }
+  return gg::ok_result();
+}
+
 }  // extern "C"

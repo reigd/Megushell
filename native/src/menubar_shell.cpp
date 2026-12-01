@@ -101,6 +101,182 @@ struct GgLcdBrightness {
 constexpr DWORD kIoctlVideoQueryDisplayBrightness = 0x00230498;
 constexpr DWORD kIoctlVideoSetDisplayBrightness = 0x0023049C;
 
+struct DdcMonitorCache {
+  using FnGetCount = BOOL(WINAPI*)(HMONITOR, DWORD*);
+  using FnGetMons = BOOL(WINAPI*)(HMONITOR, DWORD, GgPhysicalMonitor*);
+  using FnGetBright = BOOL(WINAPI*)(HANDLE, DWORD*, DWORD*, DWORD*);
+  using FnSetBright = BOOL(WINAPI*)(HANDLE, DWORD);
+  using FnDestroy = BOOL(WINAPI*)(DWORD, GgPhysicalMonitor*);
+
+  std::mutex mtx;
+  HMODULE dxva = nullptr;
+  bool dxva_attempted = false;
+  FnGetCount pCount = nullptr;
+  FnGetMons pMons = nullptr;
+  FnGetBright pGet = nullptr;
+  FnSetBright pSet = nullptr;
+  FnDestroy pDestroy = nullptr;
+
+  HMONITOR mon = nullptr;
+  std::vector<GgPhysicalMonitor> phys;
+  DWORD min_b = 0;
+  DWORD max_b = 0;
+  bool has_last_set = false;
+  uint8_t last_set_percent = 100;
+  ULONGLONG last_set_tick_ms = 0;
+  std::unordered_map<uintptr_t, ULONGLONG> unsupported_until;
+
+  static uint8_t to_percent(DWORD val, DWORD min_val, DWORD max_val) noexcept {
+    if (max_val <= min_val) return 100;
+    const DWORD bounded = (std::max)(min_val, (std::min)(max_val, val));
+    const double ratio = static_cast<double>(bounded - min_val) / static_cast<double>(max_val - min_val);
+    return static_cast<uint8_t>((std::max)(0, (std::min)(100, static_cast<int>(std::lround(ratio * 100.0)))));
+  }
+
+  static DWORD to_hardware_value(uint8_t percent, DWORD min_val, DWORD max_val) noexcept {
+    if (max_val <= min_val) return min_val;
+    return min_val + static_cast<DWORD>(std::lround(
+        (static_cast<double>(percent) / 100.0) * static_cast<double>(max_val - min_val)));
+  }
+
+  bool ensure_dxva() noexcept {
+    if (!dxva_attempted) {
+      dxva_attempted = true;
+      dxva = LoadLibraryW(L"dxva2.dll");
+      if (dxva) {
+        pCount = reinterpret_cast<FnGetCount>(GetProcAddress(dxva, "GetNumberOfPhysicalMonitorsFromHMONITOR"));
+        pMons = reinterpret_cast<FnGetMons>(GetProcAddress(dxva, "GetPhysicalMonitorsFromHMONITOR"));
+        pGet = reinterpret_cast<FnGetBright>(GetProcAddress(dxva, "GetMonitorBrightness"));
+        pSet = reinterpret_cast<FnSetBright>(GetProcAddress(dxva, "SetMonitorBrightness"));
+        pDestroy = reinterpret_cast<FnDestroy>(GetProcAddress(dxva, "DestroyPhysicalMonitors"));
+      }
+    }
+    return dxva != nullptr && pCount != nullptr && pMons != nullptr && pDestroy != nullptr;
+  }
+
+  void reset_monitors() noexcept {
+    if (!phys.empty() && pDestroy != nullptr) {
+      pDestroy(static_cast<DWORD>(phys.size()), phys.data());
+    }
+    phys.clear();
+    mon = nullptr;
+    min_b = 0;
+    max_b = 0;
+  }
+
+  bool open_for_monitor(HMONITOR target_mon, DWORD* out_cur_b) {
+    reset_monitors();
+    if (!target_mon || !ensure_dxva() || !pGet) return false;
+    DWORD num = 0;
+    if (!pCount(target_mon, &num) || num == 0) return false;
+    std::vector<GgPhysicalMonitor> next_phys(num);
+    if (!pMons(target_mon, num, next_phys.data())) return false;
+
+    DWORD next_min = 0, cur_b = 0, next_max = 0;
+    if (!pGet(next_phys[0].hPhysicalMonitor, &next_min, &cur_b, &next_max) || next_max <= next_min) {
+      pDestroy(num, next_phys.data());
+      return false;
+    }
+
+    mon = target_mon;
+    phys = std::move(next_phys);
+    min_b = next_min;
+    max_b = next_max;
+    if (out_cur_b) *out_cur_b = cur_b;
+    return true;
+  }
+
+  void query(uint8_t& out_supported, uint8_t& out_percent) {
+    std::lock_guard<std::mutex> lock(mtx);
+    HMONITOR target_mon = MonitorFromPoint(POINT{0, 0}, MONITOR_DEFAULTTOPRIMARY);
+    if (!target_mon) return;
+    const uintptr_t mon_key = reinterpret_cast<uintptr_t>(target_mon);
+    const ULONGLONG now_ms = GetTickCount64();
+
+    // Avoid contending on the I2C/DDC bus right after a slider adjustment.
+    if (has_last_set && mon == target_mon && !phys.empty() && max_b > min_b &&
+        (now_ms - last_set_tick_ms) < 2500ULL) {
+      out_supported = 1;
+      out_percent = last_set_percent;
+      return;
+    }
+
+    if (!ensure_dxva() || !pGet) return;
+
+    if (mon == target_mon && !phys.empty() && max_b > min_b) {
+      DWORD next_min = min_b, cur_b = 0, next_max = max_b;
+      if (pGet(phys[0].hPhysicalMonitor, &next_min, &cur_b, &next_max) && next_max > next_min) {
+        min_b = next_min;
+        max_b = next_max;
+        out_supported = 1;
+        out_percent = to_percent(cur_b, min_b, max_b);
+        return;
+      }
+      reset_monitors();
+    }
+
+    auto it = unsupported_until.find(mon_key);
+    if (it != unsupported_until.end() && now_ms < it->second) {
+      return;
+    }
+
+    DWORD cur_b = 0;
+    if (open_for_monitor(target_mon, &cur_b)) {
+      out_supported = 1;
+      out_percent = to_percent(cur_b, min_b, max_b);
+      unsupported_until.erase(mon_key);
+      return;
+    }
+
+    unsupported_until[mon_key] = now_ms + 30000ULL;
+  }
+
+  bool set(uint8_t clamped) {
+    std::lock_guard<std::mutex> lock(mtx);
+    HMONITOR target_mon = MonitorFromPoint(POINT{0, 0}, MONITOR_DEFAULTTOPRIMARY);
+    if (!target_mon || !ensure_dxva() || !pSet) return false;
+
+    const bool was_warm = (mon == target_mon && !phys.empty() && max_b > min_b);
+    DWORD cur_b = 0;
+    if (!was_warm && !open_for_monitor(target_mon, &cur_b)) {
+      return false;
+    }
+
+    auto write_once_with_turnaround_retry = [&](DWORD target_val) -> bool {
+      if (pSet(phys[0].hPhysicalMonitor, target_val) != FALSE) {
+        return true;
+      }
+      // Some DDC/CI monitors reject a SetVCP immediately after GetVCP (0xC0262582).
+      Sleep(30);
+      return pSet(phys[0].hPhysicalMonitor, target_val) != FALSE;
+    };
+
+    DWORD target_val = to_hardware_value(clamped, min_b, max_b);
+    bool ok = write_once_with_turnaround_retry(target_val);
+
+    if (!ok && was_warm) {
+      if (open_for_monitor(target_mon, &cur_b)) {
+        target_val = to_hardware_value(clamped, min_b, max_b);
+        ok = write_once_with_turnaround_retry(target_val);
+      }
+    }
+
+    if (ok) {
+      has_last_set = true;
+      last_set_percent = clamped;
+      last_set_tick_ms = GetTickCount64();
+      unsupported_until.erase(reinterpret_cast<uintptr_t>(target_mon));
+    }
+    return ok;
+  }
+};
+
+DdcMonitorCache& ddc_cache() {
+  // Intentionally leaked process-lifetime handle cache to avoid loader-lock cleanup on exit.
+  static DdcMonitorCache* instance = new DdcMonitorCache();
+  return *instance;
+}
+
 std::string json_escape(std::string_view in) {
   std::string out;
   out.reserve(in.size() + 8);
@@ -596,57 +772,8 @@ void query_display_brightness(uint8_t& out_supported, uint8_t& out_percent) {
     }
   }
 
-  // 2. Fallback to DDC/CI via dxva2.dll with negative-cache per HMONITOR so unsupported desktop monitors never stall.
-  static std::mutex s_ddc_mtx;
-  static std::unordered_map<uintptr_t, ULONGLONG> s_unsupported_until;
-
-  HMONITOR mon = MonitorFromPoint(POINT{0, 0}, MONITOR_DEFAULTTOPRIMARY);
-  if (!mon) return;
-  const uintptr_t mon_key = reinterpret_cast<uintptr_t>(mon);
-  const ULONGLONG now_ms = GetTickCount64();
-  {
-    std::lock_guard<std::mutex> lock(s_ddc_mtx);
-    auto it = s_unsupported_until.find(mon_key);
-    if (it != s_unsupported_until.end() && now_ms < it->second) {
-      return;
-    }
-  }
-
-  HMODULE dxva = LoadLibraryW(L"dxva2.dll");
-  if (!dxva) return;
-
-  using FnGetCount = BOOL(WINAPI*)(HMONITOR, DWORD*);
-  using FnGetMons = BOOL(WINAPI*)(HMONITOR, DWORD, GgPhysicalMonitor*);
-  using FnGetBright = BOOL(WINAPI*)(HANDLE, DWORD*, DWORD*, DWORD*);
-  using FnDestroy = BOOL(WINAPI*)(DWORD, GgPhysicalMonitor*);
-
-  auto pCount = reinterpret_cast<FnGetCount>(GetProcAddress(dxva, "GetNumberOfPhysicalMonitorsFromHMONITOR"));
-  auto pMons = reinterpret_cast<FnGetMons>(GetProcAddress(dxva, "GetPhysicalMonitorsFromHMONITOR"));
-  auto pGet = reinterpret_cast<FnGetBright>(GetProcAddress(dxva, "GetMonitorBrightness"));
-  auto pDestroy = reinterpret_cast<FnDestroy>(GetProcAddress(dxva, "DestroyPhysicalMonitors"));
-
-  if (pCount && pMons && pGet && pDestroy) {
-    DWORD num = 0;
-    if (pCount(mon, &num) && num > 0) {
-      std::vector<GgPhysicalMonitor> phys(num);
-      if (pMons(mon, num, phys.data())) {
-        DWORD min_b = 0, cur_b = 0, max_b = 0;
-        if (pGet(phys[0].hPhysicalMonitor, &min_b, &cur_b, &max_b) && max_b > min_b) {
-          const double ratio = static_cast<double>(cur_b - min_b) / static_cast<double>(max_b - min_b);
-          out_supported = 1;
-          out_percent = static_cast<uint8_t>(
-              (std::max)(0, (std::min)(100, static_cast<int>(std::lround(ratio * 100.0)))));
-        }
-        pDestroy(num, phys.data());
-      }
-    }
-  }
-  FreeLibrary(dxva);
-
-  if (out_supported == 0) {
-    std::lock_guard<std::mutex> lock(s_ddc_mtx);
-    s_unsupported_until[mon_key] = now_ms + 30000ULL;
-  }
+  // 2. Cached DDC/CI physical monitor brightness via dxva2.dll (avoids per-call handle open/GetVCP overhead).
+  ddc_cache().query(out_supported, out_percent);
 }
 
 uint8_t query_nearby_share_mode() noexcept {
@@ -1027,46 +1154,10 @@ GgResult gg_set_display_brightness(uint8_t percent) {
     }
   }
 
-  HMONITOR mon = MonitorFromPoint(POINT{0, 0}, MONITOR_DEFAULTTOPRIMARY);
-  if (!mon) {
-    return gg::err_result(ERROR_NOT_SUPPORTED, "no primary monitor for brightness");
+  if (ddc_cache().set(clamped)) {
+    return gg::ok_result();
   }
-  HMODULE dxva = LoadLibraryW(L"dxva2.dll");
-  if (!dxva) {
-    return gg::err_result(ERROR_NOT_SUPPORTED, "dxva2.dll unavailable");
-  }
-
-  using FnGetCount = BOOL(WINAPI*)(HMONITOR, DWORD*);
-  using FnGetMons = BOOL(WINAPI*)(HMONITOR, DWORD, GgPhysicalMonitor*);
-  using FnGetBright = BOOL(WINAPI*)(HANDLE, DWORD*, DWORD*, DWORD*);
-  using FnSetBright = BOOL(WINAPI*)(HANDLE, DWORD);
-  using FnDestroy = BOOL(WINAPI*)(DWORD, GgPhysicalMonitor*);
-
-  auto pCount = reinterpret_cast<FnGetCount>(GetProcAddress(dxva, "GetNumberOfPhysicalMonitorsFromHMONITOR"));
-  auto pMons = reinterpret_cast<FnGetMons>(GetProcAddress(dxva, "GetPhysicalMonitorsFromHMONITOR"));
-  auto pGet = reinterpret_cast<FnGetBright>(GetProcAddress(dxva, "GetMonitorBrightness"));
-  auto pSet = reinterpret_cast<FnSetBright>(GetProcAddress(dxva, "SetMonitorBrightness"));
-  auto pDestroy = reinterpret_cast<FnDestroy>(GetProcAddress(dxva, "DestroyPhysicalMonitors"));
-
-  bool ok = false;
-  if (pCount && pMons && pGet && pSet && pDestroy) {
-    DWORD num = 0;
-    if (pCount(mon, &num) && num > 0) {
-      std::vector<GgPhysicalMonitor> phys(num);
-      if (pMons(mon, num, phys.data())) {
-        DWORD min_b = 0, cur_b = 0, max_b = 0;
-        if (pGet(phys[0].hPhysicalMonitor, &min_b, &cur_b, &max_b) && max_b > min_b) {
-          const DWORD target_val = min_b + static_cast<DWORD>(std::lround(
-              (static_cast<double>(clamped) / 100.0) * static_cast<double>(max_b - min_b)));
-          ok = (pSet(phys[0].hPhysicalMonitor, target_val) != FALSE);
-        }
-        pDestroy(num, phys.data());
-      }
-    }
-  }
-  FreeLibrary(dxva);
-  return ok ? gg::ok_result()
-            : gg::err_result(ERROR_NOT_SUPPORTED, "display does not support brightness control");
+  return gg::err_result(ERROR_NOT_SUPPORTED, "display does not support brightness control");
 }
 
 GgResult gg_media_control(uint32_t action) {
