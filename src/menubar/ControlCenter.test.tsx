@@ -442,4 +442,114 @@ describe("ControlCenter floating Liquid Glass layout", () => {
     });
     expect(getByRole("menuitem", { name: "Documents" })).toBeTruthy();
   });
+
+  it("anchors jelly spring transformOrigin on menus and popovers and holds initial state until openReady", () => {
+    const settings = useAppearanceStore.getState().toShellSettingsDto();
+    const menus = buildMenuBarMenus({
+      frontWindow: null,
+      allWindows: [],
+      recentItems: [],
+      status: sampleStatus(),
+      themePreference: "dark",
+    });
+    const appleMenu = menus.find((m) => m.key === "apple")!;
+
+    const { container, rerender } = render(
+      <div className="gg-theme-dark">
+        <MacMenuPanel
+          menu={appleMenu}
+          allMenus={menus}
+          slider={0.5}
+          theme="dark"
+          reduceTransparency={false}
+          reduceMotion={false}
+          glassBackdropMode="native-transparent"
+          openReady={false}
+          originXNorm={0.22}
+          altHeld={false}
+          onAction={vi.fn()}
+          onDismiss={vi.fn()}
+        />
+      </div>
+    );
+
+    const slot = container.querySelector<HTMLElement>(".gg-menu-panel-slot");
+    expect(slot).toBeTruthy();
+    expect(slot?.style.transformOrigin).toBe("22% 0%");
+    expect(slot?.style.opacity).toBe("0");
+    expect(slot?.style.transform).toContain("scaleX(0.84)");
+
+    rerender(
+      <div className="gg-theme-dark">
+        <MacMenuPanel
+          menu={appleMenu}
+          allMenus={menus}
+          slider={0.5}
+          theme="dark"
+          reduceTransparency={false}
+          reduceMotion={false}
+          glassBackdropMode="native-transparent"
+          openReady={true}
+          closing={true}
+          originXNorm={0.22}
+          altHeld={false}
+          onAction={vi.fn()}
+          onDismiss={vi.fn()}
+        />
+      </div>
+    );
+    const closingSlot = container.querySelector<HTMLElement>(".gg-menu-panel-slot");
+    expect(closingSlot?.style.pointerEvents).toBe("none");
+
+    rerender(
+      <div className="gg-theme-dark">
+        <MenuBarStatusPopover
+          kind="control-center"
+          slider={0.5}
+          theme="dark"
+          reduceTransparency={false}
+          reduceMotion={false}
+          glassBackdropMode="native-transparent"
+          openReady={false}
+          originXNorm={0.88}
+          status={sampleStatus()}
+          settings={settings}
+          onVolumeChange={vi.fn()}
+          onUpdateShellSettings={vi.fn()}
+          onOpenSystemAction={vi.fn()}
+          onOpenMenuBarSettings={vi.fn()}
+        />
+      </div>
+    );
+
+    const ccShell = container.querySelector<HTMLElement>(".gg-popover-shell--cc");
+    expect(ccShell).toBeTruthy();
+    expect(ccShell?.style.transformOrigin).toBe("88% 0%");
+    expect(ccShell?.style.opacity).toBe("0");
+    expect(ccShell?.style.transform).toContain("scaleX(0.8)");
+
+    rerender(
+      <div className="gg-theme-dark">
+        <MenuBarStatusPopover
+          kind="control-center"
+          slider={0.5}
+          theme="dark"
+          reduceTransparency={false}
+          reduceMotion={false}
+          glassBackdropMode="native-transparent"
+          openReady={true}
+          closing={true}
+          originXNorm={0.88}
+          status={sampleStatus()}
+          settings={settings}
+          onVolumeChange={vi.fn()}
+          onUpdateShellSettings={vi.fn()}
+          onOpenSystemAction={vi.fn()}
+          onOpenMenuBarSettings={vi.fn()}
+        />
+      </div>
+    );
+    const closingCcShell = container.querySelector<HTMLElement>(".gg-popover-shell--cc");
+    expect(closingCcShell?.style.pointerEvents).toBe("none");
+  });
 });

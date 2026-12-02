@@ -59,6 +59,33 @@ export interface BackdropBlurSpec {
   saturation: number;
 }
 
+export interface PopoverOpenAnimSpec {
+  springEnabled: boolean;
+  originXNorm: number;
+  originYNorm: number;
+  initialScaleX: number;
+  initialScaleY: number;
+  initialOffsetYPx: number;
+  stiffnessX: number;
+  dampingX: number;
+  massX: number;
+  stiffnessY: number;
+  dampingY: number;
+  massY: number;
+  opacityDurationSec: number;
+}
+
+export interface PopoverCloseAnimSpec {
+  scaleEnabled: boolean;
+  originXNorm: number;
+  originYNorm: number;
+  targetScaleX: number;
+  targetScaleY: number;
+  targetOffsetYPx: number;
+  durationSec: number;
+  opacityDurationSec: number;
+}
+
 export interface BackdropBlurRectsSpec {
   enabled: boolean;
   rects: RegionRect[];
@@ -516,8 +543,8 @@ export interface NativeBridge {
   onGameDockOverlayChanged(cb: (active: boolean) => void): Promise<() => void>;
   openDockContextMenuPopover(payload: DockContextMenuPayload): Promise<void>;
   getPendingDockMenuPayload(): Promise<DockContextMenuPayload | null>;
-  closePopoverWindow(): Promise<void>;
-  revealPopoverWindow(seq: number): Promise<void>;
+  closePopoverWindow(expectedSeq?: number): Promise<void>;
+  revealPopoverWindow(seq: number, openAnim?: PopoverOpenAnimSpec): Promise<void>;
   dispatchDockMenuAction(action: DockMenuActionEvent): Promise<void>;
   onDockContextMenuPayload(cb: (payload: DockContextMenuPayload) => void): Promise<() => void>;
   onDockMenuAction(cb: (action: DockMenuActionEvent) => void): Promise<() => void>;
@@ -553,8 +580,12 @@ export interface NativeBridge {
   onMenuOutsideClick(cb: (ev: OutsideClickEvent) => void): Promise<() => void>;
   openShellPopover(payload: ShellPopoverPayload): Promise<ShellPopoverHostRect>;
   getPendingShellPopover(): Promise<ShellPopoverPayload | null>;
-  closeShellPopover(): Promise<void>;
+  beginCloseShellPopover(seq?: number, closeAnim?: PopoverCloseAnimSpec): Promise<void>;
+  requestCloseShellPopover(): Promise<void>;
+  closeShellPopover(expectedSeq?: number): Promise<void>;
   onShellPopoverPayload(cb: (payload: ShellPopoverPayload) => void): Promise<() => void>;
+  onShellPopoverCloseRequest(cb: () => void): Promise<() => void>;
+  onShellPopoverClosing(cb: () => void): Promise<() => void>;
   onShellPopoverClosed(cb: () => void): Promise<() => void>;
   openSettingsWindow(pane?: SettingsPaneId): Promise<void>;
   onSettingsPaneChange(cb: (pane: SettingsPaneId) => void): Promise<() => void>;

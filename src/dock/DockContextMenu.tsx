@@ -1,9 +1,15 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Check, ChevronRight } from "lucide-react";
-import { motion } from "motion/react";
+import { AnimatePresence, motion } from "motion/react";
 import type { ResolvedTheme } from "../design/glass.tokens";
 import { MENUBAR_METRICS } from "../design/menubar.tokens";
-import { MOTION_TIMINGS } from "../design/motion.tokens";
+import {
+  buildJellyCloseTransition,
+  buildJellyOpenTransition,
+  MOTION_SPRINGS,
+  MOTION_TIMINGS,
+} from "../design/motion.tokens";
+import { getUntransformedViewportRect } from "../menubar/menuGeometry";
 import { translate, useI18n } from "../shared/i18n";
 import { getNativeBridge } from "../shared/ipc/bridge";
 import type {
@@ -38,6 +44,8 @@ export interface DockContextMenuProps {
   theme: ResolvedTheme;
   reduceTransparency: boolean;
   reduceMotion: boolean;
+  openReady?: boolean;
+  closing?: boolean;
   backdrop?: ScreenBackdropSnapshot | null;
   positionMode?: "fixed" | "anchored";
   flipped?: boolean;
@@ -52,6 +60,8 @@ export function DockContextMenu({
   theme,
   reduceTransparency,
   reduceMotion,
+  openReady = true,
+  closing = false,
   backdrop,
   positionMode = "anchored",
   flipped,
@@ -365,7 +375,7 @@ export function DockContextMenu({
     const out: DockMenuPanelRect[] = [];
     for (const el of [mainPanelRef.current, subPanelRef.current]) {
       if (!el) continue;
-      const r = el.getBoundingClientRect();
+      const r = getUntransformedViewportRect(el);
       if (r.width > 0 && r.height > 0) {
         out.push({
           left: r.left,
@@ -426,22 +436,78 @@ export function DockContextMenu({
         typeof window !== "undefined" &&
         payload.anchorScreenX > window.innerWidth - 360));
 
+  const dockOrigin =
+    payload.position === "left"
+      ? "0% 50%"
+      : payload.position === "right"
+        ? "100% 50%"
+        : "50% 100%";
+  const dockInitial = reduceMotion
+    ? { opacity: 0 }
+    : payload.position === "left"
+      ? {
+          opacity: 0,
+          scaleX: MOTION_TIMINGS.menu.initialScaleX,
+          scaleY: MOTION_TIMINGS.menu.initialScaleY,
+          x: -6,
+        }
+      : payload.position === "right"
+        ? {
+            opacity: 0,
+            scaleX: MOTION_TIMINGS.menu.initialScaleX,
+            scaleY: MOTION_TIMINGS.menu.initialScaleY,
+            x: 6,
+          }
+        : {
+            opacity: 0,
+            scaleX: MOTION_TIMINGS.menu.initialScaleX,
+            scaleY: MOTION_TIMINGS.menu.initialScaleY,
+            y: 6,
+          };
+  const dockTarget = reduceMotion
+    ? { opacity: 1 }
+    : { opacity: 1, scaleX: 1, scaleY: 1, x: 0, y: 0 };
+  const dockExit = reduceMotion
+    ? { opacity: 0 }
+    : payload.position === "left"
+      ? {
+          opacity: 0,
+          scaleX: MOTION_TIMINGS.menu.closeScaleX,
+          scaleY: MOTION_TIMINGS.menu.closeScaleY,
+          x: -7,
+        }
+      : payload.position === "right"
+        ? {
+            opacity: 0,
+            scaleX: MOTION_TIMINGS.menu.closeScaleX,
+            scaleY: MOTION_TIMINGS.menu.closeScaleY,
+            x: 7,
+          }
+        : {
+            opacity: 0,
+            scaleX: MOTION_TIMINGS.menu.closeScaleX,
+            scaleY: MOTION_TIMINGS.menu.closeScaleY,
+            y: 7,
+          };
+  const closeTransition = buildJellyCloseTransition("menu", reduceMotion);
+
   return (
     <div
       ref={rootRef}
       className="gg-dock-menu-anchor"
-      style={computeAnchoredStyle()}
+      style={{
+        ...computeAnchoredStyle(),
+        ...(closing ? { pointerEvents: "none" } : {}),
+      }}
       data-dock-menu=""
     >
       <motion.div
         className="gg-dock-menu-wrap"
-        initial={reduceMotion ? { opacity: 0 } : { opacity: 0, scale: 0.985, y: 4 }}
-        animate={{ opacity: 1, scale: 1, y: 0 }}
-        exit={{ opacity: 0, transition: { duration: MOTION_TIMINGS.menu.closeFadeDurationSec } }}
-        transition={{
-          duration: MOTION_TIMINGS.menu.openDurationSec,
-          ease: MOTION_TIMINGS.easings.macEaseOut,
-        }}
+        style={{ transformOrigin: dockOrigin }}
+        initial={dockInitial}
+        animate={closing ? dockExit : openReady ? dockTarget : dockInitial}
+        exit={{ ...dockExit, transition: closeTransition }}
+        transition={closing ? closeTransition : buildJellyOpenTransition("menu", reduceMotion)}
         onAnimationComplete={reportPanelRects}
       >
         <div
@@ -519,65 +585,100 @@ export function DockContextMenu({
             </GlassBackdropCard>
           </div>
 
-          {submenuOpen ? (
-            <motion.div
-              className="gg-dock-submenu"
-              initial={reduceMotion ? { opacity: 0 } : { opacity: 0, scale: 0.985, x: isFlipped ? 4 : -4 }}
-              animate={{ opacity: 1, scale: 1, x: 0 }}
-              transition={{
-                duration: MOTION_TIMINGS.menu.openDurationSec,
-                ease: MOTION_TIMINGS.easings.macEaseOut,
-              }}
-              onAnimationComplete={reportPanelRects}
-              onMouseEnter={() => {
-                if (submenuTimerRef.current !== null) window.clearTimeout(submenuTimerRef.current);
-              }}
-            >
-              <div ref={subPanelRef} style={{ borderRadius: MENUBAR_METRICS.menuRadius }}>
-                <GlassBackdropCard
-                  backdrop={backdrop}
-                  slider={slider}
-                  theme={theme}
-                  reduceTransparency={reduceTransparency}
-                  kind="menu"
-                  width={196}
-                  borderRadius={MENUBAR_METRICS.menuRadius}
-                  padding={MENUBAR_METRICS.menuPadding}
-                >
-                <div className="gg-menu-list" role="menu" aria-label={t("dock.menu.options")}>
-                  {optionSubRows.map((sub) => {
-                    const active = !sub.disabled && submenuHighlightId === sub.id;
-                    const blinking = blinkingId === sub.id;
-                    return (
-                      <button
-                        key={sub.id}
-                        type="button"
-                        role="menuitemcheckbox"
-                        aria-checked={sub.checked}
-                        disabled={sub.disabled}
-                        className={`gg-menu-row ${active ? "is-active" : ""} ${
-                          blinking ? "is-blinking" : ""
-                        } ${sub.disabled ? "is-disabled" : ""}`}
-                        onMouseEnter={() => {
-                          if (!sub.disabled) setSubmenuHighlightId(sub.id);
-                        }}
-                        onMouseLeave={() => {
-                          setSubmenuHighlightId((prev) => (prev === sub.id ? null : prev));
-                        }}
-                        onClick={() => triggerRowAction(sub)}
-                      >
-                        <span className="gg-menu-glyph-col" aria-hidden="true">
-                          {sub.checked ? <Check size={12} strokeWidth={2.3} /> : null}
-                        </span>
-                        <span className="gg-menu-label">{sub.label}</span>
-                      </button>
-                    );
-                  })}
+          <AnimatePresence>
+            {!closing && submenuOpen ? (
+              <motion.div
+                key="dock-options-submenu"
+                className="gg-dock-submenu"
+                style={{ transformOrigin: isFlipped ? "100% 20%" : "0% 20%" }}
+                initial={
+                  reduceMotion
+                    ? { opacity: 0 }
+                    : {
+                        opacity: 0,
+                        scaleX: MOTION_TIMINGS.menu.submenuInitialScaleX,
+                        scaleY: MOTION_TIMINGS.menu.submenuInitialScaleY,
+                        x: isFlipped
+                          ? MOTION_TIMINGS.menu.submenuOffsetX
+                          : -MOTION_TIMINGS.menu.submenuOffsetX,
+                      }
+                }
+                animate={reduceMotion ? { opacity: 1 } : { opacity: 1, scaleX: 1, scaleY: 1, x: 0 }}
+                exit={{
+                  ...(reduceMotion
+                    ? { opacity: 0 }
+                    : {
+                        opacity: 0,
+                        scaleX: MOTION_TIMINGS.menu.submenuInitialScaleX,
+                        scaleY: MOTION_TIMINGS.menu.submenuInitialScaleY,
+                        x: isFlipped
+                          ? MOTION_TIMINGS.menu.submenuOffsetX
+                          : -MOTION_TIMINGS.menu.submenuOffsetX,
+                      }),
+                  transition: buildJellyCloseTransition("submenu", reduceMotion),
+                }}
+                transition={
+                  reduceMotion
+                    ? { duration: 0.08, ease: "easeOut" }
+                    : {
+                        ...MOTION_SPRINGS.submenuAppear,
+                        opacity: {
+                          duration: MOTION_TIMINGS.menu.openDurationSec,
+                          ease: MOTION_TIMINGS.easings.macEaseOut,
+                        },
+                      }
+                }
+                onAnimationComplete={reportPanelRects}
+                onMouseEnter={() => {
+                  if (submenuTimerRef.current !== null) window.clearTimeout(submenuTimerRef.current);
+                }}
+              >
+                <div ref={subPanelRef} style={{ borderRadius: MENUBAR_METRICS.menuRadius }}>
+                  <GlassBackdropCard
+                    backdrop={backdrop}
+                    slider={slider}
+                    theme={theme}
+                    reduceTransparency={reduceTransparency}
+                    kind="menu"
+                    width={196}
+                    borderRadius={MENUBAR_METRICS.menuRadius}
+                    padding={MENUBAR_METRICS.menuPadding}
+                  >
+                  <div className="gg-menu-list" role="menu" aria-label={t("dock.menu.options")}>
+                    {optionSubRows.map((sub) => {
+                      const active = !sub.disabled && submenuHighlightId === sub.id;
+                      const blinking = blinkingId === sub.id;
+                      return (
+                        <button
+                          key={sub.id}
+                          type="button"
+                          role="menuitemcheckbox"
+                          aria-checked={sub.checked}
+                          disabled={sub.disabled}
+                          className={`gg-menu-row ${active ? "is-active" : ""} ${
+                            blinking ? "is-blinking" : ""
+                          } ${sub.disabled ? "is-disabled" : ""}`}
+                          onMouseEnter={() => {
+                            if (!sub.disabled) setSubmenuHighlightId(sub.id);
+                          }}
+                          onMouseLeave={() => {
+                            setSubmenuHighlightId((prev) => (prev === sub.id ? null : prev));
+                          }}
+                          onClick={() => triggerRowAction(sub)}
+                        >
+                          <span className="gg-menu-glyph-col" aria-hidden="true">
+                            {sub.checked ? <Check size={12} strokeWidth={2.3} /> : null}
+                          </span>
+                          <span className="gg-menu-label">{sub.label}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                  </GlassBackdropCard>
                 </div>
-                </GlassBackdropCard>
-              </div>
-            </motion.div>
-          ) : null}
+              </motion.div>
+            ) : null}
+          </AnimatePresence>
         </div>
       </motion.div>
     </div>

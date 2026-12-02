@@ -8,6 +8,7 @@ import {
   type CSSProperties,
 } from "react";
 import { createPortal } from "react-dom";
+import { AnimatePresence } from "motion/react";
 import {
   DOCK_METRICS,
   computeDockMagnificationArchLift,
@@ -2838,17 +2839,22 @@ export function DockBar({
         : null}
 
       {/* Sandbox Context Menu Portal (in Native mode rendered via reusable Popover Tauri window) */}
-      {activeMenu && typeof document !== "undefined"
+      {typeof document !== "undefined"
         ? createPortal(
-            <DockContextMenu
-              payload={activeMenu}
-              slider={slider}
-              theme={theme}
-              reduceTransparency={reduceTransparency}
-              reduceMotion={reduceMotion}
-              onAction={onMenuAction}
-              onDismiss={onDismissMenu}
-            />,
+            <AnimatePresence>
+              {activeMenu ? (
+                <DockContextMenu
+                  key={`dock-ctx-${activeMenu.slotId}`}
+                  payload={activeMenu}
+                  slider={slider}
+                  theme={theme}
+                  reduceTransparency={reduceTransparency}
+                  reduceMotion={reduceMotion}
+                  onAction={onMenuAction}
+                  onDismiss={onDismissMenu}
+                />
+              ) : null}
+            </AnimatePresence>,
             shellRef.current?.closest(".gg-sandbox-page") ?? document.body
           )
         : null}

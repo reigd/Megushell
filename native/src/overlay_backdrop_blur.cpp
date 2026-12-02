@@ -37,6 +37,8 @@ constexpr wchar_t kBlurCompanionClassName[] = L"GGShellBackdropBlurWnd";
 constexpr UINT WM_GG_BLUR_SYNC = WM_APP + 310;
 constexpr UINT WM_GG_BLUR_DESTROY = WM_APP + 311;
 constexpr UINT WM_GG_BLUR_QUIT = WM_APP + 312;
+constexpr UINT WM_GG_BLUR_OPEN_ANIM = WM_APP + 313;
+constexpr UINT WM_GG_BLUR_CLOSE_ANIM = WM_APP + 314;
 constexpr UINT_PTR kBlurRefreshTimerId = 0x4742;
 constexpr UINT kActiveIntervalMs = 16;   // ~60 Hz during cursor/window activity
 constexpr UINT kIdleIntervalMs = 120;    // ~8 Hz when desktop is idle
@@ -282,6 +284,16 @@ struct BlurCompanionEntry {
   std::vector<HWND> last_excluded;
 };
 
+struct PendingOpenAnim {
+  bool has_anim = false;
+  GgBackdropOpenAnim anim{};
+};
+
+struct PendingCloseAnim {
+  bool has_anim = false;
+  GgBackdropCloseAnim anim{};
+};
+
 struct BackdropBlurRuntime {
   std::mutex mtx;
   std::condition_variable ready_cv;
@@ -296,8 +308,14 @@ struct BackdropBlurRuntime {
   std::unordered_map<HWND, DesiredBlurSpec> desired_specs;
   std::unordered_map<HWND, AppliedBlurSnapshot> applied_snapshots;
   std::unordered_map<HWND, BlurCompanionEntry> companions;
+  std::unordered_map<HWND, PendingOpenAnim> pending_open_anims;
+  std::unordered_map<HWND, PendingCloseAnim> pending_close_anims;
   uint64_t requested_sync_gen = 0;
   uint64_t completed_sync_gen = 0;
+  uint64_t requested_anim_gen = 0;
+  uint64_t completed_anim_gen = 0;
+  uint64_t requested_close_anim_gen = 0;
+  uint64_t completed_close_anim_gen = 0;
   std::atomic<bool> sync_msg_queued{false};
   std::atomic<ULONGLONG> last_activity_ms{0};
   UINT current_timer_ms = 0;
@@ -396,7 +414,7 @@ void compute_companion_alloc_bounds(
     int32_t& out_aw,
     int32_t& out_ah) noexcept {
   if (multi_rect) {
-    const int32_t pad = 28;
+    const int32_t pad = (std::max)(48, (std::max)(bbox_w, bbox_h) / 14);
     const int32_t desired_w = dxgi_mode ? (std::max)(bbox_w + pad * 2, 480) : (bbox_w + pad * 2);
     const int32_t desired_h = dxgi_mode ? (std::max)(bbox_h + pad * 2, 680) : (bbox_h + pad * 2);
     const POINT center_pt{bbox_x + bbox_w / 2, bbox_y + bbox_h / 2};
@@ -629,6 +647,9 @@ void refresh_magnifier_source(BlurCompanionEntry& comp, const std::vector<HWND>&
 void hide_companion(BlurCompanionEntry& comp) {
   if (comp.blur_hwnd && IsWindow(comp.blur_hwnd) && IsWindowVisible(comp.blur_hwnd)) {
     ShowWindow(comp.blur_hwnd, SW_HIDE);
+  }
+  if (comp.root_visual) {
+    comp.root_visual.Opacity(1.0f);
   }
   comp.active = false;
   comp.d3d_clean_captured = false;
@@ -989,14 +1010,38 @@ void process_sync_on_worker(BackdropBlurRuntime& rt) {
              ? (comp.d3d_target.impl != nullptr)
              : (comp.mag_hwnd && IsWindow(comp.mag_hwnd) && comp.target && comp.root_visual));
 
+    const int32_t reuse_margin = (spec.multi_rect && comp.uses_d3d11) ? 24 : 0;
     bool alloc_moved = false;
     bool fits_alloc =
         has_live_surface &&
         bbox_l >= comp.alloc_x && bbox_t >= comp.alloc_y &&
         bbox_r <= comp.alloc_x + comp.alloc_w &&
         bbox_b <= comp.alloc_y + comp.alloc_h;
+    if (fits_alloc && reuse_margin > 0) {
+      const POINT cpt{bbox_l + bbox_w / 2, bbox_t + bbox_h / 2};
+      HMONITOR hmon = MonitorFromPoint(cpt, MONITOR_DEFAULTTONEAREST);
+      MONITORINFO mi{};
+      mi.cbSize = sizeof(mi);
+      if (hmon && GetMonitorInfoW(hmon, &mi)) {
+        const int32_t mon_l = static_cast<int32_t>(mi.rcMonitor.left);
+        const int32_t mon_t = static_cast<int32_t>(mi.rcMonitor.top);
+        const int32_t mon_r = static_cast<int32_t>(mi.rcMonitor.right);
+        const int32_t mon_b = static_cast<int32_t>(mi.rcMonitor.bottom);
+        const int32_t req_l = (std::min)(reuse_margin, (std::max)(0, bbox_l - mon_l));
+        const int32_t req_t = (std::min)(reuse_margin, (std::max)(0, bbox_t - mon_t));
+        const int32_t req_r = (std::min)(reuse_margin, (std::max)(0, mon_r - bbox_r));
+        const int32_t req_b = (std::min)(reuse_margin, (std::max)(0, mon_b - bbox_b));
+        if ((bbox_l - comp.alloc_x) < req_l ||
+            (bbox_t - comp.alloc_y) < req_t ||
+            (comp.alloc_x + comp.alloc_w - bbox_r) < req_r ||
+            (comp.alloc_y + comp.alloc_h - bbox_b) < req_b) {
+          fits_alloc = false;
+        }
+      }
+    }
     if (!fits_alloc && has_live_surface && comp.uses_d3d11 && spec.multi_rect &&
-        bbox_w <= comp.alloc_w && bbox_h <= comp.alloc_h) {
+        bbox_w + reuse_margin * 2 <= comp.alloc_w &&
+        bbox_h + reuse_margin * 2 <= comp.alloc_h) {
       // Reuse existing DXGI swapchain & HWND across menu switches by translating alloc_x/alloc_y.
       int32_t new_ax = bbox_l - (comp.alloc_w - bbox_w) / 2;
       int32_t new_ay = bbox_t - (comp.alloc_h - bbox_h) / 2;
@@ -1077,7 +1122,13 @@ void process_sync_on_worker(BackdropBlurRuntime& rt) {
 
         const bool need_show = was_inactive || !IsWindowVisible(comp.blur_hwnd);
         if (spec.multi_rect && need_show) {
-          rt.liquid_d3d.play_open_animation(comp.d3d_target, 0.11f);
+          DWORD owner_cloaked = 0;
+          DwmGetWindowAttribute(owner, DWMWA_CLOAKED, &owner_cloaked, sizeof(owner_cloaked));
+          if (owner_cloaked != 0) {
+            rt.liquid_d3d.park_hidden_for_open(comp.d3d_target);
+          } else {
+            rt.liquid_d3d.play_open_animation(comp.d3d_target, 0.0f);
+          }
         }
         if (need_show || alloc_moved) {
           SetWindowPos(
@@ -1223,6 +1274,15 @@ void process_sync_on_worker(BackdropBlurRuntime& rt) {
     comp.active = true;
 
     const bool show_needed = was_inactive || !IsWindowVisible(comp.blur_hwnd);
+    if (comp.root_visual) {
+      if (spec.multi_rect && show_needed) {
+        DWORD owner_cloaked = 0;
+        DwmGetWindowAttribute(owner, DWMWA_CLOAKED, &owner_cloaked, sizeof(owner_cloaked));
+        comp.root_visual.Opacity(owner_cloaked != 0 ? 0.0f : 1.0f);
+      } else if (show_needed) {
+        comp.root_visual.Opacity(1.0f);
+      }
+    }
     if (show_needed) {
       // Show stationary full-span companion blur window directly behind owner_hwnd in Z-order.
       SetWindowPos(
@@ -1394,11 +1454,145 @@ void process_timer_on_worker(BackdropBlurRuntime& rt) {
   update_adaptive_timer_locked(rt);
 }
 
+void process_open_anim_on_worker(BackdropBlurRuntime& rt) {
+  uint64_t target_gen = 0;
+  std::unordered_map<HWND, PendingOpenAnim> anims_copy;
+  {
+    std::lock_guard<std::mutex> lk(rt.mtx);
+    anims_copy.swap(rt.pending_open_anims);
+    target_gen = rt.requested_anim_gen;
+  }
+
+  for (const auto& [owner, req] : anims_copy) {
+    auto it = rt.companions.find(owner);
+    if (it == rt.companions.end() || !it->second.active) continue;
+    auto& comp = it->second;
+
+    if (comp.uses_d3d11) {
+      if (!req.has_anim) {
+        rt.liquid_d3d.play_open_animation(comp.d3d_target, 0.0f);
+      } else {
+        const float ox = std::clamp(req.anim.origin_x_norm, 0.0f, 1.0f);
+        const float oy = std::clamp(req.anim.origin_y_norm, 0.0f, 1.0f);
+        gg::LiquidGlassOpenAnimParams params{};
+        params.spring_enabled = req.anim.spring_enabled != 0;
+        params.center_x = static_cast<float>(comp.applied_x - comp.alloc_x) +
+                          ox * static_cast<float>((std::max)(1, comp.applied_w));
+        params.center_y = static_cast<float>(comp.applied_y - comp.alloc_y) +
+                          oy * static_cast<float>((std::max)(1, comp.applied_h));
+        params.initial_scale_x = std::clamp(req.anim.initial_scale_x, 0.25f, 1.5f);
+        params.initial_scale_y = std::clamp(req.anim.initial_scale_y, 0.25f, 1.5f);
+        params.initial_offset_y_px = std::clamp(req.anim.initial_offset_y_px, -120.0f, 120.0f);
+        params.stiffness_x = std::clamp(req.anim.stiffness_x, 40.0f, 2000.0f);
+        params.damping_x = std::clamp(req.anim.damping_x, 2.0f, 200.0f);
+        params.mass_x = std::clamp(req.anim.mass_x, 0.1f, 10.0f);
+        params.stiffness_y = std::clamp(req.anim.stiffness_y, 40.0f, 2000.0f);
+        params.damping_y = std::clamp(req.anim.damping_y, 2.0f, 200.0f);
+        params.mass_y = std::clamp(req.anim.mass_y, 0.1f, 10.0f);
+        params.opacity_duration_sec = std::clamp(req.anim.opacity_duration_sec, 0.0f, 1.0f);
+        rt.liquid_d3d.play_jelly_open_animation(comp.d3d_target, params);
+      }
+    } else if (comp.root_visual) {
+      const float op_dur = req.has_anim ? std::clamp(req.anim.opacity_duration_sec, 0.0f, 1.0f) : 0.0f;
+      if (op_dur <= 0.005f || !rt.compositor) {
+        comp.root_visual.Opacity(1.0f);
+      } else {
+        try {
+          auto anim = rt.compositor.CreateScalarKeyFrameAnimation();
+          anim.InsertKeyFrame(0.0f, 0.0f);
+          anim.InsertKeyFrame(1.0f, 1.0f);
+          anim.Duration(wf::TimeSpan{static_cast<int64_t>(op_dur * 10000000.0f)});
+          comp.root_visual.Opacity(1.0f);
+          comp.root_visual.StartAnimation(L"Opacity", anim);
+        } catch (...) {
+          comp.root_visual.Opacity(1.0f);
+        }
+      }
+    }
+  }
+
+  {
+    std::lock_guard<std::mutex> lk(rt.mtx);
+    if (target_gen > rt.completed_anim_gen) {
+      rt.completed_anim_gen = target_gen;
+    }
+  }
+  rt.sync_cv.notify_all();
+}
+
+void process_close_anim_on_worker(BackdropBlurRuntime& rt) {
+  uint64_t target_gen = 0;
+  std::unordered_map<HWND, PendingCloseAnim> anims_copy;
+  {
+    std::lock_guard<std::mutex> lk(rt.mtx);
+    anims_copy.swap(rt.pending_close_anims);
+    target_gen = rt.requested_close_anim_gen;
+  }
+
+  for (const auto& [owner, req] : anims_copy) {
+    auto it = rt.companions.find(owner);
+    if (it == rt.companions.end() || !it->second.active) continue;
+    auto& comp = it->second;
+
+    if (comp.uses_d3d11) {
+      gg::LiquidGlassCloseAnimParams params{};
+      if (!req.has_anim) {
+        params.scale_enabled = false;
+        params.duration_sec = 0.08f;
+        params.opacity_duration_sec = 0.08f;
+      } else {
+        const float ox = std::clamp(req.anim.origin_x_norm, 0.0f, 1.0f);
+        const float oy = std::clamp(req.anim.origin_y_norm, 0.0f, 1.0f);
+        params.scale_enabled = req.anim.scale_enabled != 0;
+        params.center_x = static_cast<float>(comp.applied_x - comp.alloc_x) +
+                          ox * static_cast<float>((std::max)(1, comp.applied_w));
+        params.center_y = static_cast<float>(comp.applied_y - comp.alloc_y) +
+                          oy * static_cast<float>((std::max)(1, comp.applied_h));
+        params.target_scale_x = std::clamp(req.anim.target_scale_x, 0.25f, 1.5f);
+        params.target_scale_y = std::clamp(req.anim.target_scale_y, 0.25f, 1.5f);
+        params.target_offset_y_px = std::clamp(req.anim.target_offset_y_px, -120.0f, 120.0f);
+        params.duration_sec = std::clamp(req.anim.duration_sec, 0.0f, 1.0f);
+        params.opacity_duration_sec = std::clamp(req.anim.opacity_duration_sec, 0.0f, 1.0f);
+      }
+      rt.liquid_d3d.play_jelly_close_animation(comp.d3d_target, params);
+    } else if (comp.root_visual) {
+      const float op_dur = req.has_anim ? std::clamp(req.anim.opacity_duration_sec, 0.0f, 1.0f) : 0.08f;
+      if (op_dur <= 0.005f || !rt.compositor) {
+        comp.root_visual.Opacity(0.0f);
+      } else {
+        try {
+          auto anim = rt.compositor.CreateScalarKeyFrameAnimation();
+          anim.InsertKeyFrame(0.0f, 1.0f);
+          anim.InsertKeyFrame(1.0f, 0.0f);
+          anim.Duration(wf::TimeSpan{static_cast<int64_t>(op_dur * 10000000.0f)});
+          comp.root_visual.StartAnimation(L"Opacity", anim);
+        } catch (...) {
+          comp.root_visual.Opacity(0.0f);
+        }
+      }
+    }
+  }
+
+  {
+    std::lock_guard<std::mutex> lk(rt.mtx);
+    if (target_gen > rt.completed_close_anim_gen) {
+      rt.completed_close_anim_gen = target_gen;
+    }
+  }
+  rt.sync_cv.notify_all();
+}
+
 LRESULT CALLBACK blur_msg_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
   auto& rt = blur_rt();
   switch (msg) {
     case WM_GG_BLUR_SYNC:
       process_sync_on_worker(rt);
+      return 0;
+    case WM_GG_BLUR_OPEN_ANIM:
+      process_open_anim_on_worker(rt);
+      return 0;
+    case WM_GG_BLUR_CLOSE_ANIM:
+      process_close_anim_on_worker(rt);
       return 0;
     case WM_GG_BLUR_DESTROY: {
       HWND owner = reinterpret_cast<HWND>(wparam);
@@ -1406,6 +1600,8 @@ LRESULT CALLBACK blur_msg_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lp
         std::lock_guard<std::mutex> lk(rt.mtx);
         rt.desired_specs.erase(owner);
         rt.applied_snapshots.erase(owner);
+        rt.pending_open_anims.erase(owner);
+        rt.pending_close_anims.erase(owner);
       }
       auto it = rt.companions.find(owner);
       if (it != rt.companions.end()) {
@@ -1581,6 +1777,8 @@ void BackdropBlurRuntime::shutdown() {
     std::lock_guard<std::mutex> lk(mtx);
     stop_requested = true;
     desired_specs.clear();
+    pending_open_anims.clear();
+    pending_close_anims.clear();
     sync_msg_queued.store(false, std::memory_order_release);
     msg_target = msg_hwnd;
     msg_hwnd = nullptr;
@@ -1832,6 +2030,90 @@ GgResult gg_get_window_backdrop_blur_state(
   *out_width = snap_it->second.width;
   *out_height = snap_it->second.height;
   *out_sigma_px = snap_it->second.sigma_px;
+  return gg::ok_result();
+}
+
+GgResult gg_play_window_backdrop_open_animation(
+    intptr_t owner_hwnd_raw,
+    const GgBackdropOpenAnim* anim) {
+  HWND owner = reinterpret_cast<HWND>(owner_hwnd_raw);
+  if (!owner || !IsWindow(owner)) {
+    return gg::err_result(ERROR_INVALID_WINDOW_HANDLE, "invalid owner HWND");
+  }
+
+  auto& rt = blur_rt();
+  HWND msg_target = nullptr;
+  uint64_t wait_gen = 0;
+  bool should_wait = false;
+  {
+    std::lock_guard<std::mutex> lk(rt.mtx);
+    if (!rt.started || rt.stop_requested || rt.init_failed || !rt.msg_hwnd) {
+      return gg::ok_result();
+    }
+    PendingOpenAnim pending{};
+    if (anim != nullptr) {
+      pending.has_anim = true;
+      pending.anim = *anim;
+    }
+    rt.pending_open_anims[owner] = pending;
+    wait_gen = ++rt.requested_anim_gen;
+    msg_target = rt.msg_hwnd;
+    auto snap_it = rt.applied_snapshots.find(owner);
+    should_wait = (snap_it != rt.applied_snapshots.end() && snap_it->second.active);
+  }
+
+  rt.last_activity_ms.store(GetTickCount64(), std::memory_order_relaxed);
+  if (msg_target) {
+    PostMessageW(msg_target, WM_GG_BLUR_OPEN_ANIM, 0, 0);
+  }
+  if (should_wait) {
+    std::unique_lock<std::mutex> lk(rt.mtx);
+    rt.sync_cv.wait_for(lk, std::chrono::milliseconds(80), [&rt, wait_gen]() {
+      return rt.completed_anim_gen >= wait_gen || rt.stop_requested;
+    });
+  }
+  return gg::ok_result();
+}
+
+GgResult gg_play_window_backdrop_close_animation(
+    intptr_t owner_hwnd_raw,
+    const GgBackdropCloseAnim* anim) {
+  HWND owner = reinterpret_cast<HWND>(owner_hwnd_raw);
+  if (!owner || !IsWindow(owner)) {
+    return gg::err_result(ERROR_INVALID_WINDOW_HANDLE, "invalid owner HWND");
+  }
+
+  auto& rt = blur_rt();
+  HWND msg_target = nullptr;
+  uint64_t wait_gen = 0;
+  bool should_wait = false;
+  {
+    std::lock_guard<std::mutex> lk(rt.mtx);
+    if (!rt.started || rt.stop_requested || rt.init_failed || !rt.msg_hwnd) {
+      return gg::ok_result();
+    }
+    PendingCloseAnim pending{};
+    if (anim != nullptr) {
+      pending.has_anim = true;
+      pending.anim = *anim;
+    }
+    rt.pending_close_anims[owner] = pending;
+    wait_gen = ++rt.requested_close_anim_gen;
+    msg_target = rt.msg_hwnd;
+    auto snap_it = rt.applied_snapshots.find(owner);
+    should_wait = (snap_it != rt.applied_snapshots.end() && snap_it->second.active);
+  }
+
+  rt.last_activity_ms.store(GetTickCount64(), std::memory_order_relaxed);
+  if (msg_target) {
+    PostMessageW(msg_target, WM_GG_BLUR_CLOSE_ANIM, 0, 0);
+  }
+  if (should_wait) {
+    std::unique_lock<std::mutex> lk(rt.mtx);
+    rt.sync_cv.wait_for(lk, std::chrono::milliseconds(80), [&rt, wait_gen]() {
+      return rt.completed_close_anim_gen >= wait_gen || rt.stop_requested;
+    });
+  }
   return gg::ok_result();
 }
 

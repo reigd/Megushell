@@ -17,6 +17,8 @@ import {
   NativeFileDropEvent,
   OutsideClickEvent,
   OverlaySpikeStatus,
+  PopoverCloseAnimSpec,
+  PopoverOpenAnimSpec,
   PowerDialogKind,
   PowerDialogPayload,
   RecentItemEntry,
@@ -284,6 +286,8 @@ export function createMockNativeBridge(): NativeBridge {
   const shellSettingsListeners = new Set<(settings: ShellSettings) => void>();
   const outsideClickListeners = new Set<(ev: OutsideClickEvent) => void>();
   const shellPopoverListeners = new Set<(payload: ShellPopoverPayload) => void>();
+  const shellPopoverCloseReqListeners = new Set<() => void>();
+  const shellPopoverClosingListeners = new Set<() => void>();
   const shellPopoverClosedListeners = new Set<() => void>();
   const settingsPaneListeners = new Set<(pane: SettingsPaneId) => void>();
   const powerDialogListeners = new Set<(payload: PowerDialogPayload) => void>();
@@ -696,11 +700,11 @@ export function createMockNativeBridge(): NativeBridge {
       return null;
     },
 
-    async closePopoverWindow(): Promise<void> {
+    async closePopoverWindow(_expectedSeq?: number): Promise<void> {
       // Popover UI listens directly in sandbox.
     },
 
-    async revealPopoverWindow(_seq: number): Promise<void> {
+    async revealPopoverWindow(_seq: number, _openAnim?: PopoverOpenAnimSpec): Promise<void> {
       // Sandbox has no native DWM cloak.
     },
 
@@ -1022,7 +1026,20 @@ export function createMockNativeBridge(): NativeBridge {
       return pendingShellPopover ? structuredClone(pendingShellPopover) : null;
     },
 
-    async closeShellPopover(): Promise<void> {
+    async beginCloseShellPopover(_seq?: number, _closeAnim?: PopoverCloseAnimSpec): Promise<void> {
+      pendingShellPopover = null;
+      for (const listener of shellPopoverClosingListeners) {
+        listener();
+      }
+    },
+
+    async requestCloseShellPopover(): Promise<void> {
+      for (const listener of shellPopoverCloseReqListeners) {
+        listener();
+      }
+    },
+
+    async closeShellPopover(_expectedSeq?: number): Promise<void> {
       pendingShellPopover = null;
       for (const listener of shellPopoverClosedListeners) {
         listener();
@@ -1033,6 +1050,20 @@ export function createMockNativeBridge(): NativeBridge {
       shellPopoverListeners.add(cb);
       return () => {
         shellPopoverListeners.delete(cb);
+      };
+    },
+
+    async onShellPopoverCloseRequest(cb: () => void): Promise<() => void> {
+      shellPopoverCloseReqListeners.add(cb);
+      return () => {
+        shellPopoverCloseReqListeners.delete(cb);
+      };
+    },
+
+    async onShellPopoverClosing(cb: () => void): Promise<() => void> {
+      shellPopoverClosingListeners.add(cb);
+      return () => {
+        shellPopoverClosingListeners.delete(cb);
       };
     },
 

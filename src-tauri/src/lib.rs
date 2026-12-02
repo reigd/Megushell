@@ -427,6 +427,8 @@ pub fn run() {
             menubar_commands::set_menu_interaction_watch,
             menubar_commands::open_shell_popover,
             menubar_commands::get_pending_shell_popover,
+            menubar_commands::begin_close_shell_popover,
+            menubar_commands::request_close_shell_popover,
             menubar_commands::close_shell_popover,
             menubar_commands::open_settings_window,
             menubar_commands::open_force_quit_window,

@@ -963,6 +963,7 @@ void LiquidGlassD3D11Runtime::destroy_surface_target(LiquidGlassSurfaceTarget& t
     target.impl->dcomp_target->SetRoot(nullptr);
   }
   if (target.impl->dcomp_visual) {
+    target.impl->dcomp_visual->SetTransform(static_cast<IDCompositionTransform*>(nullptr));
     target.impl->dcomp_visual->SetEffect(nullptr);
     target.impl->dcomp_visual->SetContent(nullptr);
   }
@@ -974,30 +975,389 @@ void LiquidGlassD3D11Runtime::destroy_surface_target(LiquidGlassSurfaceTarget& t
   target.impl.reset();
 }
 
-void LiquidGlassD3D11Runtime::play_open_animation(
-    LiquidGlassSurfaceTarget& target,
-    float duration_sec) noexcept {
+void eval_damped_spring(
+    float x0,
+    float target,
+    float stiffness,
+    float damping,
+    float mass,
+    float t,
+    float& out_x,
+    float& out_v) noexcept {
+  if (t <= 0.0f || stiffness <= 0.0f || mass <= 0.0f) {
+    out_x = x0;
+    out_v = 0.0f;
+    return;
+  }
+  const float delta = x0 - target;
+  if (std::fabs(delta) < 1e-7f) {
+    out_x = target;
+    out_v = 0.0f;
+    return;
+  }
+  const float k = stiffness;
+  const float m = mass;
+  const float c = (std::max)(0.0f, damping);
+  const float w0 = std::sqrt(k / m);
+  const float zeta = c / (2.0f * std::sqrt(k * m));
+
+  if (zeta < 0.9999f) {
+    const float wd = w0 * std::sqrt(1.0f - zeta * zeta);
+    const float env = std::exp(-zeta * w0 * t);
+    const float a = delta;
+    const float b = (zeta * w0 / wd) * delta;
+    const float cos_wt = std::cos(wd * t);
+    const float sin_wt = std::sin(wd * t);
+    out_x = target + env * (a * cos_wt + b * sin_wt);
+    out_v = env * ((-zeta * w0 * a + wd * b) * cos_wt + (-zeta * w0 * b - wd * a) * sin_wt);
+  } else if (zeta <= 1.0001f) {
+    const float env = std::exp(-w0 * t);
+    out_x = target + env * delta * (1.0f + w0 * t);
+    out_v = -env * w0 * w0 * t * delta;
+  } else {
+    const float sq = std::sqrt(zeta * zeta - 1.0f);
+    const float r1 = -w0 * (zeta - sq);
+    const float r2 = -w0 * (zeta + sq);
+    const float denom = r1 - r2;
+    const float c1 = (std::fabs(denom) > 1e-6f) ? (-r2 * delta / denom) : (0.5f * delta);
+    const float c2 = delta - c1;
+    const float e1 = std::exp(r1 * t);
+    const float e2 = std::exp(r2 * t);
+    out_x = target + c1 * e1 + c2 * e2;
+    out_v = c1 * r1 * e1 + c2 * r2 * e2;
+  }
+}
+
+void eval_cubic_bezier(
+    float x1,
+    float y1,
+    float x2,
+    float y2,
+    float t_norm,
+    float& out_y,
+    float& out_dy_dt) noexcept {
+  const float t = std::clamp(t_norm, 0.0f, 1.0f);
+  const float cx = 3.0f * x1;
+  const float bx = 3.0f * (x2 - x1) - cx;
+  const float ax = 1.0f - cx - bx;
+  const float cy = 3.0f * y1;
+  const float by = 3.0f * (y2 - y1) - cy;
+  const float ay = 1.0f - cy - by;
+
+  auto sample_x = [ax, bx, cx](float u) noexcept { return ((ax * u + bx) * u + cx) * u; };
+  auto sample_dx = [ax, bx, cx](float u) noexcept { return (3.0f * ax * u + 2.0f * bx) * u + cx; };
+  auto sample_y = [ay, by, cy](float u) noexcept { return ((ay * u + by) * u + cy) * u; };
+  auto sample_dy = [ay, by, cy](float u) noexcept { return (3.0f * ay * u + 2.0f * by) * u + cy; };
+
+  if (t <= 0.0f) {
+    out_y = 0.0f;
+    out_dy_dt = (x1 > 1e-4f) ? (y1 / x1) : 0.0f;
+    return;
+  }
+  if (t >= 1.0f) {
+    out_y = 1.0f;
+    out_dy_dt = ((1.0f - x2) > 1e-4f) ? ((1.0f - y2) / (1.0f - x2)) : 0.0f;
+    return;
+  }
+
+  float lo = 0.0f;
+  float hi = 1.0f;
+  float u = t;
+  for (int i = 0; i < 8; ++i) {
+    const float err = sample_x(u) - t;
+    if (std::fabs(err) < 1e-6f) break;
+    if (err < 0.0f) lo = u;
+    else hi = u;
+    const float dx = sample_dx(u);
+    if (std::fabs(dx) > 1e-5f) {
+      const float next_u = u - err / dx;
+      u = (next_u > lo && next_u < hi) ? next_u : (0.5f * (lo + hi));
+    } else {
+      u = 0.5f * (lo + hi);
+    }
+  }
+
+  out_y = sample_y(u);
+  const float dx = sample_dx(u);
+  const float dy = sample_dy(u);
+  out_dy_dt = (std::fabs(dx) > 1e-4f) ? (dy / dx) : 0.0f;
+}
+
+namespace {
+
+bool build_bezier_dcomp_animation(
+    IDCompositionDevice* dcomp_device,
+    float start_val,
+    float end_val,
+    float x1,
+    float y1,
+    float x2,
+    float y2,
+    float duration_sec,
+    float step_sec,
+    ComPtr<IDCompositionAnimation>& out_anim) noexcept {
+  if (!dcomp_device || duration_sec <= 0.0f || step_sec <= 0.0f) return false;
+  ComPtr<IDCompositionAnimation> anim;
+  if (FAILED(dcomp_device->CreateAnimation(&anim)) || !anim) {
+    return false;
+  }
+
+  const int segments = (std::max)(1, static_cast<int>(std::round(duration_sec / step_sec)));
+  const float dt = duration_sec / static_cast<float>(segments);
+  const float inv_dt = 1.0f / dt;
+  const float inv_dt2 = inv_dt * inv_dt;
+  const float delta = end_val - start_val;
+
+  for (int i = 0; i < segments; ++i) {
+    const float t0 = static_cast<float>(i) * dt;
+    const float u0 = static_cast<float>(i) / static_cast<float>(segments);
+    const float u1 = static_cast<float>(i + 1) / static_cast<float>(segments);
+    float y0 = 0.0f, dydt0 = 0.0f;
+    float y1_v = 0.0f, dydt1 = 0.0f;
+    eval_cubic_bezier(x1, y1, x2, y2, u0, y0, dydt0);
+    eval_cubic_bezier(x1, y1, x2, y2, u1, y1_v, dydt1);
+
+    const float p0 = start_val + delta * y0;
+    const float v0 = delta * (dydt0 / duration_sec);
+    const float p1 = start_val + delta * y1_v;
+    const float v1 = delta * (dydt1 / duration_sec);
+
+    const float dp = p1 - p0;
+    const float m0 = v0 * dt;
+    const float m1 = v1 * dt;
+    const float c0 = p0;
+    const float c1 = v0;
+    const float c2 = (3.0f * dp - 2.0f * m0 - m1) * inv_dt2;
+    const float c3 = (-2.0f * dp + m0 + m1) * (inv_dt2 * inv_dt);
+
+    if (FAILED(anim->AddCubic(static_cast<double>(t0), c0, c1, c2, c3))) {
+      return false;
+    }
+  }
+
+  if (FAILED(anim->End(static_cast<double>(duration_sec), end_val))) {
+    return false;
+  }
+  out_anim = std::move(anim);
+  return true;
+}
+
+bool build_spring_dcomp_animation(
+    IDCompositionDevice* dcomp_device,
+    float x0,
+    float target,
+    float stiffness,
+    float damping,
+    float mass,
+    float duration_sec,
+    float step_sec,
+    ComPtr<IDCompositionAnimation>& out_anim) noexcept {
+  if (!dcomp_device || duration_sec <= 0.0f || step_sec <= 0.0f) return false;
+  ComPtr<IDCompositionAnimation> anim;
+  if (FAILED(dcomp_device->CreateAnimation(&anim)) || !anim) {
+    return false;
+  }
+
+  const int segments = (std::max)(1, static_cast<int>(std::round(duration_sec / step_sec)));
+  const float dt = duration_sec / static_cast<float>(segments);
+  const float inv_dt = 1.0f / dt;
+  const float inv_dt2 = inv_dt * inv_dt;
+
+  for (int i = 0; i < segments; ++i) {
+    const float t0 = static_cast<float>(i) * dt;
+    const float t1 = static_cast<float>(i + 1) * dt;
+    float p0 = 0.0f, v0 = 0.0f;
+    float p1 = 0.0f, v1 = 0.0f;
+    eval_damped_spring(x0, target, stiffness, damping, mass, t0, p0, v0);
+    eval_damped_spring(x0, target, stiffness, damping, mass, t1, p1, v1);
+
+    // Cubic Hermite on u in [0, 1], converted to DirectComposition local time s = u * dt:
+    // H(u) = c0 + a1*u + a2*u^2 + a3*u^3 where u = s / dt
+    const float dp = p1 - p0;
+    const float m0 = v0 * dt;
+    const float m1 = v1 * dt;
+    const float c0 = p0;
+    const float c1 = m0 * inv_dt;  // = v0
+    const float c2 = (3.0f * dp - 2.0f * m0 - m1) * inv_dt2;
+    const float c3 = (-2.0f * dp + m0 + m1) * (inv_dt2 * inv_dt);
+
+    if (FAILED(anim->AddCubic(static_cast<double>(t0), c0, c1, c2, c3))) {
+      return false;
+    }
+  }
+
+  if (FAILED(anim->End(static_cast<double>(duration_sec), target))) {
+    return false;
+  }
+  out_anim = std::move(anim);
+  return true;
+}
+
+}  // namespace
+
+void LiquidGlassD3D11Runtime::park_hidden_for_open(LiquidGlassSurfaceTarget& target) noexcept {
   if (!is_ready() || !impl_->dcomp_device || !target.impl || !target.impl->effect_group) {
     return;
   }
-  if (duration_sec <= 0.005f) {
+  target.impl->effect_group->SetOpacity(0.0f);
+  if (target.impl->dcomp_visual) {
+    target.impl->dcomp_visual->SetTransform(static_cast<IDCompositionTransform*>(nullptr));
+  }
+  impl_->dcomp_device->Commit();
+}
+
+void LiquidGlassD3D11Runtime::play_open_animation(
+    LiquidGlassSurfaceTarget& target,
+    float duration_sec) noexcept {
+  LiquidGlassOpenAnimParams params{};
+  params.spring_enabled = false;
+  params.opacity_duration_sec = duration_sec;
+  play_jelly_open_animation(target, params);
+}
+
+void LiquidGlassD3D11Runtime::play_jelly_open_animation(
+    LiquidGlassSurfaceTarget& target,
+    const LiquidGlassOpenAnimParams& params) noexcept {
+  if (!is_ready() || !impl_->dcomp_device || !target.impl || !target.impl->effect_group ||
+      !target.impl->dcomp_visual) {
+    return;
+  }
+
+  const float op_dur = params.opacity_duration_sec;
+  if (op_dur <= 0.005f) {
     target.impl->effect_group->SetOpacity(1.0f);
+  } else {
+    ComPtr<IDCompositionAnimation> op_anim;
+    if (SUCCEEDED(impl_->dcomp_device->CreateAnimation(&op_anim)) && op_anim) {
+      // Ease-out cubic 0 -> 1: 1 - (1 - s/d)^3 = 3(s/d) - 3(s/d)^2 + (s/d)^3
+      const float c1 = 3.0f / op_dur;
+      const float c2 = -3.0f / (op_dur * op_dur);
+      const float c3 = 1.0f / (op_dur * op_dur * op_dur);
+      if (SUCCEEDED(op_anim->AddCubic(0.0, 0.0f, c1, c2, c3)) &&
+          SUCCEEDED(op_anim->End(static_cast<double>(op_dur), 1.0f))) {
+        target.impl->effect_group->SetOpacity(op_anim.Get());
+      } else {
+        target.impl->effect_group->SetOpacity(1.0f);
+      }
+    }
+  }
+
+  if (!params.spring_enabled) {
+    target.impl->dcomp_visual->SetTransform(static_cast<IDCompositionTransform*>(nullptr));
     impl_->dcomp_device->Commit();
     return;
   }
-  ComPtr<IDCompositionAnimation> anim;
-  if (FAILED(impl_->dcomp_device->CreateAnimation(&anim)) || !anim) {
+
+  constexpr float kSpringDurationSec = 0.82f;
+  constexpr float kSpringStepSec = 0.02f;
+
+  ComPtr<IDCompositionAnimation> sx_anim;
+  ComPtr<IDCompositionAnimation> sy_anim;
+  ComPtr<IDCompositionAnimation> ty_anim;
+  const bool sx_ok = build_spring_dcomp_animation(
+      impl_->dcomp_device.Get(), params.initial_scale_x, 1.0f,
+      params.stiffness_x, params.damping_x, params.mass_x,
+      kSpringDurationSec, kSpringStepSec, sx_anim);
+  const bool sy_ok = build_spring_dcomp_animation(
+      impl_->dcomp_device.Get(), params.initial_scale_y, 1.0f,
+      params.stiffness_y, params.damping_y, params.mass_y,
+      kSpringDurationSec, kSpringStepSec, sy_anim);
+  const bool ty_ok = build_spring_dcomp_animation(
+      impl_->dcomp_device.Get(), params.initial_offset_y_px, 0.0f,
+      params.stiffness_y, params.damping_y, params.mass_y,
+      kSpringDurationSec, kSpringStepSec, ty_anim);
+
+  ComPtr<IDCompositionScaleTransform> scale_xform;
+  ComPtr<IDCompositionTranslateTransform> trans_xform;
+  ComPtr<IDCompositionTransform> group_xform;
+
+  if (sx_ok && sy_ok && ty_ok &&
+      SUCCEEDED(impl_->dcomp_device->CreateScaleTransform(&scale_xform)) &&
+      SUCCEEDED(impl_->dcomp_device->CreateTranslateTransform(&trans_xform)) &&
+      SUCCEEDED(scale_xform->SetCenterX(params.center_x)) &&
+      SUCCEEDED(scale_xform->SetCenterY(params.center_y)) &&
+      SUCCEEDED(scale_xform->SetScaleX(sx_anim.Get())) &&
+      SUCCEEDED(scale_xform->SetScaleY(sy_anim.Get())) &&
+      SUCCEEDED(trans_xform->SetOffsetX(0.0f)) &&
+      SUCCEEDED(trans_xform->SetOffsetY(ty_anim.Get()))) {
+    IDCompositionTransform* xforms[2] = {scale_xform.Get(), trans_xform.Get()};
+    if (SUCCEEDED(impl_->dcomp_device->CreateTransformGroup(xforms, 2, &group_xform)) && group_xform) {
+      target.impl->dcomp_visual->SetTransform(group_xform.Get());
+    } else {
+      target.impl->dcomp_visual->SetTransform(static_cast<IDCompositionTransform*>(nullptr));
+    }
+  } else {
+    target.impl->dcomp_visual->SetTransform(static_cast<IDCompositionTransform*>(nullptr));
+  }
+
+  impl_->dcomp_device->Commit();
+}
+
+void LiquidGlassD3D11Runtime::play_jelly_close_animation(
+    LiquidGlassSurfaceTarget& target,
+    const LiquidGlassCloseAnimParams& params) noexcept {
+  if (!is_ready() || !impl_->dcomp_device || !target.impl || !target.impl->effect_group ||
+      !target.impl->dcomp_visual) {
     return;
   }
-  const float d = duration_sec;
-  const float c1 = 3.0f / d;
-  const float c2 = -3.0f / (d * d);
-  const float c3 = 1.0f / (d * d * d);
-  if (SUCCEEDED(anim->AddCubic(0.0, 0.0f, c1, c2, c3)) &&
-      SUCCEEDED(anim->End(static_cast<double>(d), 1.0f)) &&
-      SUCCEEDED(target.impl->effect_group->SetOpacity(anim.Get()))) {
-    impl_->dcomp_device->Commit();
+
+  const float op_dur = params.opacity_duration_sec;
+  if (op_dur <= 0.005f) {
+    target.impl->effect_group->SetOpacity(0.0f);
+  } else {
+    ComPtr<IDCompositionAnimation> op_anim;
+    const float bx1 = params.scale_enabled ? 0.4f : 0.0f;
+    const float by1 = params.scale_enabled ? 0.0f : 0.0f;
+    const float bx2 = params.scale_enabled ? 0.75f : 0.58f;
+    const float by2 = params.scale_enabled ? 1.0f : 1.0f;
+    if (build_bezier_dcomp_animation(
+            impl_->dcomp_device.Get(), 1.0f, 0.0f, bx1, by1, bx2, by2, op_dur, 0.015f, op_anim)) {
+      target.impl->effect_group->SetOpacity(op_anim.Get());
+    } else {
+      target.impl->effect_group->SetOpacity(0.0f);
+    }
   }
+
+  if (!params.scale_enabled || params.duration_sec <= 0.005f) {
+    target.impl->dcomp_visual->SetTransform(static_cast<IDCompositionTransform*>(nullptr));
+    impl_->dcomp_device->Commit();
+    return;
+  }
+
+  constexpr float kCloseStepSec = 0.016f;
+  ComPtr<IDCompositionAnimation> sx_anim;
+  ComPtr<IDCompositionAnimation> sy_anim;
+  ComPtr<IDCompositionAnimation> ty_anim;
+  const bool sx_ok = build_bezier_dcomp_animation(
+      impl_->dcomp_device.Get(), 1.0f, params.target_scale_x,
+      0.36f, 0.02f, 0.24f, 1.0f, params.duration_sec, kCloseStepSec, sx_anim);
+  const bool sy_ok = build_bezier_dcomp_animation(
+      impl_->dcomp_device.Get(), 1.0f, params.target_scale_y,
+      0.36f, 0.02f, 0.24f, 1.0f, params.duration_sec, kCloseStepSec, sy_anim);
+  const bool ty_ok = build_bezier_dcomp_animation(
+      impl_->dcomp_device.Get(), 0.0f, params.target_offset_y_px,
+      0.36f, 0.02f, 0.24f, 1.0f, params.duration_sec, kCloseStepSec, ty_anim);
+
+  ComPtr<IDCompositionScaleTransform> scale_xform;
+  ComPtr<IDCompositionTranslateTransform> trans_xform;
+  ComPtr<IDCompositionTransform> group_xform;
+
+  if (sx_ok && sy_ok && ty_ok &&
+      SUCCEEDED(impl_->dcomp_device->CreateScaleTransform(&scale_xform)) &&
+      SUCCEEDED(impl_->dcomp_device->CreateTranslateTransform(&trans_xform)) &&
+      SUCCEEDED(scale_xform->SetCenterX(params.center_x)) &&
+      SUCCEEDED(scale_xform->SetCenterY(params.center_y)) &&
+      SUCCEEDED(scale_xform->SetScaleX(sx_anim.Get())) &&
+      SUCCEEDED(scale_xform->SetScaleY(sy_anim.Get())) &&
+      SUCCEEDED(trans_xform->SetOffsetX(0.0f)) &&
+      SUCCEEDED(trans_xform->SetOffsetY(ty_anim.Get()))) {
+    IDCompositionTransform* xforms[2] = {scale_xform.Get(), trans_xform.Get()};
+    if (SUCCEEDED(impl_->dcomp_device->CreateTransformGroup(xforms, 2, &group_xform)) && group_xform) {
+      target.impl->dcomp_visual->SetTransform(group_xform.Get());
+    }
+  }
+
+  impl_->dcomp_device->Commit();
 }
 
 bool LiquidGlassD3D11Runtime::render_to_target(

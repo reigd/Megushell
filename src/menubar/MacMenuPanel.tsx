@@ -1,9 +1,14 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
-import { motion } from "motion/react";
+import { AnimatePresence, motion } from "motion/react";
 import { Check, ChevronRight, Search } from "lucide-react";
 import type { ResolvedTheme } from "../design/glass.tokens";
 import { formatShortcutGlyphs } from "../design/menubar.tokens";
-import { MOTION_TIMINGS } from "../design/motion.tokens";
+import {
+  buildJellyCloseTransition,
+  buildJellyOpenTransition,
+  MOTION_SPRINGS,
+  MOTION_TIMINGS,
+} from "../design/motion.tokens";
 import { getNativeBridge } from "../shared/ipc/bridge";
 import { useI18n } from "../shared/i18n";
 import { LiquidGlassSurface, type LiquidGlassBackdropMode } from "../shared/ui/LiquidGlassSurface";
@@ -12,6 +17,7 @@ import {
   computeSubmenuFrame,
   filterHelpSearchEntries,
   findTypeAheadIndex,
+  getUntransformedViewportRect,
   isPointInSubmenuCorridor,
   isSelectableMenuItem,
   nextMenuNavIndex,
@@ -31,6 +37,9 @@ export interface MacMenuPanelProps {
   anchorLeftCss?: number;
   anchorTopCss?: number;
   boundsCss?: { left: number; top: number; right: number; bottom: number };
+  openReady?: boolean;
+  closing?: boolean;
+  originXNorm?: number;
   onAction: (action: MenuActionDescriptor) => void;
   onDismiss: () => void;
   onCycleTopMenu?: (delta: 1 | -1) => void;
@@ -52,6 +61,9 @@ export function MacMenuPanel({
   anchorLeftCss = 0,
   anchorTopCss = 0,
   boundsCss = DEFAULT_BOUNDS,
+  openReady = true,
+  closing = false,
+  originXNorm = 0.16,
   onAction,
   onDismiss,
   onCycleTopMenu,
@@ -136,7 +148,7 @@ export function MacMenuPanel({
     const measure = () => {
       const rects: Array<{ left: number; top: number; width: number; height: number; radius: number }> = [];
       if (primaryRef.current) {
-        const r = primaryRef.current.getBoundingClientRect();
+        const r = getUntransformedViewportRect(primaryRef.current);
         if (r.width > 0 && r.height > 0) {
           rects.push({
             left: r.left,
@@ -148,7 +160,7 @@ export function MacMenuPanel({
         }
       }
       if (submenuRef.current) {
-        const sr = submenuRef.current.getBoundingClientRect();
+        const sr = getUntransformedViewportRect(submenuRef.current);
         if (sr.width > 0 && sr.height > 0) {
           rects.push({
             left: sr.left,
@@ -449,20 +461,36 @@ export function MacMenuPanel({
       }
     : undefined;
 
-  const primaryMotionProps =
-    glassBackdropMode === "native-transparent"
-      ? {
-          initial: { opacity: 0 },
-          animate: { opacity: 1 },
-          exit: { opacity: 0, transition: { duration: MOTION_TIMINGS.menu.closeFadeDurationSec } },
-          transition: { duration: reduceMotion ? 0.05 : MOTION_TIMINGS.menu.openDurationSec, ease: "easeOut" as const },
-        }
-      : {
-          initial: reduceMotion ? { opacity: 0 } : { opacity: 0, scale: 0.985, y: -2 },
-          animate: { opacity: 1, scale: 1, y: 0 },
-          exit: { opacity: 0, transition: { duration: MOTION_TIMINGS.menu.closeFadeDurationSec } },
-          transition: { duration: MOTION_TIMINGS.menu.openDurationSec, ease: MOTION_TIMINGS.easings.macEaseOut },
-        };
+  const clampedOriginX = Math.max(0.08, Math.min(0.92, Number.isFinite(originXNorm) ? originXNorm : 0.16));
+  const primaryInitial = reduceMotion
+    ? { opacity: 0 }
+    : {
+        opacity: 0,
+        scaleX: MOTION_TIMINGS.menu.initialScaleX,
+        scaleY: MOTION_TIMINGS.menu.initialScaleY,
+        y: MOTION_TIMINGS.menu.initialY,
+      };
+  const primaryTarget = reduceMotion
+    ? { opacity: 1 }
+    : { opacity: 1, scaleX: 1, scaleY: 1, y: 0 };
+  const primaryExit = reduceMotion
+    ? { opacity: 0 }
+    : {
+        opacity: 0,
+        scaleX: MOTION_TIMINGS.menu.closeScaleX,
+        scaleY: MOTION_TIMINGS.menu.closeScaleY,
+        y: MOTION_TIMINGS.menu.closeY,
+      };
+  const closeTransition = buildJellyCloseTransition("menu", reduceMotion);
+  const primaryMotionProps = {
+    initial: primaryInitial,
+    animate: closing ? primaryExit : openReady ? primaryTarget : primaryInitial,
+    exit: {
+      ...primaryExit,
+      transition: closeTransition,
+    },
+    transition: closing ? closeTransition : buildJellyOpenTransition("menu", reduceMotion),
+  };
 
   return (
     <div
@@ -474,6 +502,10 @@ export function MacMenuPanel({
         className="gg-menu-panel-slot"
         data-cc-glass-tile="true"
         data-cc-radius={MENU_GLASS_RADIUS}
+        style={{
+          transformOrigin: `${Math.round(clampedOriginX * 100)}% 0%`,
+          pointerEvents: closing ? "none" : undefined,
+        }}
         {...primaryMotionProps}
       >
         <LiquidGlassSurface
@@ -597,78 +629,116 @@ export function MacMenuPanel({
         </LiquidGlassSurface>
       </motion.div>
 
-      {openSubmenuParent?.submenu && submenuFrame && (
-        <motion.div
-          ref={submenuRef}
-          className="gg-menu-submenu-floating"
-          style={submenuStyle}
-          data-cc-glass-tile="true"
-          data-cc-radius={MENU_GLASS_RADIUS}
-          initial={
-            reduceMotion || glassBackdropMode === "native-transparent"
-              ? { opacity: 0 }
-              : { opacity: 0, x: submenuFrame.openedSide === "right" ? -4 : 4 }
-          }
-          animate={{ opacity: 1, x: 0 }}
-          transition={{ duration: 0.1, ease: MOTION_TIMINGS.easings.macEaseOut }}
-          onMouseEnter={() => {
-            if (subHoldTimerRef.current !== null) {
-              window.clearTimeout(subHoldTimerRef.current);
-              subHoldTimerRef.current = null;
+      <AnimatePresence>
+        {!closing && openSubmenuParent?.submenu && submenuFrame && (
+          <motion.div
+            key={`submenu-${openSubmenuParent.id}`}
+            ref={submenuRef}
+            className="gg-menu-submenu-floating"
+            style={{
+              ...submenuStyle,
+              transformOrigin: submenuFrame.openedSide === "right" ? "0% 18%" : "100% 18%",
+            }}
+            data-cc-glass-tile="true"
+            data-cc-radius={MENU_GLASS_RADIUS}
+            initial={
+              reduceMotion
+                ? { opacity: 0 }
+                : {
+                    opacity: 0,
+                    scaleX: MOTION_TIMINGS.menu.submenuInitialScaleX,
+                    scaleY: MOTION_TIMINGS.menu.submenuInitialScaleY,
+                    x:
+                      submenuFrame.openedSide === "right"
+                        ? -MOTION_TIMINGS.menu.submenuOffsetX
+                        : MOTION_TIMINGS.menu.submenuOffsetX,
+                  }
             }
-          }}
-        >
-          <LiquidGlassSurface
-            slider={slider}
-            theme={theme}
-            reduceTransparency={reduceTransparency}
-            kind="dock"
-            backdropMode={glassBackdropMode}
-            width={236}
-            borderRadius={MENU_GLASS_RADIUS}
-            padding={0}
-            className="gg-cc-glass-tile gg-menu-glass-tile"
+            animate={reduceMotion ? { opacity: 1 } : { opacity: 1, scaleX: 1, scaleY: 1, x: 0 }}
+            exit={{
+              ...(reduceMotion
+                ? { opacity: 0 }
+                : {
+                    opacity: 0,
+                    scaleX: MOTION_TIMINGS.menu.submenuInitialScaleX,
+                    scaleY: MOTION_TIMINGS.menu.submenuInitialScaleY,
+                    x:
+                      submenuFrame.openedSide === "right"
+                        ? -MOTION_TIMINGS.menu.submenuOffsetX
+                        : MOTION_TIMINGS.menu.submenuOffsetX,
+                  }),
+              transition: buildJellyCloseTransition("submenu", reduceMotion),
+            }}
+            transition={
+              reduceMotion
+                ? { duration: 0.08, ease: "easeOut" }
+                : {
+                    ...MOTION_SPRINGS.submenuAppear,
+                    opacity: {
+                      duration: MOTION_TIMINGS.menu.openDurationSec,
+                      ease: MOTION_TIMINGS.easings.macEaseOut,
+                    },
+                  }
+            }
+            onMouseEnter={() => {
+              if (subHoldTimerRef.current !== null) {
+                window.clearTimeout(subHoldTimerRef.current);
+                subHoldTimerRef.current = null;
+              }
+            }}
           >
-            <div className="gg-menu-list" role="menu" aria-label={openSubmenuParent.label}>
-              {openSubmenuParent.submenu.map((subItem, sIdx) => {
-                if (subItem.kind === "separator") {
-                  return <div key={subItem.id} className="gg-menu-separator" role="separator" />;
-                }
-                if (subItem.kind === "section-header") {
+            <LiquidGlassSurface
+              slider={slider}
+              theme={theme}
+              reduceTransparency={reduceTransparency}
+              kind="dock"
+              backdropMode={glassBackdropMode}
+              width={236}
+              borderRadius={MENU_GLASS_RADIUS}
+              padding={0}
+              className="gg-cc-glass-tile gg-menu-glass-tile"
+            >
+              <div className="gg-menu-list" role="menu" aria-label={openSubmenuParent.label}>
+                {openSubmenuParent.submenu.map((subItem, sIdx) => {
+                  if (subItem.kind === "separator") {
+                    return <div key={subItem.id} className="gg-menu-separator" role="separator" />;
+                  }
+                  if (subItem.kind === "section-header") {
+                    return (
+                      <div key={subItem.id} className="gg-menu-section-header" role="presentation">
+                        {subItem.label}
+                      </div>
+                    );
+                  }
+                  const subSelected = !subItem.disabled && (subHighlightIdx === sIdx || blinkingId === subItem.id);
                   return (
-                    <div key={subItem.id} className="gg-menu-section-header" role="presentation">
-                      {subItem.label}
-                    </div>
+                    <button
+                      key={subItem.id}
+                      type="button"
+                      role="menuitem"
+                      disabled={subItem.disabled}
+                      className={`gg-menu-row ${subSelected ? "is-active" : ""} ${
+                        blinkingId === subItem.id ? "is-blinking" : ""
+                      } ${subItem.disabled ? "is-disabled" : ""}`.trim()}
+                      onMouseEnter={() => !subItem.disabled && setSubHighlightIdx(sIdx)}
+                      onClick={() => activateNode(subItem)}
+                    >
+                      <span className="gg-menu-glyph-col" aria-hidden="true">
+                        {subItem.checked ? <Check size={12} strokeWidth={2.4} /> : null}
+                      </span>
+                      <span className="gg-menu-label">{subItem.label}</span>
+                      {subItem.badge && <span className="gg-menu-badge">{subItem.badge}</span>}
+                      {subItem.shortcut && (
+                        <span className="gg-menu-shortcut">{formatShortcutGlyphs(subItem.shortcut)}</span>
+                      )}
+                    </button>
                   );
-                }
-                const subSelected = !subItem.disabled && (subHighlightIdx === sIdx || blinkingId === subItem.id);
-                return (
-                  <button
-                    key={subItem.id}
-                    type="button"
-                    role="menuitem"
-                    disabled={subItem.disabled}
-                    className={`gg-menu-row ${subSelected ? "is-active" : ""} ${
-                      blinkingId === subItem.id ? "is-blinking" : ""
-                    } ${subItem.disabled ? "is-disabled" : ""}`.trim()}
-                    onMouseEnter={() => !subItem.disabled && setSubHighlightIdx(sIdx)}
-                    onClick={() => activateNode(subItem)}
-                  >
-                    <span className="gg-menu-glyph-col" aria-hidden="true">
-                      {subItem.checked ? <Check size={12} strokeWidth={2.4} /> : null}
-                    </span>
-                    <span className="gg-menu-label">{subItem.label}</span>
-                    {subItem.badge && <span className="gg-menu-badge">{subItem.badge}</span>}
-                    {subItem.shortcut && (
-                      <span className="gg-menu-shortcut">{formatShortcutGlyphs(subItem.shortcut)}</span>
-                    )}
-                  </button>
-                );
-              })}
-            </div>
-          </LiquidGlassSurface>
-        </motion.div>
-      )}
+                })}
+              </div>
+            </LiquidGlassSurface>
+          </motion.div>
+        )}
+      </AnimatePresence>
     </div>
   );
 }

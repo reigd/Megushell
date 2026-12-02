@@ -2,7 +2,7 @@ use crate::commands::{
     begin_cloaked_popover_transition, capture_popover_backdrop_json, get_or_create_popover_window,
     hide_and_cloak_popover, hwnd_from_webview, read_monitors_internal,
     set_menu_keyboard_hook_mode_internal, spawn_popover_reveal_fallback, write_json_atomic,
-    MonitorSnapshotDto,
+    MonitorSnapshotDto, PopoverCloseAnimDto,
 };
 use crate::error::{AppError, AppResult};
 use crate::ffi;
@@ -1438,7 +1438,99 @@ pub fn get_pending_shell_popover(state: tauri::State<'_, AppState>) -> Option<se
 }
 
 #[tauri::command]
-pub fn close_shell_popover(app: AppHandle, state: tauri::State<'_, AppState>) -> AppResult<()> {
+pub fn begin_close_shell_popover(
+    app: AppHandle,
+    state: tauri::State<'_, AppState>,
+    seq: Option<u64>,
+    close_anim: Option<PopoverCloseAnimDto>,
+) -> AppResult<()> {
+    if let Some(expected) = seq {
+        if state
+            .popover_reveal_seq
+            .load(std::sync::atomic::Ordering::Acquire)
+            != expected
+        {
+            return Ok(());
+        }
+    }
+    if let Ok(mut guard) = state.pending_shell_popover.lock() {
+        *guard = None;
+    }
+    if let Ok(mut dock_guard) = state.pending_dock_menu.lock() {
+        *dock_guard = None;
+    }
+    let _ = set_menu_keyboard_hook_mode_internal(&app, &state, false, 0);
+    let _ = update_outside_click_watch(&app, false);
+    let _ = app.emit("ggshell://shell-popover-closing", ());
+
+    if let Some(win) = app.get_webview_window("popover") {
+        if let Ok(hwnd) = hwnd_from_webview(&win) {
+            let native_anim = close_anim.as_ref().map(PopoverCloseAnimDto::to_ffi);
+            let anim_ptr = native_anim
+                .as_ref()
+                .map_or(std::ptr::null(), std::ptr::from_ref);
+            // SAFETY: Plays synchronized DirectComposition shrink/fade animation on companion blur HWND.
+            unsafe {
+                let _ = ffi::gg_play_window_backdrop_close_animation(hwnd, anim_ptr);
+            }
+        }
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub fn request_close_shell_popover(
+    app: AppHandle,
+    state: tauri::State<'_, AppState>,
+) -> AppResult<()> {
+    let seq = state
+        .popover_reveal_seq
+        .load(std::sync::atomic::Ordering::Acquire);
+    let _ = set_menu_keyboard_hook_mode_internal(&app, &state, false, 0);
+    let _ = update_outside_click_watch(&app, false);
+    let _ = app.emit("ggshell://shell-popover-close-request", seq);
+
+    let app_fallback = app.clone();
+    drop(tauri::async_runtime::spawn_blocking(move || {
+        std::thread::sleep(std::time::Duration::from_millis(360));
+        if let Some(st) = app_fallback.try_state::<AppState>() {
+            if st
+                .popover_reveal_seq
+                .load(std::sync::atomic::Ordering::Acquire)
+                == seq
+                && !st
+                    .popover_cloaked
+                    .load(std::sync::atomic::Ordering::Acquire)
+            {
+                if let Ok(mut guard) = st.pending_shell_popover.lock() {
+                    *guard = None;
+                }
+                if let Ok(mut dock_guard) = st.pending_dock_menu.lock() {
+                    *dock_guard = None;
+                }
+                let _ = hide_and_cloak_popover(&app_fallback, &st);
+                let _ = app_fallback.emit("ggshell://shell-popover-closed", ());
+            }
+        }
+    }));
+    Ok(())
+}
+
+#[tauri::command]
+pub fn close_shell_popover(
+    app: AppHandle,
+    state: tauri::State<'_, AppState>,
+    expected_seq: Option<u64>,
+) -> AppResult<()> {
+    if let Some(seq) = expected_seq {
+        if state
+            .popover_reveal_seq
+            .load(std::sync::atomic::Ordering::Acquire)
+            != seq
+        {
+            return Ok(());
+        }
+    }
     if let Ok(mut guard) = state.pending_shell_popover.lock() {
         *guard = None;
     }

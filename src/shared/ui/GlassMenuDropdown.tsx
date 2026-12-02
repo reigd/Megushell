@@ -3,7 +3,7 @@ import { motion } from "motion/react";
 import { Check, ChevronRight } from "lucide-react";
 import type { ResolvedTheme } from "../../design/glass.tokens";
 import { MENUBAR_METRICS, formatShortcutGlyphs, type ShortcutSpec } from "../../design/menubar.tokens";
-import { MOTION_TIMINGS } from "../../design/motion.tokens";
+import { buildJellyCloseTransition, buildJellyOpenTransition, MOTION_TIMINGS } from "../../design/motion.tokens";
 import type { GlassSurfaceBackdrop, GlassSurfaceRenderer } from "./GlassSurface";
 import { LiquidGlassSurface } from "./LiquidGlassSurface";
 
@@ -89,10 +89,30 @@ export function GlassMenuDropdown({
   return (
     <motion.div
       className="gg-menu-motion-shell"
-      initial={reduceMotion ? { opacity: 0 } : { opacity: 0, scale: 0.985, y: -2 }}
-      animate={{ opacity: 1, scale: 1, y: 0 }}
-      exit={{ opacity: 0, transition: { duration: MOTION_TIMINGS.menu.closeFadeDurationSec } }}
-      transition={{ duration: MOTION_TIMINGS.menu.openDurationSec, ease: MOTION_TIMINGS.easings.macEaseOut }}
+      style={{ transformOrigin: "18% 0%" }}
+      initial={
+        reduceMotion
+          ? { opacity: 0 }
+          : {
+              opacity: 0,
+              scaleX: MOTION_TIMINGS.menu.initialScaleX,
+              scaleY: MOTION_TIMINGS.menu.initialScaleY,
+              y: MOTION_TIMINGS.menu.initialY,
+            }
+      }
+      animate={reduceMotion ? { opacity: 1 } : { opacity: 1, scaleX: 1, scaleY: 1, y: 0 }}
+      exit={{
+        ...(reduceMotion
+          ? { opacity: 0 }
+          : {
+              opacity: 0,
+              scaleX: MOTION_TIMINGS.menu.closeScaleX,
+              scaleY: MOTION_TIMINGS.menu.closeScaleY,
+              y: MOTION_TIMINGS.menu.closeY,
+            }),
+        transition: buildJellyCloseTransition("menu", reduceMotion),
+      }}
+      transition={buildJellyOpenTransition("menu", reduceMotion)}
     >
       <LiquidGlassSurface
         slider={slider}

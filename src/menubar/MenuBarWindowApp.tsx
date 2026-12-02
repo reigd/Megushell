@@ -124,6 +124,7 @@ export function MenuBarWindowApp() {
     let unlistenWin: (() => void) | null = null;
     let unlistenOutside: (() => void) | null = null;
     let unlistenPopover: (() => void) | null = null;
+    let unlistenClosing: (() => void) | null = null;
     let unlistenClosed: (() => void) | null = null;
     let unlistenGameOverlay: (() => void) | null = null;
     let fsDebounceTimer: number | null = null;
@@ -161,7 +162,7 @@ export function MenuBarWindowApp() {
           openSeqRef.current += 1;
           activeTriggerRef.current = null;
           setActiveTrigger(null);
-          void bridge.closeShellPopover().catch(() => {});
+          void bridge.requestCloseShellPopover().catch(() => {});
         }
         checkFullscreen();
         void bridge
@@ -233,7 +234,7 @@ export function MenuBarWindowApp() {
           openSeqRef.current += 1;
           activeTriggerRef.current = null;
           setActiveTrigger(null);
-          void bridge.closeShellPopover();
+          void bridge.requestCloseShellPopover().catch(() => {});
         }
       })
       .then((fn) => {
@@ -256,6 +257,19 @@ export function MenuBarWindowApp() {
       .then((fn) => {
         if (!alive) fn();
         else unlistenPopover = fn;
+      });
+
+    void bridge
+      .onShellPopoverClosing(() => {
+        if (alive) {
+          openSeqRef.current += 1;
+          activeTriggerRef.current = null;
+          setActiveTrigger(null);
+        }
+      })
+      .then((fn) => {
+        if (!alive) fn();
+        else unlistenClosing = fn;
       });
 
     void bridge
@@ -288,6 +302,7 @@ export function MenuBarWindowApp() {
       if (unlistenWin) unlistenWin();
       if (unlistenOutside) unlistenOutside();
       if (unlistenPopover) unlistenPopover();
+      if (unlistenClosing) unlistenClosing();
       if (unlistenClosed) unlistenClosed();
       if (unlistenGameOverlay) unlistenGameOverlay();
       if (bridge.isNative) {
@@ -501,7 +516,7 @@ export function MenuBarWindowApp() {
     openSeqRef.current += 1;
     activeTriggerRef.current = null;
     setActiveTrigger(null);
-    void bridge.closeShellPopover();
+    void bridge.requestCloseShellPopover().catch(() => {});
   }, [bridge]);
 
   const openTrigger = useCallback(

@@ -138,6 +138,33 @@ GgResult gg_sync_window_backdrop_blur(
     int32_t radius_px,
     float blur_sigma_px,
     float saturation);
+typedef struct GgBackdropOpenAnim {
+  uint8_t spring_enabled;
+  float origin_x_norm;
+  float origin_y_norm;
+  float initial_scale_x;
+  float initial_scale_y;
+  float initial_offset_y_px;
+  float stiffness_x;
+  float damping_x;
+  float mass_x;
+  float stiffness_y;
+  float damping_y;
+  float mass_y;
+  float opacity_duration_sec;
+} GgBackdropOpenAnim;
+
+typedef struct GgBackdropCloseAnim {
+  uint8_t scale_enabled;
+  float origin_x_norm;
+  float origin_y_norm;
+  float target_scale_x;
+  float target_scale_y;
+  float target_offset_y_px;
+  float duration_sec;
+  float opacity_duration_sec;
+} GgBackdropCloseAnim;
+
 GgResult gg_sync_window_backdrop_blur_rects(
     intptr_t owner_hwnd,
     uint8_t enabled,
@@ -145,6 +172,12 @@ GgResult gg_sync_window_backdrop_blur_rects(
     uint32_t rect_count,
     float blur_sigma_px,
     float saturation);
+GgResult gg_play_window_backdrop_open_animation(
+    intptr_t owner_hwnd,
+    const GgBackdropOpenAnim* anim);
+GgResult gg_play_window_backdrop_close_animation(
+    intptr_t owner_hwnd,
+    const GgBackdropCloseAnim* anim);
 GgResult gg_get_window_backdrop_blur_state(
     intptr_t owner_hwnd,
     uint8_t* out_active,

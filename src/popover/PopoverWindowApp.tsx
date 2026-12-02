@@ -2,6 +2,11 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { resolveEffectiveTheme, useAppearanceStore } from "../design/appearanceStore";
 import { resolveGlassMaterial } from "../design/glass.tokens";
 import { MENUBAR_METRICS } from "../design/menubar.tokens";
+import {
+  MOTION_TIMINGS,
+  resolveJellyNativeCloseAnim,
+  resolveJellyNativeOpenAnim,
+} from "../design/motion.tokens";
 import { DockContextMenu } from "../dock/DockContextMenu";
 import { MacMenuPanel } from "../menubar/MacMenuPanel";
 import { executeMenuAction } from "../menubar/menuExecutor";
@@ -12,6 +17,8 @@ import type {
   DockContextMenuPayload,
   DockMenuActionEvent,
   MovableStatusItemId,
+  PopoverCloseAnimSpec,
+  PopoverOpenAnimSpec,
   RegionRect,
   ShellPopoverKind,
   ShellPopoverPayload,
@@ -55,6 +62,85 @@ const isFloatingGlassPopover = (kind?: ShellPopoverKind | null): boolean =>
   kind === "input-source" ||
   kind === "menubar-menu";
 
+function computeMenuPanelAnchorMetrics(payload: ShellPopoverPayload) {
+  const allMenus = (payload.menuSnapshot as TopMenuDefinition[] | undefined) ?? [];
+  const activeMenu = allMenus.find((m) => m.key === payload.menuKey) ?? allMenus[0];
+  const hasHelpSearch = Boolean(activeMenu?.items.some((item) => item.kind === "search-header"));
+  const panelWidth = hasHelpSearch ? 292 : 244;
+  const dpr = payload._hostRect?.scale || window.devicePixelRatio || 1;
+  const hostLeft = payload._hostRect?.left ?? 0;
+  const hostWidthCss = (payload._hostRect?.width ?? 760) / dpr;
+  const hostHeightCss = (payload._hostRect?.height ?? 600) / dpr;
+  const rawAnchorCss = Math.round((payload.anchorScreenX - hostLeft) / dpr);
+  const anchorLeftCss = Math.max(8, Math.min(hostWidthCss - panelWidth - 8, rawAnchorCss));
+  const anchorTopCss = 6;
+  const originXNorm = Math.max(
+    0.12,
+    Math.min(0.88, (rawAnchorCss - anchorLeftCss + 24) / panelWidth)
+  );
+  return {
+    allMenus,
+    activeMenu,
+    panelWidth,
+    dpr,
+    hostWidthCss,
+    hostHeightCss,
+    anchorLeftCss,
+    anchorTopCss,
+    originXNorm,
+  };
+}
+
+function computePopoverOpenAnimSpec(
+  shellPayload: ShellPopoverPayload | null,
+  reduceMotion: boolean
+): PopoverOpenAnimSpec | undefined {
+  if (!shellPayload || !isFloatingGlassPopover(shellPayload.kind)) {
+    return undefined;
+  }
+  const dpr = shellPayload._hostRect?.scale || window.devicePixelRatio || 1;
+  if (shellPayload.kind === "menubar-menu") {
+    const { originXNorm } = computeMenuPanelAnchorMetrics(shellPayload);
+    return resolveJellyNativeOpenAnim("menu", {
+      originXNorm,
+      originYNorm: 0,
+      dpr,
+      reduceMotion,
+    });
+  }
+  return resolveJellyNativeOpenAnim("popover", {
+    originXNorm: shellPayload.kind === "spotlight" ? 0.5 : 0.88,
+    originYNorm: 0,
+    dpr,
+    reduceMotion,
+  });
+}
+
+function computePopoverCloseAnimSpec(
+  shellPayload: ShellPopoverPayload | null,
+  reduceMotion: boolean
+): PopoverCloseAnimSpec | undefined {
+  if (!shellPayload || !isFloatingGlassPopover(shellPayload.kind)) {
+    return undefined;
+  }
+  const dpr = shellPayload._hostRect?.scale || window.devicePixelRatio || 1;
+  if (shellPayload.kind === "menubar-menu") {
+    const { originXNorm } = computeMenuPanelAnchorMetrics(shellPayload);
+    return resolveJellyNativeCloseAnim("menu", {
+      originXNorm,
+      originYNorm: 0,
+      dpr,
+      reduceMotion,
+    });
+  }
+  return resolveJellyNativeCloseAnim("popover", {
+    originXNorm: shellPayload.kind === "spotlight" ? 0.5 : 0.88,
+    originYNorm: 0,
+    dpr,
+    reduceMotion,
+  });
+}
+
 export function PopoverWindowApp() {
   const bridge = useMemo(() => getNativeBridge(), []);
   const store = useAppearanceStore();
@@ -63,6 +149,8 @@ export function PopoverWindowApp() {
   const [shellPayload, setShellPayload] = useState<ShellPopoverPayload | null>(null);
   const [altHeld, setAltHeld] = useState(false);
   const [liveStatus, setLiveStatus] = useState<SystemStatusSnapshot>(FALLBACK_STATUS);
+  const [revealedSeq, setRevealedSeq] = useState<number | null>(null);
+  const [isClosing, setIsClosing] = useState(false);
 
   const openedAtRef = useRef<number>(0);
   const statusPopoverWrapRef = useRef<HTMLDivElement | null>(null);
@@ -70,8 +158,13 @@ export function PopoverWindowApp() {
   const lastBlurRectsSigRef = useRef<string>("");
   const ccCssRectsRef = useRef<FloatingGlassTileRect[]>([]);
   const revealedSeqRef = useRef<number | null>(null);
+  const isClosingRef = useRef<boolean>(false);
+  const closingSeqRef = useRef<number | null>(null);
+  const closeTimerRef = useRef<number | null>(null);
   const shellPayloadRef = useRef<ShellPopoverPayload | null>(null);
   shellPayloadRef.current = shellPayload;
+  const dockPayloadRef = useRef<DockContextMenuPayload | null>(null);
+  dockPayloadRef.current = dockPayload;
   const activeRevealSeq = dockPayload?._revealSeq ?? shellPayload?._revealSeq ?? null;
   const activeRevealSeqRef = useRef<number | null>(null);
   activeRevealSeqRef.current = activeRevealSeq;
@@ -156,6 +249,9 @@ export function PopoverWindowApp() {
   const handleCcFloatingRects = useCallback(
     (rects: FloatingGlassTileRect[]) => {
       ccCssRectsRef.current = rects;
+      if (isClosingRef.current) {
+        return;
+      }
       const seq = activeRevealSeqRef.current;
       if (seq !== null && revealedSeqRef.current !== seq) {
         return;
@@ -166,11 +262,52 @@ export function PopoverWindowApp() {
   );
 
   const dismiss = useCallback(() => {
-    setDockPayload(null);
-    setShellPayload(null);
-    void bridge.closePopoverWindow();
-    void bridge.closeShellPopover();
-  }, [bridge]);
+    const curShell = shellPayloadRef.current;
+    const curDock = dockPayloadRef.current;
+    if (!curShell && !curDock) {
+      return;
+    }
+    const seq = activeRevealSeqRef.current;
+    if (isClosingRef.current && closingSeqRef.current === seq) {
+      return;
+    }
+    if (closeTimerRef.current !== null) {
+      window.clearTimeout(closeTimerRef.current);
+      closeTimerRef.current = null;
+    }
+
+    const reduceMotion = useAppearanceStore.getState().reduceMotion;
+    isClosingRef.current = true;
+    closingSeqRef.current = seq;
+    setIsClosing(true);
+    pushClickThroughRects([]);
+
+    const closeAnim = computePopoverCloseAnimSpec(curShell, reduceMotion);
+    void bridge.beginCloseShellPopover(seq ?? undefined, closeAnim).catch(() => {});
+
+    const isMenu = Boolean(curDock) || curShell?.kind === "menubar-menu";
+    const closeSec = reduceMotion
+      ? 0.08
+      : isMenu
+        ? MOTION_TIMINGS.menu.closeDurationSec
+        : MOTION_TIMINGS.popover.exitDurationSec;
+    const waitMs = Math.round(closeSec * 1000) + 25;
+
+    closeTimerRef.current = window.setTimeout(() => {
+      closeTimerRef.current = null;
+      if (activeRevealSeqRef.current !== seq) {
+        return;
+      }
+      isClosingRef.current = false;
+      closingSeqRef.current = null;
+      setIsClosing(false);
+      setRevealedSeq(null);
+      setDockPayload(null);
+      setShellPayload(null);
+      void bridge.closePopoverWindow(seq ?? undefined);
+      void bridge.closeShellPopover(seq ?? undefined);
+    }, waitMs);
+  }, [bridge, pushClickThroughRects]);
 
   useEffect(() => {
     document.body.className = "mode-overlay";
@@ -179,15 +316,28 @@ export function PopoverWindowApp() {
     let alive = true;
     let unlistenDockPayload: (() => void) | null = null;
     let unlistenShellPayload: (() => void) | null = null;
+    let unlistenShellCloseRequest: (() => void) | null = null;
     let unlistenShellClosed: (() => void) | null = null;
     let unlistenOutsideClick: (() => void) | null = null;
     let unlistenSettings: (() => void) | null = null;
     let unlistenWin: (() => void) | null = null;
     let unlistenMenuKey: (() => void) | null = null;
 
+    const resetClosingState = () => {
+      if (closeTimerRef.current !== null) {
+        window.clearTimeout(closeTimerRef.current);
+        closeTimerRef.current = null;
+      }
+      isClosingRef.current = false;
+      closingSeqRef.current = null;
+      setIsClosing(false);
+      setRevealedSeq(null);
+    };
+
     void bridge
       .onDockContextMenuPayload((next) => {
         if (!alive) return;
+        resetClosingState();
         openedAtRef.current = performance.now();
         lastRectSigRef.current = "";
         lastBlurRectsSigRef.current = "";
@@ -202,6 +352,7 @@ export function PopoverWindowApp() {
     void bridge
       .onShellPopoverPayload((next) => {
         if (!alive) return;
+        resetClosingState();
         openedAtRef.current = performance.now();
         lastRectSigRef.current = "";
         lastBlurRectsSigRef.current = "";
@@ -216,8 +367,23 @@ export function PopoverWindowApp() {
       });
 
     void bridge
+      .onShellPopoverCloseRequest(() => {
+        if (alive) {
+          dismiss();
+        }
+      })
+      .then((fn) => {
+        if (!alive) fn();
+        else unlistenShellCloseRequest = fn;
+      });
+
+    void bridge
       .onShellPopoverClosed(() => {
-        if (alive) setShellPayload(null);
+        if (alive) {
+          resetClosingState();
+          setDockPayload(null);
+          setShellPayload(null);
+        }
       })
       .then((fn) => {
         if (!alive) fn();
@@ -309,8 +475,13 @@ export function PopoverWindowApp() {
 
     return () => {
       alive = false;
+      if (closeTimerRef.current !== null) {
+        window.clearTimeout(closeTimerRef.current);
+        closeTimerRef.current = null;
+      }
       if (unlistenDockPayload) unlistenDockPayload();
       if (unlistenShellPayload) unlistenShellPayload();
+      if (unlistenShellCloseRequest) unlistenShellCloseRequest();
       if (unlistenShellClosed) unlistenShellClosed();
       if (unlistenOutsideClick) unlistenOutsideClick();
       if (unlistenSettings) unlistenSettings();
@@ -344,28 +515,37 @@ export function PopoverWindowApp() {
 
   // Reveal cloaked popover HWND after React commits + WebView2 prepares the first frame
   useEffect(() => {
-    if (!bridge.isNative || activeRevealSeq === null || revealedSeqRef.current === activeRevealSeq) {
+    if (
+      !bridge.isNative ||
+      isClosing ||
+      activeRevealSeq === null ||
+      revealedSeqRef.current === activeRevealSeq
+    ) {
       return;
     }
     let alive = true;
-    const raf1 = window.requestAnimationFrame(() => {
+    const openAnim = computePopoverOpenAnimSpec(shellPayload, store.reduceMotion);
+    const triggerReveal = () => {
       if (!alive) return;
       revealedSeqRef.current = activeRevealSeq;
+      void bridge.revealPopoverWindow(activeRevealSeq, openAnim).catch(() => {});
+      setRevealedSeq(activeRevealSeq);
+    };
+    const raf1 = window.requestAnimationFrame(() => {
+      if (!alive) return;
       if (isFloatingGlassPopover(shellPayload?.kind) && ccCssRectsRef.current.length > 0) {
-        void syncControlCenterBlurAndRects(ccCssRectsRef.current, shellPayload).finally(() => {
-          if (alive) {
-            void bridge.revealPopoverWindow(activeRevealSeq).catch(() => {});
-          }
-        });
+        void syncControlCenterBlurAndRects(ccCssRectsRef.current, shellPayload).finally(
+          triggerReveal
+        );
       } else {
-        void bridge.revealPopoverWindow(activeRevealSeq).catch(() => {});
+        triggerReveal();
       }
     });
     return () => {
       alive = false;
       window.cancelAnimationFrame(raf1);
     };
-  }, [activeRevealSeq, bridge, shellPayload, syncControlCenterBlurAndRects]);
+  }, [activeRevealSeq, bridge, isClosing, shellPayload, store.reduceMotion, syncControlCenterBlurAndRects]);
 
   useEffect(() => {
     return () => {
@@ -391,6 +571,7 @@ export function PopoverWindowApp() {
     if (!el) return;
     const dpr = shellPayload._hostRect?.scale || window.devicePixelRatio || 1;
     const measure = () => {
+      if (isClosingRef.current) return;
       const r = el.getBoundingClientRect();
       if (r.width <= 0 || r.height <= 0) return;
       pushClickThroughRects([
@@ -414,8 +595,7 @@ export function PopoverWindowApp() {
 
   const handleDockAction = (act: DockMenuActionEvent) => {
     void bridge.dispatchDockMenuAction(act).then(() => {
-      setDockPayload(null);
-      void bridge.closePopoverWindow();
+      dismiss();
     });
   };
 
@@ -505,11 +685,14 @@ export function PopoverWindowApp() {
         >
           <div style={boxPosStyle}>
             <DockContextMenu
+              key={`${dockPayload.slotId}:${activeRevealSeq ?? 0}`}
               payload={dockPayload}
               slider={store.liquidGlass}
               theme={effectiveTheme}
               reduceTransparency={store.reduceTransparency}
               reduceMotion={store.reduceMotion}
+              openReady={!bridge.isNative || revealedSeq === activeRevealSeq}
+              closing={isClosing}
               backdrop={dockPayload._backdrop ?? null}
               positionMode="fixed"
               flipped={shouldFlip}
@@ -541,11 +724,14 @@ export function PopoverWindowApp() {
         }}
       >
         <DockContextMenu
+          key={`${dockPayload.slotId}:${activeRevealSeq ?? 0}`}
           payload={dockPayload}
           slider={store.liquidGlass}
           theme={effectiveTheme}
           reduceTransparency={store.reduceTransparency}
           reduceMotion={store.reduceMotion}
+          openReady={!bridge.isNative || revealedSeq === activeRevealSeq}
+          closing={isClosing}
           backdrop={dockPayload._backdrop ?? null}
           positionMode="fixed"
           flipped={shouldFlipSide}
@@ -559,18 +745,16 @@ export function PopoverWindowApp() {
 
   // 2) M3 Menu Bar Dropdown Menu + Submenu
   if (shellPayload && shellPayload.kind === "menubar-menu") {
-    const allMenus = (shellPayload.menuSnapshot as TopMenuDefinition[] | undefined) ?? [];
-    const activeMenu = allMenus.find((m) => m.key === shellPayload.menuKey) ?? allMenus[0];
+    const {
+      allMenus,
+      activeMenu,
+      hostWidthCss,
+      hostHeightCss,
+      anchorLeftCss,
+      anchorTopCss,
+      originXNorm,
+    } = computeMenuPanelAnchorMetrics(shellPayload);
     if (!activeMenu) return null;
-
-    const dpr = shellPayload._hostRect?.scale || window.devicePixelRatio || 1;
-    const hostLeft = shellPayload._hostRect?.left ?? 0;
-    const hostWidthCss = (shellPayload._hostRect?.width ?? 760) / dpr;
-    const hostHeightCss = (shellPayload._hostRect?.height ?? 600) / dpr;
-    const rawAnchorCss = Math.round((shellPayload.anchorScreenX - hostLeft) / dpr);
-    const panelWidthCss = 244;
-    const anchorLeftCss = Math.max(4, Math.min(hostWidthCss - panelWidthCss - 4, rawAnchorCss));
-    const anchorTopCss = 4;
 
     return (
       <div
@@ -593,19 +777,23 @@ export function PopoverWindowApp() {
           }}
         >
           <MacMenuPanel
+            key={`${activeMenu.key}:${activeRevealSeq ?? 0}`}
             menu={activeMenu}
             allMenus={allMenus}
             slider={store.liquidGlass}
             theme={effectiveTheme}
             reduceTransparency={store.reduceTransparency}
             reduceMotion={store.reduceMotion}
+            openReady={!bridge.isNative || revealedSeq === activeRevealSeq}
+            closing={isClosing}
+            originXNorm={originXNorm}
             altHeld={altHeld}
             backdrop={shellPayload._backdrop ?? null}
             glassBackdropMode={bridge.isNative ? "native-transparent" : "dom-refraction"}
             anchorLeftCss={anchorLeftCss}
             anchorTopCss={anchorTopCss}
             boundsCss={{
-              left: 4,
+              left: 8,
               top: 0,
               right: Math.max(260, hostWidthCss - 24),
               bottom: Math.max(240, hostHeightCss - 32),
@@ -661,12 +849,15 @@ export function PopoverWindowApp() {
       >
         <div ref={statusPopoverWrapRef} style={statusPosStyle}>
           <MenuBarStatusPopover
-            key={shellPayload.kind}
+            key={`${shellPayload.kind}:${activeRevealSeq ?? 0}`}
             kind={shellPayload.kind}
             slider={store.liquidGlass}
             theme={effectiveTheme}
             reduceTransparency={store.reduceTransparency}
             reduceMotion={store.reduceMotion}
+            openReady={!bridge.isNative || revealedSeq === activeRevealSeq}
+            closing={isClosing}
+            originXNorm={isSpotlight ? 0.5 : 0.88}
             backdrop={shellPayload._backdrop ?? null}
             glassBackdropMode={
               isFloatingGlassPopover(shellPayload.kind) && bridge.isNative

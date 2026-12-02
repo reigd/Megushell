@@ -1125,3 +1125,34 @@ export function buildMenuBarMenus(params: BuildMenuBarParams): TopMenuDefinition
 
   return [appleMenu, appMenu, fileMenu, editMenu, viewMenu, goMenu, windowMenu];
 }
+
+/**
+ * Measures an element's untransformed layout rectangle in viewport CSS pixels
+ * (walking `offsetParent` instead of `getBoundingClientRect`) so spring scale
+ * transforms never distort native click-through regions or glass blur bounds.
+ */
+export function getUntransformedViewportRect(el: HTMLElement): Rect2D {
+  if (el.offsetWidth <= 0 || el.offsetHeight <= 0) {
+    const fallback = el.getBoundingClientRect();
+    return {
+      left: fallback.left,
+      top: fallback.top,
+      width: fallback.width,
+      height: fallback.height,
+    };
+  }
+  let left = 0;
+  let top = 0;
+  let cur: HTMLElement | null = el;
+  while (cur) {
+    left += cur.offsetLeft - cur.scrollLeft;
+    top += cur.offsetTop - cur.scrollTop;
+    cur = cur.offsetParent as HTMLElement | null;
+  }
+  return {
+    left,
+    top,
+    width: el.offsetWidth,
+    height: el.offsetHeight,
+  };
+}

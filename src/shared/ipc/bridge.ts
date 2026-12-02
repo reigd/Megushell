@@ -22,6 +22,8 @@ import type {
   NativeFileDropEvent,
   OutsideClickEvent,
   OverlaySpikeStatus,
+  PopoverCloseAnimSpec,
+  PopoverOpenAnimSpec,
   PowerDialogKind,
   PowerDialogPayload,
   RecentItemEntry,
@@ -154,8 +156,10 @@ function createTauriNativeBridge(): NativeBridge {
       callCommand<void>("open_dock_context_menu_popover", { payload }),
     getPendingDockMenuPayload: () =>
       callCommand<DockContextMenuPayload | null>("get_pending_dock_menu_payload"),
-    closePopoverWindow: () => callCommand<void>("close_popover_window"),
-    revealPopoverWindow: (seq: number) => callCommand<void>("reveal_popover_window", { seq }),
+    closePopoverWindow: (expectedSeq?: number) =>
+      callCommand<void>("close_popover_window", { expectedSeq: expectedSeq ?? null }),
+    revealPopoverWindow: (seq: number, openAnim?: PopoverOpenAnimSpec) =>
+      callCommand<void>("reveal_popover_window", { seq, openAnim: openAnim ?? null }),
     dispatchDockMenuAction: (action: DockMenuActionEvent) =>
       callCommand<void>("dispatch_dock_menu_action", { action }),
     onDockContextMenuPayload: async (cb: (payload: DockContextMenuPayload) => void) => {
@@ -246,11 +250,24 @@ function createTauriNativeBridge(): NativeBridge {
       callCommand<ShellPopoverHostRect>("open_shell_popover", { payload }),
     getPendingShellPopover: () =>
       callCommand<ShellPopoverPayload | null>("get_pending_shell_popover"),
-    closeShellPopover: () => callCommand<void>("close_shell_popover"),
+    beginCloseShellPopover: (seq?: number, closeAnim?: PopoverCloseAnimSpec) =>
+      callCommand<void>("begin_close_shell_popover", {
+        seq: seq ?? null,
+        closeAnim: closeAnim ?? null,
+      }),
+    requestCloseShellPopover: () => callCommand<void>("request_close_shell_popover"),
+    closeShellPopover: (expectedSeq?: number) =>
+      callCommand<void>("close_shell_popover", { expectedSeq: expectedSeq ?? null }),
     onShellPopoverPayload: async (cb: (payload: ShellPopoverPayload) => void) => {
       return await listen<ShellPopoverPayload>("ggshell://shell-popover", (event) =>
         cb(event.payload)
       );
+    },
+    onShellPopoverCloseRequest: async (cb: () => void) => {
+      return await listen("ggshell://shell-popover-close-request", () => cb());
+    },
+    onShellPopoverClosing: async (cb: () => void) => {
+      return await listen("ggshell://shell-popover-closing", () => cb());
     },
     onShellPopoverClosed: async (cb: () => void) => {
       return await listen("ggshell://shell-popover-closed", () => cb());

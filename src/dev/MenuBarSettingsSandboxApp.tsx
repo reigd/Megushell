@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { AnimatePresence } from "motion/react";
 import { Monitor, Wifi, Maximize2 } from "lucide-react";
 import { getWallpaperPreset } from "../assets/slots/wallpapers";
 import { resolveEffectiveTheme, useAppearanceStore } from "../design/appearanceStore";
@@ -545,144 +546,150 @@ export function MenuBarSettingsSandboxApp({
               }}
             />
 
-            {activeTopMenu && (
-              <div
-                style={{
-                  position: "absolute",
-                  top: 28,
-                  left: Math.min(Math.max(8, triggerOffsetLeft), Math.max(8, stageWidth - 260)),
-                  zIndex: 30,
-                }}
-              >
-                <MacMenuPanel
-                  menu={activeTopMenu}
-                  allMenus={menus}
-                  slider={appearance.liquidGlass}
-                  theme={effectiveTheme}
-                  reduceTransparency={appearance.reduceTransparency}
-                  reduceMotion={appearance.reduceMotion}
-                  altHeld={altHeld}
-                  anchorLeftCss={Math.min(Math.max(8, triggerOffsetLeft), Math.max(8, stageWidth - 260))}
-                  anchorTopCss={28}
-                  boundsCss={{ left: 0, top: 28, right: stageWidth, bottom: 420 }}
-                  onAction={handleMenuAction}
-                  onDismiss={() => setActiveTrigger(null)}
-                  onCycleTopMenu={handleCycleTopMenu}
-                />
-              </div>
-            )}
+            <AnimatePresence>
+              {activeTopMenu && (
+                <div
+                  key={`top-menu-${activeTopMenu.key}`}
+                  style={{
+                    position: "absolute",
+                    top: 28,
+                    left: Math.min(Math.max(8, triggerOffsetLeft), Math.max(8, stageWidth - 260)),
+                    zIndex: 30,
+                  }}
+                >
+                  <MacMenuPanel
+                    menu={activeTopMenu}
+                    allMenus={menus}
+                    slider={appearance.liquidGlass}
+                    theme={effectiveTheme}
+                    reduceTransparency={appearance.reduceTransparency}
+                    reduceMotion={appearance.reduceMotion}
+                    altHeld={altHeld}
+                    anchorLeftCss={Math.min(Math.max(8, triggerOffsetLeft), Math.max(8, stageWidth - 260))}
+                    anchorTopCss={28}
+                    boundsCss={{ left: 0, top: 28, right: stageWidth, bottom: 420 }}
+                    onAction={handleMenuAction}
+                    onDismiss={() => setActiveTrigger(null)}
+                    onCycleTopMenu={handleCycleTopMenu}
+                  />
+                </div>
+              )}
+            </AnimatePresence>
 
-            {isStatusPopover && activeTrigger && (
-              <div
-                style={
-                  activeTrigger === "spotlight"
-                    ? {
-                        position: "absolute",
-                        top: 34,
-                        left: "50%",
-                        transform: "translateX(-50%)",
-                        zIndex: 45,
-                      }
-                    : {
-                        position: "absolute",
-                        top: 30,
-                        right: Math.min(Math.max(8, triggerOffsetRight), Math.max(8, stageWidth - 340)),
-                        zIndex: 45,
-                      }
-                }
-              >
-                <MenuBarStatusPopover
-                  kind={activeTrigger as StatusPopoverKind}
-                  slider={appearance.liquidGlass}
-                  theme={effectiveTheme}
-                  reduceTransparency={appearance.reduceTransparency}
-                  reduceMotion={appearance.reduceMotion}
-                  status={status}
-                  settings={settings}
-                  overflowItems={sandboxOverflowItems}
-                  trackedWindows={dock.windows}
-                  recentItems={recentItems}
-                  menus={menus}
-                  onVolumeChange={(level, muted) => {
-                    setStatus((prev) => ({
-                      ...prev,
-                      volumeLevel: level,
-                      volumeMuted: muted,
-                    }));
-                    void bridge.setMasterVolume(level, muted);
-                    setToast(`Output volume: ${muted ? "Muted" : `${Math.round(level * 100)}%`}`);
-                  }}
-                  onSelectAudioDevice={(deviceId) => {
-                    setStatus((prev) => {
-                      const hit = prev.audioDevices.find((d) => d.id === deviceId);
-                      return {
+            <AnimatePresence>
+              {isStatusPopover && activeTrigger && (
+                <div
+                  key={`status-popover-${activeTrigger}`}
+                  style={
+                    activeTrigger === "spotlight"
+                      ? {
+                          position: "absolute",
+                          top: 34,
+                          left: "50%",
+                          transform: "translateX(-50%)",
+                          zIndex: 45,
+                        }
+                      : {
+                          position: "absolute",
+                          top: 30,
+                          right: Math.min(Math.max(8, triggerOffsetRight), Math.max(8, stageWidth - 340)),
+                          zIndex: 45,
+                        }
+                  }
+                >
+                  <MenuBarStatusPopover
+                    kind={activeTrigger as StatusPopoverKind}
+                    slider={appearance.liquidGlass}
+                    theme={effectiveTheme}
+                    reduceTransparency={appearance.reduceTransparency}
+                    reduceMotion={appearance.reduceMotion}
+                    status={status}
+                    settings={settings}
+                    overflowItems={sandboxOverflowItems}
+                    trackedWindows={dock.windows}
+                    recentItems={recentItems}
+                    menus={menus}
+                    onVolumeChange={(level, muted) => {
+                      setStatus((prev) => ({
                         ...prev,
-                        volumeLevel: hit ? hit.volume : prev.volumeLevel,
-                        volumeMuted: hit ? hit.isMuted : prev.volumeMuted,
-                        audioDevices: prev.audioDevices.map((d) => ({
-                          ...d,
-                          isDefault: d.id === deviceId,
-                        })),
-                      };
-                    });
-                    void bridge.setDefaultAudioDevice(deviceId);
-                    setToast("Switched default audio output device");
-                  }}
-                  onBrightnessChange={(percent) => {
-                    setStatus((prev) => ({ ...prev, brightnessPercent: percent }));
-                    void bridge.setDisplayBrightness(percent);
-                    setToast(`Display brightness: ${percent}%`);
-                  }}
-                  onSelectInputSource={(hkl) => {
-                    setStatus((prev) => {
-                      const hit = prev.inputSources?.find((s) => s.hkl === hkl);
-                      return {
-                        ...prev,
-                        inputSourceCode: hit?.code ?? prev.inputSourceCode,
-                        inputSourceName: hit?.name ?? prev.inputSourceName,
-                        inputSources: (prev.inputSources ?? []).map((s) => ({
-                          ...s,
-                          isActive: s.hkl === hkl,
-                        })),
-                      };
-                    });
-                    void bridge.setKeyboardLayout(frontWindow?.hwnd ?? 0, hkl);
-                    setActiveTrigger(null);
-                    setToast("Switched keyboard input source");
-                  }}
-                  onMediaControl={(action) => {
-                    void bridge.mediaControl(action).then(() =>
-                      bridge.querySystemStatus().then((st) => setStatus((prev) => ({ ...prev, media: st.media })))
-                    );
-                    setToast(`Media control: ${action}`);
-                  }}
-                  onOpenOverflowItem={(id) => {
-                    setActiveTrigger(id);
-                  }}
-                  onUpdateShellSettings={(patch) => void appearance.persistShellPatch(patch)}
-                  onOpenSystemAction={(act) => {
-                    setActiveTrigger(null);
-                    setToast(`Opening Windows action: ${act}`);
-                    void bridge.openSystemAction(act);
-                  }}
-                  onOpenMenuBarSettings={() => {
-                    setActiveTrigger(null);
-                    setSettingsPane("menubar");
-                  }}
-                  onOpenSettingsPane={(pane) => {
-                    setActiveTrigger(null);
-                    setSettingsPane(pane);
-                  }}
-                  onExecuteMenuAction={handleMenuAction}
-                  onLaunchDockTarget={(target) => {
-                    setActiveTrigger(null);
-                    void bridge.launchDockApp(target);
-                    setToast(`Launching ${target.kind}`);
-                  }}
-                  onDismiss={() => setActiveTrigger(null)}
-                />
-              </div>
-            )}
+                        volumeLevel: level,
+                        volumeMuted: muted,
+                      }));
+                      void bridge.setMasterVolume(level, muted);
+                      setToast(`Output volume: ${muted ? "Muted" : `${Math.round(level * 100)}%`}`);
+                    }}
+                    onSelectAudioDevice={(deviceId) => {
+                      setStatus((prev) => {
+                        const hit = prev.audioDevices.find((d) => d.id === deviceId);
+                        return {
+                          ...prev,
+                          volumeLevel: hit ? hit.volume : prev.volumeLevel,
+                          volumeMuted: hit ? hit.isMuted : prev.volumeMuted,
+                          audioDevices: prev.audioDevices.map((d) => ({
+                            ...d,
+                            isDefault: d.id === deviceId,
+                          })),
+                        };
+                      });
+                      void bridge.setDefaultAudioDevice(deviceId);
+                      setToast("Switched default audio output device");
+                    }}
+                    onBrightnessChange={(percent) => {
+                      setStatus((prev) => ({ ...prev, brightnessPercent: percent }));
+                      void bridge.setDisplayBrightness(percent);
+                      setToast(`Display brightness: ${percent}%`);
+                    }}
+                    onSelectInputSource={(hkl) => {
+                      setStatus((prev) => {
+                        const hit = prev.inputSources?.find((s) => s.hkl === hkl);
+                        return {
+                          ...prev,
+                          inputSourceCode: hit?.code ?? prev.inputSourceCode,
+                          inputSourceName: hit?.name ?? prev.inputSourceName,
+                          inputSources: (prev.inputSources ?? []).map((s) => ({
+                            ...s,
+                            isActive: s.hkl === hkl,
+                          })),
+                        };
+                      });
+                      void bridge.setKeyboardLayout(frontWindow?.hwnd ?? 0, hkl);
+                      setActiveTrigger(null);
+                      setToast("Switched keyboard input source");
+                    }}
+                    onMediaControl={(action) => {
+                      void bridge.mediaControl(action).then(() =>
+                        bridge.querySystemStatus().then((st) => setStatus((prev) => ({ ...prev, media: st.media })))
+                      );
+                      setToast(`Media control: ${action}`);
+                    }}
+                    onOpenOverflowItem={(id) => {
+                      setActiveTrigger(id);
+                    }}
+                    onUpdateShellSettings={(patch) => void appearance.persistShellPatch(patch)}
+                    onOpenSystemAction={(act) => {
+                      setActiveTrigger(null);
+                      setToast(`Opening Windows action: ${act}`);
+                      void bridge.openSystemAction(act);
+                    }}
+                    onOpenMenuBarSettings={() => {
+                      setActiveTrigger(null);
+                      setSettingsPane("menubar");
+                    }}
+                    onOpenSettingsPane={(pane) => {
+                      setActiveTrigger(null);
+                      setSettingsPane(pane);
+                    }}
+                    onExecuteMenuAction={handleMenuAction}
+                    onLaunchDockTarget={(target) => {
+                      setActiveTrigger(null);
+                      void bridge.launchDockApp(target);
+                      setToast(`Launching ${target.kind}`);
+                    }}
+                    onDismiss={() => setActiveTrigger(null)}
+                  />
+                </div>
+              )}
+            </AnimatePresence>
           </div>
 
           {inlineDialog && (

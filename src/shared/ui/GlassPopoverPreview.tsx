@@ -2,7 +2,7 @@ import { useState, type RefObject } from "react";
 import { motion } from "motion/react";
 import type { ResolvedTheme } from "../../design/glass.tokens";
 import { MENUBAR_METRICS } from "../../design/menubar.tokens";
-import { MOTION_SPRINGS, MOTION_TIMINGS, resolveTransition } from "../../design/motion.tokens";
+import { buildJellyCloseTransition, buildJellyOpenTransition, MOTION_TIMINGS } from "../../design/motion.tokens";
 import { VolumeStatusIcon } from "../../assets/slots/icons";
 import type { GlassSurfaceBackdrop, GlassSurfaceRenderer } from "./GlassSurface";
 import { LiquidGlassSurface } from "./LiquidGlassSurface";
@@ -29,14 +29,34 @@ export function GlassPopoverPreview({
   backdrop = null,
 }: GlassPopoverPreviewProps) {
   const [volume, setVolume] = useState(72);
-  const transition = resolveTransition(MOTION_SPRINGS.popoverAppear, reduceMotion);
+  const transition = buildJellyOpenTransition("popover", reduceMotion);
 
   return (
     <motion.div
       className="gg-popover-shell"
-      initial={reduceMotion ? { opacity: 0 } : { opacity: 0, scale: MOTION_TIMINGS.popover.initialScale, y: -4 }}
-      animate={{ opacity: 1, scale: 1, y: 0 }}
-      exit={{ opacity: 0, scale: 0.96, transition: { duration: MOTION_TIMINGS.popover.exitDurationSec } }}
+      style={{ transformOrigin: "88% 0%" }}
+      initial={
+        reduceMotion
+          ? { opacity: 0 }
+          : {
+              opacity: 0,
+              scaleX: MOTION_TIMINGS.popover.initialScaleX,
+              scaleY: MOTION_TIMINGS.popover.initialScaleY,
+              y: MOTION_TIMINGS.popover.initialY,
+            }
+      }
+      animate={reduceMotion ? { opacity: 1 } : { opacity: 1, scaleX: 1, scaleY: 1, y: 0 }}
+      exit={{
+        ...(reduceMotion
+          ? { opacity: 0 }
+          : {
+              opacity: 0,
+              scaleX: MOTION_TIMINGS.popover.exitScaleX,
+              scaleY: MOTION_TIMINGS.popover.exitScaleY,
+              y: MOTION_TIMINGS.popover.exitY,
+            }),
+        transition: buildJellyCloseTransition("popover", reduceMotion),
+      }}
       transition={transition}
     >
       <LiquidGlassSurface

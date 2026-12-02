@@ -39,6 +39,52 @@ struct LiquidGlassSurfaceTarget {
   LiquidGlassSurfaceTarget& operator=(const LiquidGlassSurfaceTarget&) = delete;
 };
 
+struct LiquidGlassOpenAnimParams {
+  bool spring_enabled = false;
+  float center_x = 0.0f;
+  float center_y = 0.0f;
+  float initial_scale_x = 1.0f;
+  float initial_scale_y = 1.0f;
+  float initial_offset_y_px = 0.0f;
+  float stiffness_x = 460.0f;
+  float damping_x = 21.5f;
+  float mass_x = 0.82f;
+  float stiffness_y = 410.0f;
+  float damping_y = 18.5f;
+  float mass_y = 0.88f;
+  float opacity_duration_sec = 0.13f;
+};
+
+struct LiquidGlassCloseAnimParams {
+  bool scale_enabled = true;
+  float center_x = 0.0f;
+  float center_y = 0.0f;
+  float target_scale_x = 0.8f;
+  float target_scale_y = 0.66f;
+  float target_offset_y_px = -8.0f;
+  float duration_sec = 0.22f;
+  float opacity_duration_sec = 0.19f;
+};
+
+void eval_damped_spring(
+    float x0,
+    float target,
+    float stiffness,
+    float damping,
+    float mass,
+    float t,
+    float& out_x,
+    float& out_v) noexcept;
+
+void eval_cubic_bezier(
+    float x1,
+    float y1,
+    float x2,
+    float y2,
+    float t_norm,
+    float& out_y,
+    float& out_dy_dt) noexcept;
+
 class LiquidGlassD3D11Runtime {
  public:
   LiquidGlassD3D11Runtime() noexcept;
@@ -73,9 +119,19 @@ class LiquidGlassD3D11Runtime {
 
   void destroy_surface_target(LiquidGlassSurfaceTarget& target) noexcept;
 
+  void park_hidden_for_open(LiquidGlassSurfaceTarget& target) noexcept;
+
   void play_open_animation(
       LiquidGlassSurfaceTarget& target,
       float duration_sec = 0.11f) noexcept;
+
+  void play_jelly_open_animation(
+      LiquidGlassSurfaceTarget& target,
+      const LiquidGlassOpenAnimParams& params) noexcept;
+
+  void play_jelly_close_animation(
+      LiquidGlassSurfaceTarget& target,
+      const LiquidGlassCloseAnimParams& params) noexcept;
 
   bool render_to_target(
       LiquidGlassSurfaceTarget& target,

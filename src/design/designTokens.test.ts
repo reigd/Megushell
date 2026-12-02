@@ -16,7 +16,15 @@ import {
   resolveAdaptiveMenuBarTone,
   resolveMenuBarAppearance,
 } from "./menubar.tokens";
-import { MOTION_TIMINGS, MOTION_SPRINGS, resolveTransition } from "./motion.tokens";
+import {
+  buildJellyCloseTransition,
+  buildJellyOpenTransition,
+  MOTION_TIMINGS,
+  MOTION_SPRINGS,
+  resolveJellyNativeCloseAnim,
+  resolveJellyNativeOpenAnim,
+  resolveTransition,
+} from "./motion.tokens";
 import { generateSquirclePath, needsIconGlassPlate } from "./squircle";
 
 describe("glass.tokens", () => {
@@ -425,5 +433,74 @@ describe("M4 matrix invariants (themes, slider extremes, reduce transparency/mot
     expect(MOTION_TIMINGS.dockLaunchBounce.safetyTimeoutMs).toBeGreaterThanOrEqual(10000);
     expect(MOTION_TIMINGS.menu.openDurationSec).toBeLessThanOrEqual(0.12);
     expect(MOTION_TIMINGS.menu.closeFadeDurationSec).toBeLessThanOrEqual(0.12);
+
+    // Jelly menu & popover springs must be underdamped (zeta in (0.42, 0.62)) and heavy (mass >= 1.08) for slow settle after overshoot.
+    for (const spec of [MOTION_SPRINGS.menuJellyY, MOTION_SPRINGS.popoverAppear]) {
+      expect(spec.mass).toBeGreaterThanOrEqual(1.08);
+      const zeta = spec.damping / (2 * Math.sqrt(spec.stiffness * spec.mass));
+      expect(zeta).toBeGreaterThan(0.42);
+      expect(zeta).toBeLessThan(0.62);
+    }
+
+    const menuTrans = buildJellyOpenTransition("menu", false) as Record<string, unknown>;
+    expect(menuTrans.scaleX).toEqual(MOTION_SPRINGS.menuJellyX);
+    expect(menuTrans.scaleY).toEqual(MOTION_SPRINGS.menuJellyY);
+    expect(buildJellyOpenTransition("popover", true)).toEqual({ duration: 0.08, ease: "easeOut" });
+
+    const popCloseTrans = buildJellyCloseTransition("popover", false) as {
+      scaleY: { duration: number };
+      opacity: { duration: number };
+    };
+    expect(popCloseTrans.scaleY.duration).toBe(MOTION_TIMINGS.popover.exitDurationSec);
+    expect(popCloseTrans.opacity.duration).toBe(MOTION_TIMINGS.popover.exitOpacityDurationSec);
+    expect(buildJellyCloseTransition("menu", true)).toEqual({ duration: 0.08, ease: "easeOut" });
+
+    const nativeActive = resolveJellyNativeOpenAnim("popover", {
+      originXNorm: 0.88,
+      originYNorm: 0,
+      dpr: 1.5,
+      reduceMotion: false,
+    });
+    expect(nativeActive.springEnabled).toBe(true);
+    expect(nativeActive.initialScaleX).toBe(MOTION_TIMINGS.popover.initialScaleX);
+    expect(nativeActive.initialScaleY).toBe(MOTION_TIMINGS.popover.initialScaleY);
+    expect(nativeActive.initialOffsetYPx).toBeCloseTo(MOTION_TIMINGS.popover.initialY * 1.5, 4);
+
+    const nativeReduced = resolveJellyNativeOpenAnim("menu", {
+      originXNorm: 0.2,
+      originYNorm: 0,
+      dpr: 2,
+      reduceMotion: true,
+    });
+    expect(nativeReduced.springEnabled).toBe(false);
+    expect(nativeReduced.initialScaleX).toBe(1);
+    expect(nativeReduced.initialScaleY).toBe(1);
+    expect(nativeReduced.initialOffsetYPx).toBe(0);
+    expect(nativeReduced.opacityDurationSec).toBe(0.08);
+
+    const nativeCloseActive = resolveJellyNativeCloseAnim("popover", {
+      originXNorm: 0.88,
+      originYNorm: 0,
+      dpr: 1.5,
+      reduceMotion: false,
+    });
+    expect(nativeCloseActive.scaleEnabled).toBe(true);
+    expect(nativeCloseActive.targetScaleX).toBe(MOTION_TIMINGS.popover.exitScaleX);
+    expect(nativeCloseActive.targetScaleY).toBe(0.66);
+    expect(nativeCloseActive.targetOffsetYPx).toBeCloseTo(-8 * 1.5, 4);
+    expect(nativeCloseActive.durationSec).toBe(MOTION_TIMINGS.popover.exitDurationSec);
+
+    const nativeCloseReduced = resolveJellyNativeCloseAnim("menu", {
+      originXNorm: 0.2,
+      originYNorm: 0,
+      dpr: 2,
+      reduceMotion: true,
+    });
+    expect(nativeCloseReduced.scaleEnabled).toBe(false);
+    expect(nativeCloseReduced.targetScaleX).toBe(1);
+    expect(nativeCloseReduced.targetScaleY).toBe(1);
+    expect(nativeCloseReduced.targetOffsetYPx).toBe(0);
+    expect(nativeCloseReduced.durationSec).toBe(0.08);
+    expect(nativeCloseReduced.opacityDurationSec).toBe(0.08);
   });
 });

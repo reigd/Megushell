@@ -1615,6 +1615,80 @@ pub(crate) fn capture_popover_backdrop_json(
     }))
 }
 
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PopoverOpenAnimDto {
+    pub spring_enabled: bool,
+    pub origin_x_norm: f32,
+    pub origin_y_norm: f32,
+    pub initial_scale_x: f32,
+    pub initial_scale_y: f32,
+    pub initial_offset_y_px: f32,
+    pub stiffness_x: f32,
+    pub damping_x: f32,
+    pub mass_x: f32,
+    pub stiffness_y: f32,
+    pub damping_y: f32,
+    pub mass_y: f32,
+    pub opacity_duration_sec: f32,
+}
+
+fn clamp_finite_f32(v: f32, min: f32, max: f32, fallback: f32) -> f32 {
+    if v.is_finite() {
+        v.clamp(min, max)
+    } else {
+        fallback
+    }
+}
+
+impl PopoverOpenAnimDto {
+    fn to_ffi(&self) -> ffi::GgBackdropOpenAnim {
+        ffi::GgBackdropOpenAnim {
+            spring_enabled: u8::from(self.spring_enabled),
+            origin_x_norm: clamp_finite_f32(self.origin_x_norm, 0.0, 1.0, 0.5),
+            origin_y_norm: clamp_finite_f32(self.origin_y_norm, 0.0, 1.0, 0.0),
+            initial_scale_x: clamp_finite_f32(self.initial_scale_x, 0.25, 1.5, 0.8),
+            initial_scale_y: clamp_finite_f32(self.initial_scale_y, 0.25, 1.5, 0.7),
+            initial_offset_y_px: clamp_finite_f32(self.initial_offset_y_px, -120.0, 120.0, 0.0),
+            stiffness_x: clamp_finite_f32(self.stiffness_x, 40.0, 2000.0, 460.0),
+            damping_x: clamp_finite_f32(self.damping_x, 2.0, 200.0, 21.5),
+            mass_x: clamp_finite_f32(self.mass_x, 0.1, 10.0, 0.82),
+            stiffness_y: clamp_finite_f32(self.stiffness_y, 40.0, 2000.0, 410.0),
+            damping_y: clamp_finite_f32(self.damping_y, 2.0, 200.0, 18.5),
+            mass_y: clamp_finite_f32(self.mass_y, 0.1, 10.0, 0.88),
+            opacity_duration_sec: clamp_finite_f32(self.opacity_duration_sec, 0.0, 1.0, 0.13),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PopoverCloseAnimDto {
+    pub scale_enabled: bool,
+    pub origin_x_norm: f32,
+    pub origin_y_norm: f32,
+    pub target_scale_x: f32,
+    pub target_scale_y: f32,
+    pub target_offset_y_px: f32,
+    pub duration_sec: f32,
+    pub opacity_duration_sec: f32,
+}
+
+impl PopoverCloseAnimDto {
+    pub(crate) fn to_ffi(&self) -> ffi::GgBackdropCloseAnim {
+        ffi::GgBackdropCloseAnim {
+            scale_enabled: u8::from(self.scale_enabled),
+            origin_x_norm: clamp_finite_f32(self.origin_x_norm, 0.0, 1.0, 0.5),
+            origin_y_norm: clamp_finite_f32(self.origin_y_norm, 0.0, 1.0, 0.0),
+            target_scale_x: clamp_finite_f32(self.target_scale_x, 0.25, 1.5, 0.8),
+            target_scale_y: clamp_finite_f32(self.target_scale_y, 0.25, 1.5, 0.66),
+            target_offset_y_px: clamp_finite_f32(self.target_offset_y_px, -120.0, 120.0, -8.0),
+            duration_sec: clamp_finite_f32(self.duration_sec, 0.0, 1.0, 0.22),
+            opacity_duration_sec: clamp_finite_f32(self.opacity_duration_sec, 0.0, 1.0, 0.19),
+        }
+    }
+}
+
 pub(crate) fn begin_cloaked_popover_transition(state: &AppState, hwnd: isize) -> u64 {
     let seq = state.popover_reveal_seq.fetch_add(1, Ordering::AcqRel) + 1;
     state.popover_cloaked.store(true, Ordering::Release);
@@ -1626,15 +1700,25 @@ pub(crate) fn begin_cloaked_popover_transition(state: &AppState, hwnd: isize) ->
     seq
 }
 
-pub(crate) fn try_reveal_popover_for_seq(app: &AppHandle, state: &AppState, seq: u64) -> bool {
+pub(crate) fn try_reveal_popover_for_seq(
+    app: &AppHandle,
+    state: &AppState,
+    seq: u64,
+    open_anim: Option<&PopoverOpenAnimDto>,
+) -> bool {
     if !should_reveal_popover_for_seq(state, seq) {
         return false;
     }
     if let Some(win) = app.get_webview_window("popover") {
         if let Ok(hwnd) = hwnd_from_webview(&win) {
-            // SAFETY: Uncloak popover window after frontend committed the new content frame.
+            let native_anim = open_anim.map(PopoverOpenAnimDto::to_ffi);
+            let anim_ptr = native_anim
+                .as_ref()
+                .map_or(std::ptr::null(), std::ptr::from_ref);
+            // SAFETY: Uncloak popover window and trigger synchronized DComp open animation.
             unsafe {
                 let _ = ffi::gg_set_window_cloaked(hwnd, 0);
+                let _ = ffi::gg_play_window_backdrop_open_animation(hwnd, anim_ptr);
             }
         }
     }
@@ -1652,7 +1736,7 @@ pub(crate) fn spawn_popover_reveal_fallback(app: AppHandle, seq: u64) {
     drop(tauri::async_runtime::spawn_blocking(move || {
         std::thread::sleep(std::time::Duration::from_millis(180));
         if let Some(st) = app.try_state::<AppState>() {
-            let _ = try_reveal_popover_for_seq(&app, &st, seq);
+            let _ = try_reveal_popover_for_seq(&app, &st, seq, None);
         }
     }));
 }
@@ -1677,8 +1761,9 @@ pub fn reveal_popover_window(
     app: AppHandle,
     state: tauri::State<'_, AppState>,
     seq: u64,
+    open_anim: Option<PopoverOpenAnimDto>,
 ) -> AppResult<()> {
-    let _ = try_reveal_popover_for_seq(&app, &state, seq);
+    let _ = try_reveal_popover_for_seq(&app, &state, seq, open_anim.as_ref());
     Ok(())
 }
 
@@ -1805,7 +1890,16 @@ pub fn get_pending_dock_menu_payload(
 }
 
 #[tauri::command]
-pub fn close_popover_window(app: AppHandle, state: tauri::State<'_, AppState>) -> AppResult<()> {
+pub fn close_popover_window(
+    app: AppHandle,
+    state: tauri::State<'_, AppState>,
+    expected_seq: Option<u64>,
+) -> AppResult<()> {
+    if let Some(seq) = expected_seq {
+        if state.popover_reveal_seq.load(Ordering::Acquire) != seq {
+            return Ok(());
+        }
+    }
     if let Ok(mut guard) = state.pending_dock_menu.lock() {
         *guard = None;
     }

@@ -17,7 +17,7 @@ import {
 } from "lucide-react";
 import type { ResolvedTheme } from "../design/glass.tokens";
 import { MENUBAR_METRICS } from "../design/menubar.tokens";
-import { MOTION_SPRINGS, MOTION_TIMINGS, resolveTransition } from "../design/motion.tokens";
+import { buildJellyCloseTransition, buildJellyOpenTransition, MOTION_TIMINGS } from "../design/motion.tokens";
 import {
   AppearanceToggleIcon,
   AudioOutputIcon,
@@ -60,6 +60,7 @@ import type {
 } from "../shared/ipc/types";
 import { GlassBackdropCard } from "../shared/ui/GlassBackdropCard";
 import { LiquidGlassSurface, type LiquidGlassBackdropMode } from "../shared/ui/LiquidGlassSurface";
+import { getUntransformedViewportRect } from "./menuGeometry";
 import type { MenuActionDescriptor, TopMenuDefinition } from "./menuTypes";
 import {
   buildSpotlightResults,
@@ -92,6 +93,9 @@ export interface MenuBarStatusPopoverProps {
   theme: ResolvedTheme;
   reduceTransparency: boolean;
   reduceMotion: boolean;
+  openReady?: boolean;
+  closing?: boolean;
+  originXNorm?: number;
   backdrop?: ScreenBackdropSnapshot | null;
   glassBackdropMode?: LiquidGlassBackdropMode;
   status: SystemStatusSnapshot;
@@ -320,28 +324,6 @@ function formatRemainingDuration(seconds: number | null, lang: AppLanguage): str
   return translate(lang, "popover.battery.remainingMins", { mins });
 }
 
-function getUntransformedViewportRect(el: HTMLElement): {
-  left: number;
-  top: number;
-  width: number;
-  height: number;
-} {
-  let left = 0;
-  let top = 0;
-  let cur: HTMLElement | null = el;
-  while (cur) {
-    left += cur.offsetLeft - cur.scrollLeft;
-    top += cur.offsetTop - cur.scrollTop;
-    cur = cur.offsetParent as HTMLElement | null;
-  }
-  return {
-    left,
-    top,
-    width: el.offsetWidth,
-    height: el.offsetHeight,
-  };
-}
-
 function ControlCenterGlassTile({
   slider,
   theme,
@@ -388,6 +370,9 @@ export function MenuBarStatusPopover({
   theme,
   reduceTransparency,
   reduceMotion,
+  openReady = true,
+  closing = false,
+  originXNorm,
   backdrop = null,
   glassBackdropMode = "dom-refraction",
   status,
@@ -586,7 +571,8 @@ export function MenuBarStatusPopover({
                     ? 260
                     : 256;
   const padding = kind === "overflow" ? 8 : MENUBAR_METRICS.popoverPadding;
-  const transition = resolveTransition(MOTION_SPRINGS.popoverAppear, reduceMotion);
+  const openTransition = buildJellyOpenTransition("popover", reduceMotion);
+  const closeTransition = buildJellyCloseTransition("popover", reduceMotion);
 
   const effectiveVolPct = status.volumeMuted ? 0 : Math.round(status.volumeLevel * 100);
   const brightnessPct = Math.max(0, Math.min(100, status.brightnessPercent ?? 80));
@@ -709,23 +695,42 @@ export function MenuBarStatusPopover({
     }
   };
 
-  const floatingMotionProps =
-    glassBackdropMode === "native-transparent"
-      ? {
-          initial: { opacity: 0 },
-          animate: { opacity: 1 },
-          exit: { opacity: 0 },
-          transition: {
-            duration: reduceMotion ? 0.04 : 0.11,
-            ease: [0.22, 1, 0.36, 1] as const,
-          },
-        }
-      : {
-          initial: reduceMotion ? { opacity: 0 } : { opacity: 0, scale: MOTION_TIMINGS.popover.initialScale, y: -4 },
-          animate: { opacity: 1, scale: 1, y: 0 },
-          exit: { opacity: 0, scale: 0.96, transition: { duration: MOTION_TIMINGS.popover.exitDurationSec } },
-          transition,
-        };
+  const resolvedOriginX = Math.max(
+    0.08,
+    Math.min(0.92, Number.isFinite(originXNorm) ? (originXNorm as number) : kind === "spotlight" ? 0.5 : 0.88)
+  );
+  const popoverInitial = reduceMotion
+    ? { opacity: 0 }
+    : {
+        opacity: 0,
+        scaleX: MOTION_TIMINGS.popover.initialScaleX,
+        scaleY: MOTION_TIMINGS.popover.initialScaleY,
+        y: MOTION_TIMINGS.popover.initialY,
+      };
+  const popoverTarget = reduceMotion
+    ? { opacity: 1 }
+    : { opacity: 1, scaleX: 1, scaleY: 1, y: 0 };
+  const popoverExit = reduceMotion
+    ? { opacity: 0 }
+    : {
+        opacity: 0,
+        scaleX: MOTION_TIMINGS.popover.exitScaleX,
+        scaleY: MOTION_TIMINGS.popover.exitScaleY,
+        y: MOTION_TIMINGS.popover.exitY,
+      };
+  const floatingMotionProps = {
+    style: {
+      transformOrigin: `${Math.round(resolvedOriginX * 100)}% 0%`,
+      ...(closing ? { pointerEvents: "none" as const } : {}),
+    },
+    initial: popoverInitial,
+    animate: closing ? popoverExit : openReady ? popoverTarget : popoverInitial,
+    exit: {
+      ...popoverExit,
+      transition: closeTransition,
+    },
+    transition: closing ? closeTransition : openTransition,
+  };
 
   if (kind === "control-center") {
     return (
@@ -1587,10 +1592,7 @@ export function MenuBarStatusPopover({
   return (
     <motion.div
       className="gg-popover-shell"
-      initial={reduceMotion ? { opacity: 0 } : { opacity: 0, scale: MOTION_TIMINGS.popover.initialScale, y: -4 }}
-      animate={{ opacity: 1, scale: 1, y: 0 }}
-      exit={{ opacity: 0, scale: 0.96, transition: { duration: MOTION_TIMINGS.popover.exitDurationSec } }}
-      transition={transition}
+      {...floatingMotionProps}
     >
       <GlassBackdropCard
         slider={slider}

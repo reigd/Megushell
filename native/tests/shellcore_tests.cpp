@@ -637,6 +637,131 @@ TEST(ShellCoreS2, CompanionBackdropBlurMultiRectLifecycleAndBoundingState) {
   DestroyWindow(hwnd);
 }
 
+TEST(ShellCoreS2, DampedSpringEvaluatesJellyOvershootAndCloakedOpenAnimLifecycle) {
+  float x0 = 0.0f, v0 = 0.0f;
+  gg::eval_damped_spring(0.66f, 1.0f, 240.0f, 16.2f, 1.25f, 0.0f, x0, v0);
+  EXPECT_NEAR(x0, 0.66f, 1e-4f);
+  EXPECT_NEAR(v0, 0.0f, 1e-4f);
+
+  // Heavy underdamped popover Y spring must overshoot past 1.0, linger smoothly past 0.35s, and decay cleanly by 0.82s.
+  float peak_x = 0.0f;
+  for (int i = 1; i <= 40; ++i) {
+    const float t = static_cast<float>(i) * 0.01f;
+    float xt = 0.0f, vt = 0.0f;
+    gg::eval_damped_spring(0.66f, 1.0f, 240.0f, 16.2f, 1.25f, t, xt, vt);
+    EXPECT_TRUE(std::isfinite(xt));
+    EXPECT_TRUE(std::isfinite(vt));
+    if (xt > peak_x) peak_x = xt;
+  }
+  EXPECT_GT(peak_x, 1.04f);
+
+  float slow_x = 0.0f, slow_v = 0.0f;
+  gg::eval_damped_spring(0.66f, 1.0f, 240.0f, 16.2f, 1.25f, 0.35f, slow_x, slow_v);
+  EXPECT_GT(slow_x, 1.015f);
+
+  float end_x = 0.0f, end_v = 0.0f;
+  gg::eval_damped_spring(0.66f, 1.0f, 240.0f, 16.2f, 1.25f, 0.82f, end_x, end_v);
+  EXPECT_NEAR(end_x, 1.0f, 0.015f);
+
+  // Reverse-jelly close cubic-bezier evaluator must match endpoints, remain monotonic, and have finite derivatives.
+  float bz0 = -1.0f, bzd0 = 0.0f;
+  gg::eval_cubic_bezier(0.36f, 0.02f, 0.24f, 1.0f, 0.0f, bz0, bzd0);
+  EXPECT_NEAR(bz0, 0.0f, 1e-4f);
+  EXPECT_TRUE(std::isfinite(bzd0));
+
+  float prev_bz = bz0;
+  for (int i = 1; i <= 10; ++i) {
+    const float tn = static_cast<float>(i) * 0.1f;
+    float bz = 0.0f, bzd = 0.0f;
+    gg::eval_cubic_bezier(0.36f, 0.02f, 0.24f, 1.0f, tn, bz, bzd);
+    EXPECT_TRUE(std::isfinite(bz));
+    EXPECT_TRUE(std::isfinite(bzd));
+    EXPECT_GE(bz, prev_bz - 1e-5f);
+    prev_bz = bz;
+  }
+  EXPECT_NEAR(prev_bz, 1.0f, 1e-4f);
+
+  // Critical and overdamped inputs must never produce NaN/Inf.
+  float crit_x = 0.0f, crit_v = 0.0f;
+  gg::eval_damped_spring(0.8f, 1.0f, 400.0f, 40.0f, 1.0f, 0.15f, crit_x, crit_v);
+  EXPECT_TRUE(std::isfinite(crit_x));
+  EXPECT_TRUE(std::isfinite(crit_v));
+  EXPECT_GT(crit_x, 0.8f);
+  EXPECT_LE(crit_x, 1.001f);
+
+  float over_x = 0.0f, over_v = 0.0f;
+  gg::eval_damped_spring(0.8f, 1.0f, 400.0f, 60.0f, 1.0f, 0.15f, over_x, over_v);
+  EXPECT_TRUE(std::isfinite(over_x));
+  EXPECT_TRUE(std::isfinite(over_v));
+  EXPECT_GT(over_x, 0.8f);
+  EXPECT_LE(over_x, 1.001f);
+
+  // Cloaked owner parks companion hidden, then gg_play_window_backdrop_open_animation runs cleanly.
+  WNDCLASSEXW wc{};
+  wc.cbSize = sizeof(wc);
+  wc.lpfnWndProc = DefWindowProcW;
+  wc.hInstance = GetModuleHandleW(nullptr);
+  wc.lpszClassName = L"GGTestCloakedAnimOwnerWnd";
+  RegisterClassExW(&wc);
+
+  HWND hwnd = CreateWindowExW(
+      WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+      L"GGTestCloakedAnimOwnerWnd",
+      L"CloakedAnimOwner",
+      WS_POPUP,
+      120,
+      120,
+      360,
+      440,
+      nullptr,
+      nullptr,
+      GetModuleHandleW(nullptr),
+      nullptr);
+  ASSERT_NE(hwnd, nullptr);
+  ASSERT_EQ(gg_make_window_non_activating(reinterpret_cast<intptr_t>(hwnd), 1).code, 0);
+  ASSERT_EQ(gg_set_window_cloaked(reinterpret_cast<intptr_t>(hwnd), 1).code, 0);
+  ASSERT_EQ(gg_position_window(reinterpret_cast<intptr_t>(hwnd), 120, 120, 360, 440, 1, 1).code, 0);
+
+  const GgRegionRect rects[2] = {
+      {136, 136, 148, 68, 34},
+      {296, 136, 148, 68, 34},
+  };
+  ASSERT_EQ(gg_sync_window_backdrop_blur_rects(reinterpret_cast<intptr_t>(hwnd), 1, rects, 2, 12.5f, 1.2f).code, 0);
+
+  ASSERT_EQ(gg_set_window_cloaked(reinterpret_cast<intptr_t>(hwnd), 0).code, 0);
+  GgBackdropOpenAnim anim{};
+  anim.spring_enabled = 1;
+  anim.origin_x_norm = 0.88f;
+  anim.origin_y_norm = 0.0f;
+  anim.initial_scale_x = 0.80f;
+  anim.initial_scale_y = 0.66f;
+  anim.initial_offset_y_px = -8.0f;
+  anim.stiffness_x = 275.0f;
+  anim.damping_x = 18.8f;
+  anim.mass_x = 1.15f;
+  anim.stiffness_y = 240.0f;
+  anim.damping_y = 16.2f;
+  anim.mass_y = 1.25f;
+  anim.opacity_duration_sec = 0.14f;
+  ASSERT_EQ(gg_play_window_backdrop_open_animation(reinterpret_cast<intptr_t>(hwnd), &anim).code, 0);
+  ASSERT_EQ(gg_play_window_backdrop_open_animation(reinterpret_cast<intptr_t>(hwnd), nullptr).code, 0);
+
+  GgBackdropCloseAnim close_anim{};
+  close_anim.scale_enabled = 1;
+  close_anim.origin_x_norm = 0.88f;
+  close_anim.origin_y_norm = 0.0f;
+  close_anim.target_scale_x = 0.80f;
+  close_anim.target_scale_y = 0.66f;
+  close_anim.target_offset_y_px = -8.0f;
+  close_anim.duration_sec = 0.22f;
+  close_anim.opacity_duration_sec = 0.19f;
+  ASSERT_EQ(gg_play_window_backdrop_close_animation(reinterpret_cast<intptr_t>(hwnd), &close_anim).code, 0);
+  ASSERT_EQ(gg_play_window_backdrop_close_animation(reinterpret_cast<intptr_t>(hwnd), nullptr).code, 0);
+
+  ASSERT_EQ(gg_sync_window_backdrop_blur_rects(reinterpret_cast<intptr_t>(hwnd), 0, nullptr, 0, 0.0f, 1.0f).code, 0);
+  DestroyWindow(hwnd);
+}
+
 TEST(ShellCoreS2, LiquidGlassD3D11ShaderRefractsRimBlursCenterAndClipsAlpha) {
   gg::LiquidGlassD3D11Runtime rt;
   ASSERT_TRUE(rt.init(false));

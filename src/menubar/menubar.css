@@ -265,12 +265,14 @@
 .gg-menu-panel-slot {
   pointer-events: auto;
   flex-shrink: 0;
+  will-change: transform, opacity;
 }
 
 .gg-menu-submenu-floating {
   position: absolute;
   pointer-events: auto;
   z-index: 4;
+  will-change: transform, opacity;
 }
 
 .gg-menu-search-header {
@@ -992,6 +994,10 @@
 }
 
 /* Control Center Floating Liquid Glass Grid & Spotlight Popovers */
+.gg-popover-shell {
+  will-change: transform, opacity;
+}
+
 .gg-popover-shell--cc {
   background: transparent;
   pointer-events: none;

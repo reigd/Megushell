@@ -49,6 +49,37 @@ pub struct GgRegionRect {
 
 #[repr(C)]
 #[derive(Debug, Copy, Clone)]
+pub struct GgBackdropOpenAnim {
+    pub spring_enabled: u8,
+    pub origin_x_norm: f32,
+    pub origin_y_norm: f32,
+    pub initial_scale_x: f32,
+    pub initial_scale_y: f32,
+    pub initial_offset_y_px: f32,
+    pub stiffness_x: f32,
+    pub damping_x: f32,
+    pub mass_x: f32,
+    pub stiffness_y: f32,
+    pub damping_y: f32,
+    pub mass_y: f32,
+    pub opacity_duration_sec: f32,
+}
+
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct GgBackdropCloseAnim {
+    pub scale_enabled: u8,
+    pub origin_x_norm: f32,
+    pub origin_y_norm: f32,
+    pub target_scale_x: f32,
+    pub target_scale_y: f32,
+    pub target_offset_y_px: f32,
+    pub duration_sec: f32,
+    pub opacity_duration_sec: f32,
+}
+
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
 pub struct GgWindowInfo {
     pub hwnd: isize,
     pub pid: u32,
@@ -235,6 +266,14 @@ extern "C" {
         rect_count: u32,
         blur_sigma_px: f32,
         saturation: f32,
+    ) -> GgResult;
+    pub fn gg_play_window_backdrop_open_animation(
+        owner_hwnd: isize,
+        anim: *const GgBackdropOpenAnim,
+    ) -> GgResult;
+    pub fn gg_play_window_backdrop_close_animation(
+        owner_hwnd: isize,
+        anim: *const GgBackdropCloseAnim,
     ) -> GgResult;
     #[allow(dead_code)]
     pub fn gg_get_window_backdrop_blur_state(
