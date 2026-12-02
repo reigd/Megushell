@@ -88,6 +88,10 @@ unsafe extern "C" fn on_native_window_event(
         hwnd: isize,
     }
 
+    if matches!(event_kind, 1 | 4 | 6) {
+        menubar_commands::notify_window_event_for_recent_folders(hwnd);
+    }
+
     let _ = app.emit(
         "ggshell://window-event",
         Payload {
@@ -341,6 +345,9 @@ pub fn run() {
         ))
         .manage(app_state)
         .setup(move |app| {
+            let tracker_dir = app.state::<AppState>().app_data_dir.clone();
+            menubar_commands::init_recent_folder_tracker(tracker_dir);
+
             let boxed = TRACKER_APP_HANDLE.get_or_init(|| Box::new(app.handle().clone()));
             let ud = (&**boxed as *const tauri::AppHandle) as *mut std::ffi::c_void;
             // SAFETY: `ud` points to a leaked `'static` Box<AppHandle>.

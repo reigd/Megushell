@@ -519,8 +519,7 @@ export function MenuBarWindowApp() {
         key === "edit" ||
         key === "view" ||
         key === "go" ||
-        key === "window" ||
-        key === "help";
+        key === "window";
 
       let freshRecent = recentItems;
       let freshStatus = status;
@@ -529,7 +528,7 @@ export function MenuBarWindowApp() {
         const [mods, latestStatus, latestRec] = await Promise.all([
           bridge.getCursorAndModifiers().catch(() => ({ screenX: 0, screenY: 0, altDown: false })),
           !isTopMenu && key !== "spotlight" ? bridge.querySystemStatus().catch(() => status) : Promise.resolve(status),
-          key === "apple" || key === "spotlight"
+          key === "apple" || key === "go" || key === "spotlight"
             ? bridge.enumerateRecentItems().catch(() => recentItems)
             : Promise.resolve(recentItems),
         ]);
@@ -538,7 +537,7 @@ export function MenuBarWindowApp() {
         freshRecent = latestRec;
         if (openSeqRef.current !== seq) return;
         setStatus(latestStatus);
-        if (key === "apple" || key === "spotlight") setRecentItems(latestRec);
+        if (key === "apple" || key === "go" || key === "spotlight") setRecentItems(latestRec);
       } catch {
         // Fallback to cached snapshots
       }
@@ -564,7 +563,6 @@ export function MenuBarWindowApp() {
         menuKey: isTopMenu ? (key as TopMenuKey) : undefined,
         targetHwnd: frontWindow?.hwnd ?? 0,
         altHeld: cursorAlt,
-        showHelpSearch: key === "help",
         overflowItems,
         menuSnapshot: freshMenus,
         statusSnapshot: freshStatus,
@@ -573,7 +571,7 @@ export function MenuBarWindowApp() {
         trackedWindows: windows,
       });
       if (openSeqRef.current !== seq) return;
-      await bridge.setMenuInteractionWatch(true, key === "help" || key === "spotlight");
+      await bridge.setMenuInteractionWatch(true, key === "spotlight");
     },
     [bridge, frontWindow, monitor, monitorIndex, recentItems, status, store, windows]
   );

@@ -10,11 +10,13 @@
 #include <endpointvolume.h>
 #include <propkey.h>
 #include <functiondiscoverykeys_devpkey.h>
+#include <exdisp.h>
 #include <powrprof.h>
 #include <propvarutil.h>
 #include <shellapi.h>
 #include <shldisp.h>
 #include <shlobj.h>
+#include <shlwapi.h>
 #include <shobjidl.h>
 #include <wlanapi.h>
 #include <wrl/client.h>
@@ -1586,6 +1588,223 @@ GgResult gg_enumerate_recent_items(GgRecentItem** out_items, uint32_t* out_count
 
 void gg_free_recent_items(GgRecentItem* ptr) {
   std::free(ptr);
+}
+
+namespace {
+
+bool is_explorer_cabinet_window(HWND hwnd) {
+  if (!hwnd || !IsWindow(hwnd)) return false;
+  wchar_t cls[64]{};
+  const int len = GetClassNameW(hwnd, cls, static_cast<int>(std::size(cls)));
+  if (len <= 0) return false;
+  return _wcsicmp(cls, L"CabinetWClass") == 0 || _wcsicmp(cls, L"ExploreWClass") == 0;
+}
+
+int64_t current_unix_ms() {
+  FILETIME ft{};
+  GetSystemTimeAsFileTime(&ft);
+  ULARGE_INTEGER ui{};
+  ui.LowPart = ft.dwLowDateTime;
+  ui.HighPart = ft.dwHighDateTime;
+  if (ui.QuadPart <= 116444736000000000ULL) return 0;
+  return static_cast<int64_t>((ui.QuadPart - 116444736000000000ULL) / 10000ULL);
+}
+
+std::wstring normalize_folder_path(std::wstring p) {
+  while (p.size() > 3 && (p.back() == L'\\' || p.back() == L'/')) {
+    p.pop_back();
+  }
+  if (p.size() == 2 && p[1] == L':') {
+    p.push_back(L'\\');
+  }
+  return p;
+}
+
+bool extract_browser_folder_path(
+    IWebBrowserApp* browser,
+    HWND expected_active_tab,
+    std::wstring& out_path) {
+  out_path.clear();
+  if (!browser) return false;
+
+  ComPtr<IServiceProvider> sp;
+  if (SUCCEEDED(browser->QueryInterface(IID_PPV_ARGS(&sp))) && sp) {
+    ComPtr<IShellBrowser> shell_browser;
+    if (SUCCEEDED(sp->QueryService(SID_STopLevelBrowser, IID_PPV_ARGS(&shell_browser))) && shell_browser) {
+      if (expected_active_tab != nullptr) {
+        HWND tab_hwnd = nullptr;
+        if (SUCCEEDED(shell_browser->GetWindow(&tab_hwnd)) &&
+            tab_hwnd != nullptr &&
+            tab_hwnd != expected_active_tab) {
+          return false;
+        }
+      }
+
+      ComPtr<IShellView> shell_view;
+      if (SUCCEEDED(shell_browser->QueryActiveShellView(&shell_view)) && shell_view) {
+        ComPtr<IFolderView> folder_view;
+        if (SUCCEEDED(shell_view.As(&folder_view)) && folder_view) {
+          ComPtr<IPersistFolder2> persist_folder;
+          if (SUCCEEDED(folder_view->GetFolder(IID_PPV_ARGS(&persist_folder))) && persist_folder) {
+            LPITEMIDLIST pidl = nullptr;
+            if (SUCCEEDED(persist_folder->GetCurFolder(&pidl)) && pidl) {
+              wchar_t path_buf[MAX_PATH * 2]{};
+              const BOOL ok = SHGetPathFromIDListW(pidl, path_buf);
+              CoTaskMemFree(pidl);
+              if (ok && path_buf[0] != L'\0') {
+                out_path = path_buf;
+                return true;
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+
+  BSTR url_bstr = nullptr;
+  if (SUCCEEDED(browser->get_LocationURL(&url_bstr)) && url_bstr) {
+    wchar_t path_buf[MAX_PATH * 2]{};
+    DWORD cap = static_cast<DWORD>(std::size(path_buf));
+    const HRESULT hr = PathCreateFromUrlW(url_bstr, path_buf, &cap, 0);
+    SysFreeString(url_bstr);
+    if (SUCCEEDED(hr) && path_buf[0] != L'\0') {
+      out_path = path_buf;
+      return true;
+    }
+  }
+  return false;
+}
+
+}  // namespace
+
+GgResult gg_enumerate_open_explorer_folders(
+    intptr_t focus_hwnd_raw,
+    GgRecentItem** out_items,
+    uint32_t* out_count) {
+  if (!out_items || !out_count) return gg::err_result(ERROR_INVALID_PARAMETER, "null output parameter");
+  *out_items = nullptr;
+  *out_count = 0;
+
+  try {
+    HWND focus = nullptr;
+    if (focus_hwnd_raw != 0) {
+      focus = (focus_hwnd_raw == -1)
+                  ? GetForegroundWindow()
+                  : reinterpret_cast<HWND>(focus_hwnd_raw);
+      if (focus) {
+        if (HWND root = GetAncestor(focus, GA_ROOT)) {
+          focus = root;
+        }
+      }
+      if (!is_explorer_cabinet_window(focus)) {
+        return gg::ok_result();
+      }
+    }
+
+    gg::ScopedComInit com(COINIT_APARTMENTTHREADED);
+    ComPtr<IShellWindows> shell_windows;
+    if (FAILED(CoCreateInstance(CLSID_ShellWindows, nullptr, CLSCTX_ALL, IID_PPV_ARGS(&shell_windows))) ||
+        !shell_windows) {
+      return gg::ok_result();
+    }
+
+    long count = 0;
+    if (FAILED(shell_windows->get_Count(&count)) || count <= 0) {
+      return gg::ok_result();
+    }
+
+    std::vector<std::wstring> paths;
+    std::unordered_set<std::wstring> seen_lower;
+    auto push_path = [&](const std::wstring& raw, bool front) {
+      std::error_code ec;
+      if (raw.empty() || !std::filesystem::is_directory(raw, ec)) return;
+      std::wstring norm = normalize_folder_path(raw);
+      std::wstring lower = norm;
+      for (auto& ch : lower) ch = static_cast<wchar_t>(std::towlower(ch));
+      if (!seen_lower.insert(lower).second) return;
+      if (front) {
+        paths.insert(paths.begin(), std::move(norm));
+      } else {
+        paths.push_back(std::move(norm));
+      }
+    };
+
+    const HWND fg_hwnd = GetForegroundWindow();
+    auto collect_pass = [&](bool use_active_tab_filter) {
+      for (long i = 0; i < count; ++i) {
+        VARIANT idx{};
+        idx.vt = VT_I4;
+        idx.lVal = i;
+        ComPtr<IDispatch> disp;
+        if (FAILED(shell_windows->Item(idx, &disp)) || !disp) continue;
+
+        ComPtr<IWebBrowserApp> browser;
+        if (FAILED(disp.As(&browser)) || !browser) continue;
+
+        SHANDLE_PTR b_hwnd_raw = 0;
+        if (FAILED(browser->get_HWND(&b_hwnd_raw)) || b_hwnd_raw == 0) continue;
+        HWND b_hwnd = reinterpret_cast<HWND>(b_hwnd_raw);
+
+        if (focus != nullptr) {
+          if (b_hwnd != focus) continue;
+        } else if (!is_explorer_cabinet_window(b_hwnd)) {
+          continue;
+        }
+
+        HWND active_tab = use_active_tab_filter
+                              ? FindWindowExW(b_hwnd, nullptr, L"ShellTabWindowClass", nullptr)
+                              : nullptr;
+        std::wstring folder_path;
+        if (!extract_browser_folder_path(browser.Get(), active_tab, folder_path)) {
+          continue;
+        }
+        push_path(folder_path, focus == nullptr && b_hwnd == fg_hwnd);
+      }
+    };
+
+    collect_pass(true);
+    if (focus != nullptr && paths.empty()) {
+      collect_pass(false);
+    }
+
+    if (paths.empty()) {
+      return gg::ok_result();
+    }
+
+    const int64_t now_ms = current_unix_ms();
+    std::vector<GgRecentItem> list;
+    const size_t limit = (std::min<size_t>)(paths.size(), 16);
+    list.reserve(limit);
+    for (size_t i = 0; i < limit; ++i) {
+      const std::wstring& norm = paths[i];
+      std::filesystem::path fp(norm);
+      std::wstring leaf = fp.filename().wstring();
+      if (leaf.empty()) {
+        leaf = norm;
+        while (leaf.size() > 2 && (leaf.back() == L'\\' || leaf.back() == L'/')) {
+          leaf.pop_back();
+        }
+      }
+      GgRecentItem item{};
+      gg::copy_cstr(item.label, sizeof(item.label), gg::wide_to_utf8(leaf));
+      gg::copy_cstr(item.path, sizeof(item.path), gg::wide_to_utf8(norm));
+      item.is_app = 0;
+      item.modified_ms = now_ms - static_cast<int64_t>(i);
+      list.push_back(item);
+    }
+
+    auto* buf = static_cast<GgRecentItem*>(std::malloc(sizeof(GgRecentItem) * list.size()));
+    if (!buf) return gg::err_result(ERROR_OUTOFMEMORY, "malloc failed");
+    std::memcpy(buf, list.data(), sizeof(GgRecentItem) * list.size());
+    *out_items = buf;
+    *out_count = static_cast<uint32_t>(list.size());
+    return gg::ok_result();
+  } catch (const std::exception& ex) {
+    return gg::err_result(-1, ex.what());
+  } catch (...) {
+    return gg::err_result(-1, "unknown error in gg_enumerate_open_explorer_folders");
+  }
 }
 
 GgResult gg_open_system_action(const char* action_utf8, const char* arg_utf8) {

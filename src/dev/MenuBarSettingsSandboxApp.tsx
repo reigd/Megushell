@@ -101,7 +101,6 @@ function readInitialSandboxOverrides() {
     "view",
     "go",
     "window",
-    "help",
     "calendar",
     "network",
     "battery",

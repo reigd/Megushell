@@ -418,6 +418,11 @@ extern "C" {
         out_items: *mut *mut GgRecentItem,
         out_count: *mut u32,
     ) -> GgResult;
+    pub fn gg_enumerate_open_explorer_folders(
+        focus_hwnd_raw: isize,
+        out_items: *mut *mut GgRecentItem,
+        out_count: *mut u32,
+    ) -> GgResult;
     pub fn gg_free_recent_items(ptr: *mut GgRecentItem);
     pub fn gg_open_system_action(action_utf8: *const c_char, arg_utf8: *const c_char) -> GgResult;
 }

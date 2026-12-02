@@ -442,11 +442,11 @@ export function PopoverWindowApp() {
       const nextPayload: ShellPopoverPayload = {
         ...shellPayload,
         menuKey: nextMenu.key as TopMenuKey,
-        showHelpSearch: nextMenu.key === "help",
+        showHelpSearch: false,
       };
       setShellPayload(nextPayload);
       void bridge.openShellPopover(nextPayload);
-      void bridge.setMenuInteractionWatch(true, nextMenu.key === "help");
+      void bridge.setMenuInteractionWatch(true, false);
     },
     [bridge, shellPayload]
   );
@@ -568,7 +568,7 @@ export function PopoverWindowApp() {
     const hostWidthCss = (shellPayload._hostRect?.width ?? 760) / dpr;
     const hostHeightCss = (shellPayload._hostRect?.height ?? 600) / dpr;
     const rawAnchorCss = Math.round((shellPayload.anchorScreenX - hostLeft) / dpr);
-    const panelWidthCss = activeMenu.key === "help" ? 292 : 244;
+    const panelWidthCss = 244;
     const anchorLeftCss = Math.max(4, Math.min(hostWidthCss - panelWidthCss - 4, rawAnchorCss));
     const anchorTopCss = 4;
 

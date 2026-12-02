@@ -367,6 +367,10 @@ GgResult gg_send_shortcut_to_hwnd(
     uint16_t vk_code);
 GgResult gg_window_command(intptr_t hwnd, uint32_t cmd);
 GgResult gg_enumerate_recent_items(GgRecentItem** out_items, uint32_t* out_count);
+GgResult gg_enumerate_open_explorer_folders(
+    intptr_t focus_hwnd_raw,
+    GgRecentItem** out_items,
+    uint32_t* out_count);
 void gg_free_recent_items(GgRecentItem* ptr);
 GgResult gg_open_system_action(const char* action_utf8, const char* arg_utf8);
 

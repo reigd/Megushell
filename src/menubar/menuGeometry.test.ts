@@ -241,6 +241,16 @@ describe("menuGeometry & builders", () => {
       allWindows: MOCK_WINDOWS,
       recentItems: [
         { label: "Notes.md", path: "C:\\Users\\Alex\\Documents\\Notes.md", isApp: false, modifiedMs: 20 },
+        { label: "Iso", path: "D:\\Iso\\", isApp: false, isFolder: true, modifiedMs: 19 },
+        { label: "readme.txt", path: "C:\\readme.txt", isApp: false, isFolder: false, modifiedMs: 18 },
+        { label: "Alpha", path: "C:\\Projects\\Alpha", isApp: false, isFolder: true, modifiedMs: 17 },
+        { label: "Beta", path: "C:\\Projects\\Beta", isApp: false, isFolder: true, modifiedMs: 16 },
+        { label: "Gamma", path: "C:\\Projects\\Gamma", isApp: false, isFolder: true, modifiedMs: 15 },
+        { label: "Delta", path: "C:\\Projects\\Delta", isApp: false, isFolder: true, modifiedMs: 14 },
+        { label: "Epsilon", path: "C:\\Projects\\Epsilon", isApp: false, isFolder: true, modifiedMs: 13 },
+        { label: "Zeta", path: "C:\\Projects\\Zeta", isApp: false, isFolder: true, modifiedMs: 12 },
+        { label: "Eta", path: "C:\\Projects\\Eta", isApp: false, isFolder: true, modifiedMs: 11 },
+        { label: "Theta", path: "C:\\Projects\\Theta", isApp: false, isFolder: true, modifiedMs: 10 },
       ],
       status: MOCK_STATUS,
       themePreference: "auto",
@@ -253,7 +263,6 @@ describe("menuGeometry & builders", () => {
       "view",
       "go",
       "window",
-      "help",
     ]);
     const finderFile = finderMenus.find((m) => m.key === "file");
     expect(finderFile?.items.some((i) => i.id === "file-new-finder")).toBe(true);
@@ -277,6 +286,29 @@ describe("menuGeometry & builders", () => {
         arg: "C:\\Users\\Alex\\Documents",
       },
     });
+    expect(recentFoldersSub[1]).toMatchObject({
+      label: "Iso",
+      action: {
+        type: "system-action",
+        action: "open-path",
+        arg: "D:\\Iso",
+      },
+    });
+    expect(recentFoldersSub[2]).toMatchObject({
+      label: "C:",
+      action: {
+        type: "system-action",
+        action: "open-path",
+        arg: "C:\\",
+      },
+    });
+    expect(recentFoldersSub).toHaveLength(10);
+
+    const appleRecentSub = finderMenus
+      .find((m) => m.key === "apple")
+      ?.items.find((i) => i.id === "apple-recent")?.submenu ?? [];
+    expect(appleRecentSub.some((i) => i.label === "Notes.md")).toBe(true);
+    expect(appleRecentSub.some((i) => i.label === "Iso")).toBe(false);
     const desktopRow = goMenu?.items.find((i) => i.id === "go-desktop");
     expect(desktopRow?.action).toEqual({
       type: "system-action",
@@ -299,7 +331,6 @@ describe("menuGeometry & builders", () => {
       "view",
       "go",
       "window",
-      "help",
     ]);
     const codeGo = codeMenus.find((m) => m.key === "go");
     expect(codeGo?.items.find((i) => i.id === "go-back")?.disabled).toBe(false);

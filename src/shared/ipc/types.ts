@@ -405,6 +405,7 @@ export interface RecentItemEntry {
   label: string;
   path: string;
   isApp: boolean;
+  isFolder?: boolean;
   modifiedMs: number;
 }
 

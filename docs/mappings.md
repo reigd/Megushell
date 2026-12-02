@@ -29,7 +29,7 @@ Frontmost display name resolves via `resolveFrontmostAppDisplayName` (`explorer.
 | `Show All` | — | `gg_window_command(0, 3)` (restores minimized tracked windows) | `!allWindows.some(w => w.isMinimized)` |
 | `Quit <App>` (`Alt`: `Force Quit <App>...`) | `⌘Q` (`⌥⌘Q`) | Graceful `WM_CLOSE` (`force = false`) or process terminate (`force = true`) | `targetPid === 0 || appName === "Finder"` |
 
-## 3. Standard App Menus (`File`, `Edit`, `View`, `Window`, `Help`)
+## 3. Standard App Menus (`File`, `Edit`, `View`, `Window`)
 Sent to non-Finder tracked `targetHwnd` via `gg_send_shortcut_to_hwnd` (restores focus to `targetHwnd` after menu dismiss, releases modifier state, and dispatches `SendInput` atomically) or `gg_window_command`.
 
 | Menu | Item | Mac Label Shortcut | Windows Dispatch (`vkCode`) / Action |
@@ -61,9 +61,6 @@ Sent to non-Finder tracked `targetHwnd` via `gg_send_shortcut_to_hwnd` (restores
 | **Window** | `Move & Resize >` (`Halves`, `Quarters`, `Fill`, `Center`) | `⌃⌘←/→/↑/↓` | `gg_window_command(hwnd, 4..13)` (`SetWindowPos` on `rcWork` halves/quarters with `DWMWA_EXTENDED_FRAME_BOUNDS` offset) |
 | **Window** | `Bring All to Front` | — | `gg_window_command(hwnd, 2)` (raises same-PID visible windows) |
 | **Window** | Active window rows (up to 10) | — | `activateWindow(hwnd)` (checkmark on frontmost; `Min` badge if minimized) |
-| **Help** | `Search` input | — | Live filter across `File`/`Edit`/`View`/`Window`/`Help` with breadcrumb paths |
-| **Help** | `Menu Bar & Shortcuts Settings...` | — | Opens Settings (`menubar` pane) |
-| **Help** | `<App> Help` | `F1` | `F1` (`0x70`) |
 
 ## 4. Right Status Items & Popovers
 - **Movable Items (ordered via `statusItemOrder`, `Alt+Drag` reorderable, auto-fold into native `»` Overflow on narrow bars):**

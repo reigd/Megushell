@@ -48,7 +48,7 @@ export interface MenuItemNode {
   altAction?: MenuActionDescriptor;
 }
 
-export type TopMenuKey = "apple" | "app" | "file" | "edit" | "view" | "go" | "window" | "help";
+export type TopMenuKey = "apple" | "app" | "file" | "edit" | "view" | "go" | "window";
 
 export interface TopMenuDefinition {
   key: TopMenuKey;

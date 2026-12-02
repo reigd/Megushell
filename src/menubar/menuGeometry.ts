@@ -442,7 +442,7 @@ export function buildMenuBarMenus(params: BuildMenuBarParams): TopMenuDefinition
   const canSendShortcuts = targetHwnd !== 0 && !isFinder;
 
   const recentApps = recentItems.filter((item) => item.isApp).slice(0, 5);
-  const recentDocs = recentItems.filter((item) => !item.isApp).slice(0, 6);
+  const recentDocs = recentItems.filter((item) => !item.isApp && !item.isFolder).slice(0, 6);
   const recentSubmenu: MenuItemNode[] =
     recentApps.length > 0 || recentDocs.length > 0
       ? [
@@ -962,37 +962,21 @@ export function buildMenuBarMenus(params: BuildMenuBarParams): TopMenuDefinition
     ],
   };
 
-  const helpMenu: TopMenuDefinition = {
-    key: "help",
-    title: "Help",
-    items: [
-      {
-        id: "help-search-input",
-        kind: "search-header",
-        label: "Search",
-      },
-      { id: "help-sep-1", kind: "separator" },
-      {
-        id: "help-ggshell",
-        kind: "item",
-        label: "Menu Bar & Shortcuts Settings...",
-        action: { type: "open-settings", pane: "menubar" },
-      },
-      mappedShortcutItem("help-app", `${appName} Help`, targetHwnd, { key: "F1" }, { vkCode: 0x70 }),
-    ],
-  };
-
   const seenRecentDirs = new Set<string>();
   const recentFolderEntries: Array<{ label: string; dir: string }> = [];
   for (const item of recentItems) {
-    const dir = item.path.replace(/[\\/][^\\/]+$/, "");
-    if (!dir || dir === item.path) continue;
+    const trimmed = item.path.replace(/[\\/]+$/, "");
+    let dir = item.isFolder ? trimmed : trimmed.replace(/[\\/][^\\/]+$/, "");
+    if (!dir || (!item.isFolder && dir === trimmed)) continue;
+    if (/^[A-Za-z]:$/.test(dir)) {
+      dir = `${dir}\\`;
+    }
     const norm = dir.toLowerCase();
     if (seenRecentDirs.has(norm)) continue;
     seenRecentDirs.add(norm);
-    const leaf = dir.split(/[\\/]/).filter(Boolean).pop() || dir;
+    const leaf = dir.replace(/[\\/]+$/, "").split(/[\\/]/).filter(Boolean).pop() || dir;
     recentFolderEntries.push({ label: leaf, dir });
-    if (recentFolderEntries.length >= 6) break;
+    if (recentFolderEntries.length >= 10) break;
   }
 
   const recentFolderItems: MenuItemNode[] =
@@ -1113,5 +1097,5 @@ export function buildMenuBarMenus(params: BuildMenuBarParams): TopMenuDefinition
     ],
   };
 
-  return [appleMenu, appMenu, fileMenu, editMenu, viewMenu, goMenu, windowMenu, helpMenu];
+  return [appleMenu, appMenu, fileMenu, editMenu, viewMenu, goMenu, windowMenu];
 }

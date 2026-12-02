@@ -82,7 +82,7 @@ export function MacMenuPanel({
     return filterHelpSearchEntries(allMenus, helpQuery, 9);
   }, [allMenus, hasHelpSearch, helpQuery]);
 
-  const panelWidth = menu.key === "help" ? 292 : 244;
+  const panelWidth = hasHelpSearch ? 292 : 244;
 
   // Reset transient highlight & submenu whenever switching to another top-bar menu.
   useEffect(() => {

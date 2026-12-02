@@ -219,6 +219,7 @@ pub struct RecentItemDto {
     pub label: String,
     pub path: String,
     pub is_app: bool,
+    pub is_folder: bool,
     pub modified_ms: i64,
 }
 
@@ -565,7 +566,240 @@ pub async fn media_control(action: String) -> AppResult<()> {
     .map_err(|e| AppError::Invalid(format!("worker join failed: {e}")))?
 }
 
-pub(crate) fn enumerate_recent_items_sync() -> AppResult<Vec<RecentItemDto>> {
+const RECENT_FOLDERS_CAP: usize = 16;
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct StoredRecentFolder {
+    pub path: String,
+    pub visited_ms: i64,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct RecentFolderStore {
+    pub folders: Vec<StoredRecentFolder>,
+}
+
+impl RecentFolderStore {
+    pub(crate) fn normalize_folder_path(raw: &str) -> Option<String> {
+        let mut s = raw.trim().to_string();
+        if s.is_empty() {
+            return None;
+        }
+        while s.len() > 3 && (s.ends_with('\\') || s.ends_with('/')) {
+            s.pop();
+        }
+        let bytes = s.as_bytes();
+        if bytes.len() == 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+            s.push('\\');
+        }
+        Some(s)
+    }
+
+    pub(crate) fn folder_leaf_label(path: &str) -> String {
+        let trimmed = path.trim_end_matches(['\\', '/']);
+        if trimmed.is_empty() {
+            return path.to_string();
+        }
+        trimmed
+            .rsplit(['\\', '/'])
+            .find(|seg| !seg.is_empty())
+            .unwrap_or(trimmed)
+            .to_string()
+    }
+
+    pub(crate) fn record_paths(
+        &mut self,
+        paths: &[String],
+        now_ms: i64,
+        promote_existing: bool,
+    ) -> bool {
+        let mut changed = false;
+        for (idx, raw) in paths.iter().enumerate() {
+            let Some(norm) = Self::normalize_folder_path(raw) else {
+                continue;
+            };
+            let norm_low = norm.to_lowercase();
+            let stamp = now_ms.saturating_sub(idx as i64);
+            if let Some(pos) = self
+                .folders
+                .iter()
+                .position(|entry| entry.path.to_lowercase() == norm_low)
+            {
+                if promote_existing {
+                    let already_front = pos == 0;
+                    let recent_enough =
+                        stamp.saturating_sub(self.folders[pos].visited_ms) < 5_000;
+                    if !already_front || !recent_enough {
+                        self.folders[pos].visited_ms = stamp.max(self.folders[pos].visited_ms);
+                        changed = true;
+                    }
+                }
+            } else {
+                let effective_stamp = if promote_existing {
+                    stamp
+                } else {
+                    self.folders
+                        .last()
+                        .map(|last| last.visited_ms.saturating_sub(1).min(stamp))
+                        .unwrap_or(stamp)
+                };
+                self.folders.push(StoredRecentFolder {
+                    path: norm,
+                    visited_ms: effective_stamp,
+                });
+                changed = true;
+            }
+        }
+        if changed {
+            self.folders
+                .sort_by_key(|entry| std::cmp::Reverse(entry.visited_ms));
+            if self.folders.len() > RECENT_FOLDERS_CAP {
+                self.folders.truncate(RECENT_FOLDERS_CAP);
+            }
+        }
+        changed
+    }
+
+    pub(crate) fn load_from_disk(file: &Path) -> Self {
+        let Ok(raw) = std::fs::read_to_string(file) else {
+            return Self::default();
+        };
+        let mut parsed = serde_json::from_str::<Self>(&raw).unwrap_or_default();
+        parsed
+            .folders
+            .sort_by_key(|entry| std::cmp::Reverse(entry.visited_ms));
+        if parsed.folders.len() > RECENT_FOLDERS_CAP {
+            parsed.folders.truncate(RECENT_FOLDERS_CAP);
+        }
+        parsed
+    }
+
+    pub(crate) fn save_atomic(&self, file: &Path) -> AppResult<()> {
+        write_json_atomic(file, self)
+    }
+}
+
+struct RecentFolderTracker {
+    store: Mutex<RecentFolderStore>,
+    file_path: std::path::PathBuf,
+    sender: std::sync::mpsc::SyncSender<isize>,
+}
+
+static RECENT_FOLDER_TRACKER: OnceLock<RecentFolderTracker> = OnceLock::new();
+
+fn current_unix_ms_rust() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+fn query_open_explorer_folders_sync(focus_hwnd_raw: isize) -> AppResult<Vec<String>> {
+    let mut ptr: *mut ffi::GgRecentItem = std::ptr::null_mut();
+    let mut count: u32 = 0;
+    // SAFETY: Out pointers valid; array freed below via `gg_free_recent_items`.
+    let res = unsafe {
+        ffi::gg_enumerate_open_explorer_folders(focus_hwnd_raw, &mut ptr, &mut count)
+    };
+    ffi::check_result(res)?;
+
+    let mut out = Vec::with_capacity(count as usize);
+    if !ptr.is_null() && count > 0 {
+        // SAFETY: `ptr` holds `count` entries allocated by `shellcore`.
+        let slice = unsafe { std::slice::from_raw_parts(ptr, count as usize) };
+        for item in slice {
+            let p = ffi::cstr_array_to_string(&item.path);
+            if !p.is_empty() {
+                out.push(p);
+            }
+        }
+        // SAFETY: Matches allocation from `gg_enumerate_open_explorer_folders`.
+        unsafe { ffi::gg_free_recent_items(ptr) };
+    }
+    Ok(out)
+}
+
+fn record_explorer_folders_into_tracker(
+    tracker: &RecentFolderTracker,
+    paths: &[String],
+    promote_existing: bool,
+) {
+    if paths.is_empty() {
+        return;
+    }
+    let now_ms = current_unix_ms_rust();
+    let snapshot_to_save = {
+        let mut guard = tracker.store.lock().unwrap_or_else(|e| e.into_inner());
+        if guard.record_paths(paths, now_ms, promote_existing) {
+            Some(guard.clone())
+        } else {
+            None
+        }
+    };
+    if let Some(snapshot) = snapshot_to_save {
+        let _ = snapshot.save_atomic(&tracker.file_path);
+    }
+}
+
+pub(crate) fn init_recent_folder_tracker(app_data_dir: std::path::PathBuf) {
+    if RECENT_FOLDER_TRACKER.get().is_some() {
+        return;
+    }
+    let file_path = app_data_dir.join("recent-folders.json");
+    let store = RecentFolderStore::load_from_disk(&file_path);
+    let (tx, rx) = std::sync::mpsc::sync_channel::<isize>(32);
+    let tracker = RecentFolderTracker {
+        store: Mutex::new(store),
+        file_path,
+        sender: tx,
+    };
+    if RECENT_FOLDER_TRACKER.set(tracker).is_err() {
+        return;
+    }
+
+    let _ = std::thread::Builder::new()
+        .name("ggshell-recent-folders".into())
+        .spawn(move || {
+            if let Some(t) = RECENT_FOLDER_TRACKER.get() {
+                if let Ok(all_open) = query_open_explorer_folders_sync(0) {
+                    record_explorer_folders_into_tracker(t, &all_open, false);
+                }
+                if let Ok(fg_open) = query_open_explorer_folders_sync(-1) {
+                    record_explorer_folders_into_tracker(t, &fg_open, true);
+                }
+            }
+            while let Ok(first_hwnd) = rx.recv() {
+                std::thread::sleep(std::time::Duration::from_millis(90));
+                let mut latest_hwnd = first_hwnd;
+                while let Ok(next_hwnd) = rx.try_recv() {
+                    if next_hwnd != 0 {
+                        latest_hwnd = next_hwnd;
+                    }
+                }
+                if latest_hwnd == 0 {
+                    continue;
+                }
+                if let Some(t) = RECENT_FOLDER_TRACKER.get() {
+                    if let Ok(paths) = query_open_explorer_folders_sync(latest_hwnd) {
+                        record_explorer_folders_into_tracker(t, &paths, true);
+                    }
+                }
+            }
+        });
+}
+
+pub(crate) fn notify_window_event_for_recent_folders(hwnd: isize) {
+    if hwnd == 0 {
+        return;
+    }
+    if let Some(tracker) = RECENT_FOLDER_TRACKER.get() {
+        let _ = tracker.sender.try_send(hwnd);
+    }
+}
+
+fn read_os_recent_items_sync() -> AppResult<Vec<RecentItemDto>> {
     let mut ptr: *mut ffi::GgRecentItem = std::ptr::null_mut();
     let mut count: u32 = 0;
     // SAFETY: Out pointers valid; array freed below via `gg_free_recent_items`.
@@ -577,10 +811,13 @@ pub(crate) fn enumerate_recent_items_sync() -> AppResult<Vec<RecentItemDto>> {
         // SAFETY: `ptr` holds `count` entries allocated by `shellcore`.
         let slice = unsafe { std::slice::from_raw_parts(ptr, count as usize) };
         for item in slice {
+            let path = ffi::cstr_array_to_string(&item.path);
+            let is_folder = std::path::Path::new(&path).is_dir();
             out.push(RecentItemDto {
                 label: ffi::cstr_array_to_string(&item.label),
-                path: ffi::cstr_array_to_string(&item.path),
+                path,
                 is_app: item.is_app != 0,
+                is_folder,
                 modified_ms: item.modified_ms,
             });
         }
@@ -588,6 +825,83 @@ pub(crate) fn enumerate_recent_items_sync() -> AppResult<Vec<RecentItemDto>> {
         unsafe { ffi::gg_free_recent_items(ptr) };
     }
     Ok(out)
+}
+
+pub(crate) fn enumerate_recent_items_sync() -> AppResult<Vec<RecentItemDto>> {
+    if let Some(tracker) = RECENT_FOLDER_TRACKER.get() {
+        if let Ok(fg_paths) = query_open_explorer_folders_sync(-1) {
+            record_explorer_folders_into_tracker(tracker, &fg_paths, true);
+        }
+        if let Ok(all_paths) = query_open_explorer_folders_sync(0) {
+            record_explorer_folders_into_tracker(tracker, &all_paths, false);
+        }
+    }
+
+    let os_items = read_os_recent_items_sync()?;
+    let tracked_folders: Vec<StoredRecentFolder> = if let Some(tracker) = RECENT_FOLDER_TRACKER.get() {
+        let guard = tracker.store.lock().unwrap_or_else(|e| e.into_inner());
+        guard.folders.clone()
+    } else {
+        let now_ms = current_unix_ms_rust();
+        query_open_explorer_folders_sync(0)
+            .unwrap_or_default()
+            .into_iter()
+            .enumerate()
+            .map(|(idx, path)| StoredRecentFolder {
+                path,
+                visited_ms: now_ms.saturating_sub(idx as i64),
+            })
+            .collect()
+    };
+
+    let mut merged: Vec<RecentItemDto> = Vec::with_capacity(os_items.len() + tracked_folders.len());
+    let mut index_by_norm: std::collections::HashMap<String, usize> =
+        std::collections::HashMap::new();
+
+    for folder in tracked_folders {
+        let Some(norm) = RecentFolderStore::normalize_folder_path(&folder.path) else {
+            continue;
+        };
+        if !std::path::Path::new(&norm).is_dir() {
+            continue;
+        }
+        let key = norm.to_lowercase();
+        if let Some(&idx) = index_by_norm.get(&key) {
+            if folder.visited_ms > merged[idx].modified_ms {
+                merged[idx].modified_ms = folder.visited_ms;
+            }
+            merged[idx].is_folder = true;
+            continue;
+        }
+        index_by_norm.insert(key, merged.len());
+        merged.push(RecentItemDto {
+            label: RecentFolderStore::folder_leaf_label(&norm),
+            path: norm,
+            is_app: false,
+            is_folder: true,
+            modified_ms: folder.visited_ms,
+        });
+    }
+
+    for item in os_items {
+        let key = RecentFolderStore::normalize_folder_path(&item.path)
+            .unwrap_or_else(|| item.path.clone())
+            .to_lowercase();
+        if let Some(&idx) = index_by_norm.get(&key) {
+            if item.modified_ms > merged[idx].modified_ms {
+                merged[idx].modified_ms = item.modified_ms;
+            }
+            if item.is_folder {
+                merged[idx].is_folder = true;
+            }
+            continue;
+        }
+        index_by_norm.insert(key, merged.len());
+        merged.push(item);
+    }
+
+    merged.sort_by_key(|item| std::cmp::Reverse(item.modified_ms));
+    Ok(merged)
 }
 
 #[tauri::command]
@@ -1470,7 +1784,78 @@ mod tests {
         assert!((0.0..=1.0).contains(&lum));
 
         let recent = enumerate_recent_items_sync().expect("recent items query succeeds");
-        assert!(recent.len() <= 10);
+        assert!(recent.len() <= 26);
+
+        let mut open_ptr: *mut ffi::GgRecentItem = std::ptr::null_mut();
+        let mut open_count: u32 = 0;
+        // SAFETY: Out pointers valid; freed immediately when non-null.
+        let open_res =
+            unsafe { ffi::gg_enumerate_open_explorer_folders(0, &mut open_ptr, &mut open_count) };
+        ffi::check_result(open_res).expect("open explorer folders query succeeds");
+        if !open_ptr.is_null() {
+            // SAFETY: Allocated by `gg_enumerate_open_explorer_folders`.
+            unsafe { ffi::gg_free_recent_items(open_ptr) };
+        }
+    }
+
+    #[test]
+    fn recent_folder_store_normalizes_promotes_caps_and_roundtrips() {
+        let mut store = RecentFolderStore::default();
+        assert_eq!(
+            RecentFolderStore::normalize_folder_path("  D:\\Iso\\  ").as_deref(),
+            Some("D:\\Iso")
+        );
+        assert_eq!(
+            RecentFolderStore::normalize_folder_path("C:\\").as_deref(),
+            Some("C:\\")
+        );
+        assert_eq!(
+            RecentFolderStore::normalize_folder_path("C:").as_deref(),
+            Some("C:\\")
+        );
+        assert_eq!(RecentFolderStore::folder_leaf_label("D:\\Iso"), "Iso");
+        assert_eq!(RecentFolderStore::folder_leaf_label("C:\\"), "C:");
+
+        assert!(store.record_paths(
+            &["C:\\Work\\".into(), "D:\\Iso\\".into()],
+            10_000,
+            true
+        ));
+        assert_eq!(store.folders.len(), 2);
+        assert_eq!(store.folders[0].path, "C:\\Work");
+        assert_eq!(store.folders[1].path, "D:\\Iso");
+
+        // Re-visiting same front folder within 5s should not trigger redundant disk write.
+        assert!(!store.record_paths(&["c:\\work".into()], 11_000, true));
+
+        // Background scan (`promote_existing = false`) preserves MRU order for known folders.
+        assert!(store.record_paths(
+            &["D:\\Iso".into(), "E:\\Games\\".into()],
+            12_000,
+            false
+        ));
+        assert_eq!(store.folders[0].path, "C:\\Work");
+        assert_eq!(store.folders[2].path, "E:\\Games");
+
+        // Promoting an older folder moves it to the top.
+        assert!(store.record_paths(&["d:\\iso\\".into()], 20_000, true));
+        assert_eq!(store.folders[0].path, "D:\\Iso");
+
+        // Cap at RECENT_FOLDERS_CAP (16).
+        let many: Vec<String> = (0..25).map(|i| format!("C:\\Folder{i}")).collect();
+        assert!(store.record_paths(&many, 30_000, true));
+        assert_eq!(store.folders.len(), RECENT_FOLDERS_CAP);
+
+        let dir = std::env::temp_dir().join(format!(
+            "ggshell-recent-folders-test-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::create_dir_all(&dir);
+        let file = dir.join("recent-folders.json");
+        store.save_atomic(&file).expect("save recent folders");
+        let loaded = RecentFolderStore::load_from_disk(&file);
+        assert_eq!(loaded.folders, store.folders);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
