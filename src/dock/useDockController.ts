@@ -53,6 +53,7 @@ export interface DockControllerResult {
   launchingSlotIds: ReadonlySet<string>;
   flashingSlotIds: ReadonlySet<string>;
   poofs: readonly PoofParticleBurst[];
+  isTrueFullscreen: boolean;
   isFullscreenHidden: boolean;
   isMaximized: boolean;
   isD3dExclusive: boolean;
@@ -73,8 +74,13 @@ export interface DockControllerResult {
   setSimulatedFullscreen: (fullscreen: boolean, d3d?: boolean) => void;
 }
 
-export function useDockController(options?: { monitorIndex?: number }): DockControllerResult {
+export function useDockController(options?: {
+  monitorIndex?: number;
+  onBeforeSwitchApp?: () => Promise<void> | void;
+}): DockControllerResult {
   const monitorIndex = options?.monitorIndex ?? 0;
+  const onBeforeSwitchAppRef = useRef(options?.onBeforeSwitchApp);
+  onBeforeSwitchAppRef.current = options?.onBeforeSwitchApp;
   const bridge = useMemo(() => getNativeBridge(), []);
 
   const [ready, setReady] = useState(false);
@@ -520,6 +526,7 @@ export function useDockController(options?: { monitorIndex?: number }): DockCont
     async (item: DockSlotItem) => {
       const action = decideDockClickAction(item);
       if (action.type === "noop") return;
+      await onBeforeSwitchAppRef.current?.();
       if (action.type === "activate") {
         await bridge.activateWindow(action.hwnd);
         await refreshRuntime();
@@ -542,6 +549,7 @@ export function useDockController(options?: { monitorIndex?: number }): DockCont
   const dropFilesOnSlot = useCallback(
     async (item: DockSlotItem, files: string[]) => {
       if (files.length === 0 || item.kind === "trash") return;
+      await onBeforeSwitchAppRef.current?.();
       if (item.kind === "app" && item.windows.length === 0) {
         startLaunchBounce(item.slotId);
       }
@@ -574,11 +582,13 @@ export function useDockController(options?: { monitorIndex?: number }): DockCont
       const item = slotEntry.item;
 
       if (ev.action === "activate-window" && ev.hwnd !== undefined) {
+        await onBeforeSwitchAppRef.current?.();
         await bridge.activateWindow(ev.hwnd);
         await refreshRuntime();
         return;
       }
       if (ev.action === "open" || ev.action === "open-trash") {
+        await onBeforeSwitchAppRef.current?.();
         if (item.kind === "app" && item.windows.length === 0) {
           startLaunchBounce(item.slotId);
         }
@@ -609,6 +619,7 @@ export function useDockController(options?: { monitorIndex?: number }): DockCont
         return;
       }
       if (ev.action === "show-in-explorer") {
+        await onBeforeSwitchAppRef.current?.();
         if (item.exePath) await bridge.showInExplorer(item.exePath);
         return;
       }
@@ -869,6 +880,7 @@ export function useDockController(options?: { monitorIndex?: number }): DockCont
     launchingSlotIds,
     flashingSlotIds,
     poofs,
+    isTrueFullscreen: bridge.isNative ? isFullscreen : simulatedFs.fs,
     isFullscreenHidden: bridge.isNative ? isFullscreen || isMaximized : simulatedFs.fs,
     isMaximized: bridge.isNative ? isMaximized : false,
     isD3dExclusive: bridge.isNative ? isD3dExclusive : simulatedFs.d3d,

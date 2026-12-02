@@ -87,15 +87,15 @@
 
 .gg-glass.gg-glass--dock:not(.gg-glass--opaque) {
   box-shadow:
-    inset 0 1px 2px 0 var(--gg-glass-specular-top),
-    inset 0 -1px 2px 0 var(--gg-glass-specular-bottom),
-    inset 0 0 8px 0 var(--gg-glass-inner-glow, rgba(255, 255, 255, 0.06)),
+    inset 0 1px 2.5px 0 var(--gg-glass-specular-top),
+    inset 0 -1px 2.5px 0 var(--gg-glass-specular-bottom),
+    inset 0 0 10px 0 var(--gg-glass-inner-glow, rgba(255, 255, 255, 0.08)),
     var(--gg-glass-shadow);
 }
 
 .gg-glass.gg-glass--dock:not(.gg-glass--opaque)::before {
   box-sizing: border-box;
-  padding: 1px;
+  padding: 1.25px;
   background: var(--gg-glass-rim-gradient, none);
   -webkit-mask:
     linear-gradient(#fff 0 0) content-box,

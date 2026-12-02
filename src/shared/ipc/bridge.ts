@@ -144,6 +144,12 @@ function createTauriNativeBridge(): NativeBridge {
     ensureDockOverlayWindow: (visible: boolean, bounds: DockWindowBounds) =>
       callCommand<void>("ensure_dock_overlay_window", { visible, bounds }),
     getCursorAndModifiers: () => callCommand<CursorAndModifiers>("get_cursor_and_modifiers"),
+    setGameDockOverlay: (active: boolean, restoreGameFocus = false) =>
+      callCommand<boolean>("set_game_dock_overlay", { active, restoreGameFocus }),
+    getGameDockOverlayState: () => callCommand<boolean>("get_game_dock_overlay_state"),
+    onGameDockOverlayChanged: async (cb: (active: boolean) => void) => {
+      return await listen<boolean>("ggshell://game-dock-overlay-changed", (event) => cb(event.payload));
+    },
     openDockContextMenuPopover: (payload: DockContextMenuPayload) =>
       callCommand<void>("open_dock_context_menu_popover", { payload }),
     getPendingDockMenuPayload: () =>

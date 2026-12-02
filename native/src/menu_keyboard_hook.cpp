@@ -51,6 +51,10 @@ struct HookRuntime {
   HHOOK hhook = nullptr;
   HHOOK mouse_hhook = nullptr;
   std::atomic<bool> active{false};
+  std::atomic<bool> menu_kbd_wanted{false};
+  std::atomic<bool> game_hotkey_wanted{false};
+  std::atomic<bool> game_shield_kbd_wanted{false};
+  std::atomic<bool> game_hotkey_latched{false};
   std::atomic<uint8_t> swallow_mode{1};
   std::atomic<bool> mouse_active{false};
   std::atomic<bool> outside_click_wanted{false};
@@ -59,6 +63,8 @@ struct HookRuntime {
   std::mutex cb_mtx;
   GgMenuKeyCallback callback = nullptr;
   void* user_data = nullptr;
+  GgGameDockHotkeyCallback game_hotkey_callback = nullptr;
+  void* game_hotkey_user_data = nullptr;
   GgMenuOutsideClickCallback mouse_callback = nullptr;
   void* mouse_user_data = nullptr;
   std::vector<HWND> exclude_hwnds;
@@ -67,6 +73,7 @@ struct HookRuntime {
   std::condition_variable queue_cv;
   std::deque<QueuedKeyEvent> queue;
   std::deque<QueuedMouseClick> mouse_queue;
+  bool has_pending_game_toggle = false;
   bool has_pending_passthrough = false;
   QueuedPassthroughSync pending_passthrough{};
 
@@ -132,6 +139,34 @@ bool should_swallow_vk(DWORD vk, uint8_t mode, uint8_t ctrl, uint8_t alt, uint8_
   return false;
 }
 
+bool is_non_gameplay_system_vk(DWORD vk) noexcept {
+  if (vk >= VK_VOLUME_MUTE && vk <= VK_LAUNCH_APP2) {
+    return true;
+  }
+  switch (vk) {
+    case VK_CONTROL:
+    case VK_LCONTROL:
+    case VK_RCONTROL:
+    case VK_MENU:
+    case VK_LMENU:
+    case VK_RMENU:
+    case VK_SHIFT:
+    case VK_LSHIFT:
+    case VK_RSHIFT:
+    case VK_LWIN:
+    case VK_RWIN:
+    case VK_SNAPSHOT:
+    case VK_PRINT:
+    case VK_PAUSE:
+    case VK_CAPITAL:
+    case VK_NUMLOCK:
+    case VK_SCROLL:
+      return true;
+    default:
+      return false;
+  }
+}
+
 std::string translate_vk_utf8(DWORD vk, DWORD scan_code) {
   BYTE kbd_state[256]{};
   if (GetAsyncKeyState(VK_SHIFT) & 0x8000) kbd_state[VK_SHIFT] = 0x80;
@@ -155,24 +190,64 @@ LRESULT CALLBACK ll_keyboard_proc(int nCode, WPARAM wParam, LPARAM lParam) {
     const bool is_up = (wParam == WM_KEYUP || wParam == WM_SYSKEYUP);
     // Ignore injected synthetic events (e.g. SendInput shortcuts) so menus never re-enter.
     if (kb && !(kb->flags & LLKHF_INJECTED) && (is_down || is_up)) {
-      QueuedKeyEvent ev{};
-      ev.vk_code = kb->vkCode;
-      ev.scan_code = kb->scanCode;
-      ev.is_down = is_down ? 1 : 0;
-      ev.ctrl = (GetAsyncKeyState(VK_CONTROL) & 0x8000) ? 1 : 0;
-      ev.alt = (GetAsyncKeyState(VK_MENU) & 0x8000) ? 1 : 0;
-      ev.shift = (GetAsyncKeyState(VK_SHIFT) & 0x8000) ? 1 : 0;
-      ev.win = ((GetAsyncKeyState(VK_LWIN) & 0x8000) || (GetAsyncKeyState(VK_RWIN) & 0x8000)) ? 1 : 0;
+      const uint8_t ctrl = (GetAsyncKeyState(VK_CONTROL) & 0x8000) ? 1 : 0;
+      const uint8_t alt = (GetAsyncKeyState(VK_MENU) & 0x8000) ? 1 : 0;
+      const uint8_t shift = (GetAsyncKeyState(VK_SHIFT) & 0x8000) ? 1 : 0;
+      const uint8_t win =
+          ((GetAsyncKeyState(VK_LWIN) & 0x8000) || (GetAsyncKeyState(VK_RWIN) & 0x8000)) ? 1 : 0;
 
-      // Never run heavy/blocking work inside LL hook; dispatch asynchronously.
-      {
-        std::lock_guard<std::mutex> lk(r.queue_mtx);
-        r.queue.push_back(ev);
+      if (r.game_hotkey_wanted.load(std::memory_order_acquire)) {
+        if (kb->vkCode == VK_OEM_6 || kb->scanCode == 0x1B) {
+          if (is_down && ctrl && !alt && !shift && !win) {
+            if (!r.game_hotkey_latched.exchange(true, std::memory_order_acq_rel)) {
+              {
+                std::lock_guard<std::mutex> lk(r.queue_mtx);
+                r.has_pending_game_toggle = true;
+              }
+              r.queue_cv.notify_one();
+            }
+            return 1;
+          }
+          if (is_up && r.game_hotkey_latched.exchange(false, std::memory_order_acq_rel)) {
+            return 1;
+          }
+        } else if (
+            is_up &&
+            (kb->vkCode == VK_CONTROL || kb->vkCode == VK_LCONTROL || kb->vkCode == VK_RCONTROL)) {
+          r.game_hotkey_latched.store(false, std::memory_order_release);
+        }
       }
-      r.queue_cv.notify_one();
 
-      const uint8_t mode = r.swallow_mode.load(std::memory_order_acquire);
-      if (should_swallow_vk(kb->vkCode, mode, ev.ctrl, ev.alt, ev.win)) {
+      if (r.menu_kbd_wanted.load(std::memory_order_acquire)) {
+        QueuedKeyEvent ev{};
+        ev.vk_code = kb->vkCode;
+        ev.scan_code = kb->scanCode;
+        ev.is_down = is_down ? 1 : 0;
+        ev.ctrl = ctrl;
+        ev.alt = alt;
+        ev.shift = shift;
+        ev.win = win;
+
+        // Never run heavy/blocking work inside LL hook; dispatch asynchronously.
+        {
+          std::lock_guard<std::mutex> lk(r.queue_mtx);
+          r.queue.push_back(ev);
+        }
+        r.queue_cv.notify_one();
+
+        const uint8_t mode = r.swallow_mode.load(std::memory_order_acquire);
+        if (should_swallow_vk(kb->vkCode, mode, ev.ctrl, ev.alt, ev.win)) {
+          return 1;
+        }
+      } else if (
+          is_down &&
+          !ctrl &&
+          !alt &&
+          !win &&
+          !is_non_gameplay_system_vk(kb->vkCode) &&
+          gg::is_game_dock_overlay_keyboard_shield_active()) {
+        // Swallow gameplay keydowns while Game Dock overlay shield is active; keyups always pass through
+        // so previously held movement keys release cleanly when returning to the game.
         return 1;
       }
     }
@@ -262,7 +337,10 @@ void hook_thread_main() {
       break;
     }
     if (msg.message == WM_GG_TOGGLE_HOOK) {
-      const bool enable = msg.wParam != 0;
+      const bool enable =
+          r.menu_kbd_wanted.load(std::memory_order_acquire) ||
+          r.game_hotkey_wanted.load(std::memory_order_acquire) ||
+          r.game_shield_kbd_wanted.load(std::memory_order_acquire);
       if (enable && !r.hhook) {
         r.hhook = SetWindowsHookExW(WH_KEYBOARD_LL, ll_keyboard_proc, GetModuleHandleW(nullptr), 0);
         r.active.store(r.hhook != nullptr, std::memory_order_release);
@@ -312,6 +390,7 @@ void dispatch_thread_main() {
     bool has_mouse = false;
     QueuedPassthroughSync pt_ev{};
     bool has_pt = false;
+    bool has_game_toggle = false;
     {
       std::unique_lock<std::mutex> lk(r.queue_mtx);
       r.queue_cv.wait(
@@ -319,12 +398,20 @@ void dispatch_thread_main() {
             return r.stop_requested ||
                    !r.queue.empty() ||
                    !r.mouse_queue.empty() ||
-                   r.has_pending_passthrough;
+                   r.has_pending_passthrough ||
+                   r.has_pending_game_toggle;
           });
-      if (r.stop_requested && r.queue.empty() && r.mouse_queue.empty() && !r.has_pending_passthrough) {
+      if (r.stop_requested &&
+          r.queue.empty() &&
+          r.mouse_queue.empty() &&
+          !r.has_pending_passthrough &&
+          !r.has_pending_game_toggle) {
         break;
       }
-      if (r.has_pending_passthrough) {
+      if (r.has_pending_game_toggle) {
+        r.has_pending_game_toggle = false;
+        has_game_toggle = true;
+      } else if (r.has_pending_passthrough) {
         pt_ev = r.pending_passthrough;
         r.has_pending_passthrough = false;
         has_pt = true;
@@ -336,6 +423,19 @@ void dispatch_thread_main() {
         mouse_ev = r.mouse_queue.front();
         r.mouse_queue.pop_front();
         has_mouse = true;
+      }
+    }
+
+    if (has_game_toggle) {
+      GgGameDockHotkeyCallback gcb = nullptr;
+      void* gud = nullptr;
+      {
+        std::lock_guard<std::mutex> lk(r.cb_mtx);
+        gcb = r.game_hotkey_callback;
+        gud = r.game_hotkey_user_data;
+      }
+      if (gcb) {
+        gcb(gud);
       }
     }
 
@@ -418,6 +518,33 @@ void ensure_threads_started() {
   r.start_cv.wait(lk, [&] { return r.started; });
 }
 
+void sync_keyboard_hook(bool wait_sync) {
+  auto& r = rt();
+  const bool need =
+      r.menu_kbd_wanted.load(std::memory_order_acquire) ||
+      r.game_hotkey_wanted.load(std::memory_order_acquire) ||
+      r.game_shield_kbd_wanted.load(std::memory_order_acquire);
+  if (!need && !r.started) return;
+  if (need) {
+    ensure_threads_started();
+  }
+  DWORD tid = 0;
+  {
+    std::lock_guard<std::mutex> lk(r.state_mtx);
+    if (!r.started) return;
+    tid = r.hook_thread_id;
+  }
+  if (tid != 0) {
+    PostThreadMessageW(tid, WM_GG_TOGGLE_HOOK, need ? 1 : 0, 0);
+  }
+  if (wait_sync) {
+    for (int i = 0; i < 40; ++i) {
+      if (r.active.load(std::memory_order_acquire) == need) break;
+      Sleep(5);
+    }
+  }
+}
+
 void sync_mouse_hook(bool wait_sync) {
   auto& r = rt();
   const bool need =
@@ -448,10 +575,53 @@ void sync_mouse_hook(bool wait_sync) {
 
 namespace gg {
 void shutdown_menu_keyboard_hook() {
+  rt().menu_kbd_wanted.store(false, std::memory_order_release);
+  rt().game_hotkey_wanted.store(false, std::memory_order_release);
+  rt().game_shield_kbd_wanted.store(false, std::memory_order_release);
+  rt().game_hotkey_latched.store(false, std::memory_order_release);
   rt().outside_click_wanted.store(false, std::memory_order_release);
   rt().passthrough_wanted.store(false, std::memory_order_release);
   shutdown_overlay_passthrough();
   rt().shutdown();
+}
+
+void set_game_keyboard_shield_hook(bool enabled) noexcept {
+  try {
+    auto& r = rt();
+    if (!enabled && !r.started) {
+      r.game_shield_kbd_wanted.store(false, std::memory_order_release);
+      return;
+    }
+    r.game_shield_kbd_wanted.store(enabled, std::memory_order_release);
+    sync_keyboard_hook(false);
+  } catch (...) {
+  }
+}
+
+void set_game_dock_ll_hotkey_fallback(
+    bool enabled,
+    GgGameDockHotkeyCallback cb,
+    void* user_data) noexcept {
+  try {
+    auto& r = rt();
+    if (!enabled && !r.started) {
+      r.game_hotkey_wanted.store(false, std::memory_order_release);
+      r.game_hotkey_latched.store(false, std::memory_order_release);
+      return;
+    }
+    if (enabled) {
+      ensure_threads_started();
+    }
+    {
+      std::lock_guard<std::mutex> lk(r.cb_mtx);
+      r.game_hotkey_callback = enabled ? cb : nullptr;
+      r.game_hotkey_user_data = enabled ? user_data : nullptr;
+    }
+    r.game_hotkey_latched.store(false, std::memory_order_release);
+    r.game_hotkey_wanted.store(enabled, std::memory_order_release);
+    sync_keyboard_hook(enabled);
+  } catch (...) {
+  }
 }
 
 void set_overlay_passthrough_watch(bool enabled) {
@@ -475,25 +645,22 @@ GgResult gg_set_menu_keyboard_hook(
   try {
     auto& r = rt();
     if (!enabled && !r.started) {
+      r.menu_kbd_wanted.store(false, std::memory_order_release);
       return gg::ok_result();
     }
 
-    ensure_threads_started();
+    if (enabled) {
+      ensure_threads_started();
+    }
     {
       std::lock_guard<std::mutex> lk(r.cb_mtx);
       r.callback = enabled ? cb : nullptr;
       r.user_data = enabled ? user_data : nullptr;
     }
     r.swallow_mode.store(swallow_nav_keys, std::memory_order_release);
+    r.menu_kbd_wanted.store(enabled != 0, std::memory_order_release);
 
-    if (!PostThreadMessageW(r.hook_thread_id, WM_GG_TOGGLE_HOOK, enabled ? 1 : 0, 0)) {
-      return gg::win32_err(GetLastError(), "PostThreadMessageW failed");
-    }
-    // Wait briefly for hook state toggle so synchronous callers observe deterministic state.
-    for (int i = 0; i < 40; ++i) {
-      if (r.active.load(std::memory_order_acquire) == (enabled != 0)) break;
-      Sleep(5);
-    }
+    sync_keyboard_hook(true);
     if (enabled && !r.active.load(std::memory_order_acquire)) {
       return gg::err_result(-1, "SetWindowsHookExW(WH_KEYBOARD_LL) failed to activate");
     }

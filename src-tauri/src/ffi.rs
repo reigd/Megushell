@@ -136,6 +136,10 @@ pub struct GgRecentItem {
 pub type GgMenuOutsideClickCallback =
     Option<unsafe extern "C" fn(screen_x: i32, screen_y: i32, user_data: *mut c_void)>;
 
+pub type GgGameDockHotkeyCallback = Option<unsafe extern "C" fn(user_data: *mut c_void)>;
+pub type GgGameDockOverlayStateCallback =
+    Option<unsafe extern "C" fn(active: u8, user_data: *mut c_void)>;
+
 pub type GgMenuKeyCallback = Option<
     unsafe extern "C" fn(
         vk_code: u32,
@@ -247,6 +251,24 @@ extern "C" {
         enabled: u8,
         swallow_nav_keys: u8,
         cb: GgMenuKeyCallback,
+        user_data: *mut c_void,
+    ) -> GgResult;
+    pub fn gg_set_game_dock_hotkey(
+        enabled: u8,
+        cb: GgGameDockHotkeyCallback,
+        user_data: *mut c_void,
+    ) -> GgResult;
+    pub fn gg_set_game_dock_overlay(
+        active: u8,
+        dock_hwnd: isize,
+        restore_game_focus: u8,
+    ) -> GgResult;
+    pub fn gg_get_game_dock_overlay_state(
+        out_active: *mut u8,
+        out_saved_game_hwnd: *mut isize,
+    ) -> GgResult;
+    pub fn gg_set_game_dock_overlay_state_callback(
+        cb: GgGameDockOverlayStateCallback,
         user_data: *mut c_void,
     ) -> GgResult;
 

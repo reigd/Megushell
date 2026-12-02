@@ -1464,6 +1464,7 @@ pub fn ensure_dock_overlay_window_internal(
     };
 
     let hwnd = hwnd_from_webview(&win)?;
+    ensure_game_dock_hotkey_registered(app);
     // SAFETY: Positions non-activating Dock window without stealing focus.
     let res = unsafe { ffi::gg_position_window(hwnd, left, top, safe_w, safe_h, 1, 1) };
     // SAFETY: Ensure WebView2 child HWNDs inherit Wry's OLE drop target.
@@ -1940,6 +1941,104 @@ pub(crate) fn inspect_drop_paths_sync(
     }
 
     Ok(results)
+}
+
+static GAME_DOCK_APP_HANDLE: std::sync::OnceLock<Box<AppHandle>> = std::sync::OnceLock::new();
+static GAME_DOCK_HOTKEY_REGISTERED: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+unsafe extern "C" fn on_native_game_dock_state_changed(
+    active: u8,
+    user_data: *mut std::ffi::c_void,
+) {
+    if user_data.is_null() {
+        return;
+    }
+    let handle = &*(user_data as *const AppHandle);
+    let _ = handle.emit("ggshell://game-dock-overlay-changed", active != 0);
+}
+
+unsafe extern "C" fn on_native_game_dock_hotkey(user_data: *mut std::ffi::c_void) {
+    if user_data.is_null() {
+        return;
+    }
+    let handle = &*(user_data as *const AppHandle);
+    let Some(dock_win) = handle.get_webview_window("dock") else {
+        return;
+    };
+    let Ok(dock_hwnd) = hwnd_from_webview(&dock_win) else {
+        return;
+    };
+
+    let mut active = 0u8;
+    let mut saved_hwnd = 0isize;
+    // SAFETY: Stack pointers are valid.
+    let _ = unsafe { ffi::gg_get_game_dock_overlay_state(&mut active, &mut saved_hwnd) };
+    if active != 0 {
+        if let Some(st) = handle.try_state::<AppState>() {
+            let _ = hide_and_cloak_popover(handle, &st);
+        }
+        // SAFETY: `dock_hwnd` belongs to the active Dock window.
+        let _ = unsafe { ffi::gg_set_game_dock_overlay(0, dock_hwnd, 1) };
+    } else {
+        // SAFETY: `dock_hwnd` belongs to the active Dock window.
+        let _ = unsafe { ffi::gg_set_game_dock_overlay(1, dock_hwnd, 0) };
+    }
+}
+
+pub fn ensure_game_dock_hotkey_registered(app: &AppHandle) {
+    if GAME_DOCK_HOTKEY_REGISTERED.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    let boxed = GAME_DOCK_APP_HANDLE.get_or_init(|| Box::new(app.clone()));
+    let ud = (&**boxed as *const AppHandle) as *mut std::ffi::c_void;
+    // SAFETY: `ud` points to a leaked `'static` Box<AppHandle>.
+    unsafe {
+        let _ = ffi::gg_set_game_dock_overlay_state_callback(
+            Some(on_native_game_dock_state_changed),
+            ud,
+        );
+        let res = ffi::gg_set_game_dock_hotkey(1, Some(on_native_game_dock_hotkey), ud);
+        if res.code != 0 {
+            GAME_DOCK_HOTKEY_REGISTERED.store(false, Ordering::Release);
+        }
+    }
+}
+
+#[tauri::command]
+pub fn set_game_dock_overlay(
+    app: AppHandle,
+    state: tauri::State<'_, AppState>,
+    active: bool,
+    restore_game_focus: bool,
+) -> AppResult<bool> {
+    if !active {
+        let _ = hide_and_cloak_popover(&app, &state);
+    }
+    let dock_hwnd = app
+        .get_webview_window("dock")
+        .and_then(|win| hwnd_from_webview(&win).ok())
+        .unwrap_or(0);
+    // SAFETY: `dock_hwnd` is either a valid HWND or 0, and pointers are handled safely in shellcore.
+    let res = unsafe {
+        ffi::gg_set_game_dock_overlay(
+            u8::from(active),
+            dock_hwnd,
+            u8::from(restore_game_focus),
+        )
+    };
+    ffi::check_result(res)?;
+    get_game_dock_overlay_state()
+}
+
+#[tauri::command]
+pub fn get_game_dock_overlay_state() -> AppResult<bool> {
+    let mut active = 0u8;
+    let mut saved_hwnd = 0isize;
+    // SAFETY: Output pointers reference stack locals.
+    let res = unsafe { ffi::gg_get_game_dock_overlay_state(&mut active, &mut saved_hwnd) };
+    ffi::check_result(res)?;
+    Ok(active != 0)
 }
 
 #[tauri::command]

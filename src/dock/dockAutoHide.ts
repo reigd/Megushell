@@ -186,6 +186,7 @@ export function resolveDockHiddenState(params: {
   autoHide: boolean;
   isFullscreenHidden: boolean;
   isD3dExclusive: boolean;
+  gameOverlayReveal?: boolean;
   edgeRevealActive?: boolean;
   autoHideVisible: boolean;
   isDragging: boolean;
@@ -196,6 +197,7 @@ export function resolveDockHiddenState(params: {
     autoHide,
     isFullscreenHidden,
     isD3dExclusive,
+    gameOverlayReveal,
     edgeRevealActive,
     autoHideVisible,
     isDragging,
@@ -203,6 +205,9 @@ export function resolveDockHiddenState(params: {
     embedded,
   } = params;
 
+  if (gameOverlayReveal) {
+    return false;
+  }
   if (isFullscreenHidden && isD3dExclusive) {
     return true;
   }

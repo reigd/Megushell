@@ -671,6 +671,7 @@ GgResult gg_core_init(void) {
 }
 
 void gg_core_shutdown(void) {
+  gg::shutdown_game_dock_overlay();
   gg_stop_window_tracker();
   gg::shutdown_menu_keyboard_hook();
   gg::shutdown_appbar_runtime();

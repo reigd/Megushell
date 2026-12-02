@@ -141,6 +141,19 @@ void notify_backdrop_scene_activity() noexcept;
 void notify_owner_window_positioned(HWND owner_hwnd, bool visible) noexcept;
 void destroy_window_backdrop_blur(HWND owner_hwnd) noexcept;
 void shutdown_backdrop_blur_runtime() noexcept;
+HWND get_backdrop_blur_hwnd(HWND owner_hwnd) noexcept;
+
+void notify_fullscreen_detection_state(bool is_fullscreen, HWND fg_hwnd) noexcept;
+bool is_last_detected_fullscreen_for_hwnd(HWND fg_hwnd) noexcept;
+bool is_game_dock_overlay_active() noexcept;
+bool is_game_dock_overlay_keyboard_shield_active() noexcept;
+HWND get_game_shield_hwnd() noexcept;
+void set_game_keyboard_shield_hook(bool enabled) noexcept;
+void set_game_dock_ll_hotkey_fallback(
+    bool enabled,
+    GgGameDockHotkeyCallback cb,
+    void* user_data) noexcept;
+void shutdown_game_dock_overlay() noexcept;
 
 void query_media_status_internal(
     uint8_t& out_active,

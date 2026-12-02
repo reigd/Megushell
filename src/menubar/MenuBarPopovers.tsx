@@ -698,7 +698,10 @@ export function MenuBarStatusPopover({
           initial: { opacity: 0 },
           animate: { opacity: 1 },
           exit: { opacity: 0 },
-          transition: { duration: reduceMotion ? 0.05 : 0.14, ease: "easeOut" as const },
+          transition: {
+            duration: reduceMotion ? 0.04 : 0.11,
+            ease: [0.22, 1, 0.36, 1] as const,
+          },
         }
       : {
           initial: reduceMotion ? { opacity: 0 } : { opacity: 0, scale: MOTION_TIMINGS.popover.initialScale, y: -4 },

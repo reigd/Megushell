@@ -6,6 +6,17 @@
 #include <shobjidl.h>
 #include <wrl/client.h>
 #include <shellcore.h>
+#include "../src/liquid_glass_d3d11.hpp"
+
+#include <atomic>
+#include <chrono>
+#include <cmath>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <string>
+#include <thread>
+#include <vector>
 
 namespace gg {
 void notify_overlay_passthrough_sync(
@@ -14,16 +25,9 @@ void notify_overlay_passthrough_sync(
     uint8_t mouse_state,
     int32_t down_x,
     int32_t down_y);
+void notify_fullscreen_detection_state(bool is_fullscreen, HWND fg_hwnd) noexcept;
+bool is_last_detected_fullscreen_for_hwnd(HWND fg_hwnd) noexcept;
 }
-
-#include <atomic>
-#include <chrono>
-#include <cstring>
-#include <filesystem>
-#include <fstream>
-#include <string>
-#include <thread>
-#include <vector>
 
 namespace {
 
@@ -485,21 +489,42 @@ TEST(ShellCoreS2, CompanionBackdropBlurExpandsRightEdgeImmediatelyOnScreen) {
   ASSERT_NE(blur_hwnd, nullptr);
   RECT blur_rc{};
   ASSERT_TRUE(GetWindowRect(blur_hwnd, &blur_rc));
-  RECT rgn_rc{};
-  ASSERT_NE(GetWindowRgnBox(blur_hwnd, &rgn_rc), ERROR);
-  EXPECT_LE(blur_rc.left + rgn_rc.left, 183);
-  EXPECT_GE(blur_rc.left + rgn_rc.right, 183 + 453);
+  const bool is_dxgi = (GetWindowLongW(blur_hwnd, GWL_EXSTYLE) & WS_EX_NOREDIRECTIONBITMAP) != 0;
+  if (is_dxgi) {
+    EXPECT_LE(blur_rc.left, 183);
+    EXPECT_GE(blur_rc.right, 183 + 453);
+    const LONG_PTR blur_ex = GetWindowLongPtrW(blur_hwnd, GWL_EXSTYLE);
+    EXPECT_EQ(blur_ex & (WS_EX_LAYERED | WS_EX_TRANSPARENT), WS_EX_LAYERED | WS_EX_TRANSPARENT);
+    EXPECT_EQ(SendMessageW(blur_hwnd, WM_NCHITTEST, 0, 0), HTTRANSPARENT);
+    DWORD aff = 99;
+    EXPECT_TRUE(GetWindowDisplayAffinity(blur_hwnd, &aff));
+    EXPECT_EQ(aff, 0u);
+    DWORD owner_aff = 99;
+    EXPECT_TRUE(GetWindowDisplayAffinity(owner, &owner_aff));
+    EXPECT_EQ(owner_aff, 0u);
 
-  HWND mag_hwnd = FindWindowExW(blur_hwnd, nullptr, L"Magnifier", nullptr);
-  ASSERT_NE(mag_hwnd, nullptr);
-  EXPECT_TRUE(IsWindowVisible(mag_hwnd));
-  EXPECT_FALSE(GetUpdateRect(mag_hwnd, nullptr, FALSE));
+    ASSERT_EQ(gg_sync_window_backdrop_blur(reinterpret_cast<intptr_t>(owner), 0, 0, 0, 0, 0, 0, 0.0f, 1.0f).code, 0);
+    ASSERT_EQ(
+        gg_get_window_backdrop_blur_state(reinterpret_cast<intptr_t>(owner), &active, &bl, &bt, &bw, &bh, &bs).code,
+        0);
+    EXPECT_EQ(active, 0);
+  } else {
+    RECT rgn_rc{};
+    ASSERT_NE(GetWindowRgnBox(blur_hwnd, &rgn_rc), ERROR);
+    EXPECT_LE(blur_rc.left + rgn_rc.left, 183);
+    EXPECT_GE(blur_rc.left + rgn_rc.right, 183 + 453);
 
-  if (pre_expand_range >= 0) {
-    EXPECT_GT(pre_expand_range, 150);
-    const int post_expand_range = measure_lum_range(610, 624, 271);
-    EXPECT_GE(post_expand_range, 0);
-    EXPECT_LT(post_expand_range, 80);
+    HWND mag_hwnd = FindWindowExW(blur_hwnd, nullptr, L"Magnifier", nullptr);
+    ASSERT_NE(mag_hwnd, nullptr);
+    EXPECT_TRUE(IsWindowVisible(mag_hwnd));
+    EXPECT_FALSE(GetUpdateRect(mag_hwnd, nullptr, FALSE));
+
+    if (pre_expand_range >= 0) {
+      EXPECT_GT(pre_expand_range, 150);
+      const int post_expand_range = measure_lum_range(610, 624, 271);
+      EXPECT_GE(post_expand_range, 0);
+      EXPECT_LT(post_expand_range, 80);
+    }
   }
 
   DestroyWindow(owner);
@@ -564,25 +589,43 @@ TEST(ShellCoreS2, CompanionBackdropBlurMultiRectLifecycleAndBoundingState) {
   ASSERT_NE(blur_hwnd, nullptr);
   RECT blur_rc{};
   ASSERT_TRUE(GetWindowRect(blur_hwnd, &blur_rc));
-  HRGN win_rgn = CreateRectRgn(0, 0, 0, 0);
-  ASSERT_NE(win_rgn, nullptr);
-  ASSERT_NE(GetWindowRgn(blur_hwnd, win_rgn), ERROR);
-  RECT box{};
-  ASSERT_NE(GetRgnBox(win_rgn, &box), 0);
-  EXPECT_EQ(blur_rc.left + box.left, 121);
-  EXPECT_EQ(blur_rc.top + box.top, 121);
-  EXPECT_EQ(blur_rc.left + box.right, 427);
-  EXPECT_EQ(blur_rc.top + box.bottom, 267);
-  auto screen_in_rgn = [&](int sx, int sy) -> bool {
-    return PtInRegion(win_rgn, sx - blur_rc.left, sy - blur_rc.top) != FALSE;
-  };
-  EXPECT_FALSE(screen_in_rgn(160, 117));  // gap above tiles
-  EXPECT_FALSE(screen_in_rgn(274, 150));  // inter-tile horizontal gap
-  EXPECT_FALSE(screen_in_rgn(122, 122));  // clipped outside top-left rounded corner
-  EXPECT_TRUE(screen_in_rgn(190, 154));   // inside tile 0
-  EXPECT_TRUE(screen_in_rgn(350, 190));   // inside tile 1
-  EXPECT_TRUE(screen_in_rgn(154, 234));   // inside tile 2
-  DeleteObject(win_rgn);
+  const bool is_dxgi = (GetWindowLongW(blur_hwnd, GWL_EXSTYLE) & WS_EX_NOREDIRECTIONBITMAP) != 0;
+  if (is_dxgi) {
+    EXPECT_TRUE(IsWindowVisible(blur_hwnd));
+    EXPECT_LE(blur_rc.left, 121);
+    EXPECT_LE(blur_rc.top, 121);
+    EXPECT_GE(blur_rc.right, 427);
+    EXPECT_GE(blur_rc.bottom, 267);
+    const LONG_PTR blur_ex = GetWindowLongPtrW(blur_hwnd, GWL_EXSTYLE);
+    EXPECT_EQ(blur_ex & (WS_EX_LAYERED | WS_EX_TRANSPARENT), WS_EX_LAYERED | WS_EX_TRANSPARENT);
+    EXPECT_EQ(SendMessageW(blur_hwnd, WM_NCHITTEST, 0, 0), HTTRANSPARENT);
+    DWORD aff = 99;
+    EXPECT_TRUE(GetWindowDisplayAffinity(blur_hwnd, &aff));
+    EXPECT_EQ(aff, 0u);
+    DWORD owner_aff = 99;
+    EXPECT_TRUE(GetWindowDisplayAffinity(hwnd, &owner_aff));
+    EXPECT_EQ(owner_aff, 0u);
+  } else {
+    HRGN win_rgn = CreateRectRgn(0, 0, 0, 0);
+    ASSERT_NE(win_rgn, nullptr);
+    ASSERT_NE(GetWindowRgn(blur_hwnd, win_rgn), ERROR);
+    RECT box{};
+    ASSERT_NE(GetRgnBox(win_rgn, &box), 0);
+    EXPECT_EQ(blur_rc.left + box.left, 121);
+    EXPECT_EQ(blur_rc.top + box.top, 121);
+    EXPECT_EQ(blur_rc.left + box.right, 427);
+    EXPECT_EQ(blur_rc.top + box.bottom, 267);
+    auto screen_in_rgn = [&](int sx, int sy) -> bool {
+      return PtInRegion(win_rgn, sx - blur_rc.left, sy - blur_rc.top) != FALSE;
+    };
+    EXPECT_FALSE(screen_in_rgn(160, 117));  // gap above tiles
+    EXPECT_FALSE(screen_in_rgn(274, 150));  // inter-tile horizontal gap
+    EXPECT_FALSE(screen_in_rgn(122, 122));  // clipped outside top-left rounded corner
+    EXPECT_TRUE(screen_in_rgn(190, 154));   // inside tile 0
+    EXPECT_TRUE(screen_in_rgn(350, 190));   // inside tile 1
+    EXPECT_TRUE(screen_in_rgn(154, 234));   // inside tile 2
+    DeleteObject(win_rgn);
+  }
 
   ASSERT_EQ(gg_sync_window_backdrop_blur_rects(reinterpret_cast<intptr_t>(hwnd), 0, nullptr, 0, 0.0f, 1.0f).code, 0);
   ASSERT_EQ(gg_get_window_backdrop_blur_state(
@@ -592,6 +635,96 @@ TEST(ShellCoreS2, CompanionBackdropBlurMultiRectLifecycleAndBoundingState) {
   EXPECT_EQ(active, 0);
 
   DestroyWindow(hwnd);
+}
+
+TEST(ShellCoreS2, LiquidGlassD3D11ShaderRefractsRimBlursCenterAndClipsAlpha) {
+  gg::LiquidGlassD3D11Runtime rt;
+  ASSERT_TRUE(rt.init(false));
+
+  const int32_t w = 240;
+  const int32_t h = 160;
+  std::vector<uint32_t> src(static_cast<size_t>(w * h));
+  for (int32_t y = 0; y < h; ++y) {
+    for (int32_t x = 0; x < w; ++x) {
+      // High-contrast 4 px vertical stripes modulated by diagonal gradient
+      const uint32_t stripe = ((x / 4) % 2 == 0) ? 235u : 25u;
+      const uint32_t r = (std::min)(255u, stripe / 2 + static_cast<uint32_t>((x * 120) / w));
+      const uint32_t g = (std::min)(255u, stripe / 2 + static_cast<uint32_t>((y * 120) / h));
+      const uint32_t b = stripe;
+      src[static_cast<size_t>(y * w + x)] = (0xffu << 24) | (r << 16) | (g << 8) | b;
+    }
+  }
+
+  gg::LiquidGlassRenderParams params;
+  params.origin_x = 0;
+  params.origin_y = 0;
+  params.width = w;
+  params.height = h;
+  params.sigma_px = 4.2f;
+  params.saturation = 1.45f;
+  params.rects.push_back(gg::LiquidGlassTileRect{40, 40, 160, 80, 32});
+
+  params.refraction_strength = 1.0f;
+  std::vector<uint32_t> refracted;
+  ASSERT_TRUE(rt.render_offscreen_test(src.data(), w, h, params, refracted));
+  ASSERT_EQ(refracted.size(), src.size());
+
+  params.refraction_strength = 0.0f;
+  std::vector<uint32_t> flat;
+  ASSERT_TRUE(rt.render_offscreen_test(src.data(), w, h, params, flat));
+  ASSERT_EQ(flat.size(), src.size());
+
+  auto px_a = [&](const std::vector<uint32_t>& buf, int32_t x, int32_t y) -> int {
+    return static_cast<int>((buf[static_cast<size_t>(y * w + x)] >> 24) & 0xffu);
+  };
+  auto px_lum = [&](const std::vector<uint32_t>& buf, int32_t x, int32_t y) -> int {
+    const uint32_t p = buf[static_cast<size_t>(y * w + x)];
+    return static_cast<int>(((p >> 16) & 0xffu) + ((p >> 8) & 0xffu) + (p & 0xffu)) / 3;
+  };
+  auto px_diff = [&](const std::vector<uint32_t>& a, const std::vector<uint32_t>& b, int32_t x, int32_t y) -> int {
+    const uint32_t pa = a[static_cast<size_t>(y * w + x)];
+    const uint32_t pb = b[static_cast<size_t>(y * w + x)];
+    int dr = std::abs(static_cast<int>((pa >> 16) & 0xffu) - static_cast<int>((pb >> 16) & 0xffu));
+    int dg = std::abs(static_cast<int>((pa >> 8) & 0xffu) - static_cast<int>((pb >> 8) & 0xffu));
+    int db = std::abs(static_cast<int>(pa & 0xffu) - static_cast<int>(pb & 0xffu));
+    return dr + dg + db;
+  };
+
+  // 1. Outside rounded corners must remain completely transparent.
+  EXPECT_EQ(px_a(refracted, 42, 42), 0);
+  EXPECT_EQ(px_a(refracted, 198, 118), 0);
+
+  // 2. Center interior must be opaque and GPU-blurred (stripe variance much lower than input's ~210 range).
+  int min_c = 255;
+  int max_c = 0;
+  for (int32_t x = 100; x <= 140; ++x) {
+    EXPECT_EQ(px_a(refracted, x, 80), 255);
+    const int lum = px_lum(refracted, x, 80);
+    min_c = (std::min)(min_c, lum);
+    max_c = (std::max)(max_c, lum);
+  }
+  EXPECT_LT(max_c - min_c, 60);
+
+  // 3. Curved bevel rim must bend/brighten strongly vs flat control pass (refraction_strength = 0).
+  int total_rim_diff = 0;
+  for (int32_t x = 186; x <= 194; ++x) {
+    EXPECT_EQ(px_a(refracted, x, 80), 255);
+    total_rim_diff += px_diff(refracted, flat, x, 80);
+  }
+  EXPECT_GT(total_rim_diff, 80);
+
+  // 4. Gradient continuity across q.x == 0 tangent boundaries (x = 88 and x = 152 at y = 48):
+  // zero vertical square stripe seam on rounded pill upper/lower bevels.
+  std::vector<uint32_t> smooth_bg(static_cast<size_t>(w * h), 0xff4477aau);
+  params.refraction_strength = 1.0f;
+  std::vector<uint32_t> smooth_out;
+  ASSERT_TRUE(rt.render_offscreen_test(smooth_bg.data(), w, h, params, smooth_out));
+  for (int32_t x = 80; x <= 96; ++x) {
+    EXPECT_LT(std::abs(px_lum(smooth_out, x, 48) - px_lum(smooth_out, x - 1, 48)), 6);
+  }
+  for (int32_t x = 144; x <= 160; ++x) {
+    EXPECT_LT(std::abs(px_lum(smooth_out, x, 48) - px_lum(smooth_out, x - 1, 48)), 6);
+  }
 }
 
 TEST(ShellCoreS1, ScreenRectCaptureReturnsValidPngOrGracefulError) {
@@ -1585,4 +1718,130 @@ TEST(ShellCoreM3, QuerySystemStatusPopulatesInputSourcesBluetoothAndAudioJson) {
   // Invalid window command rejects cleanly without crashing.
   EXPECT_NE(gg_window_command(0, 999).code, 0);
   EXPECT_NE(gg_set_keyboard_layout(0, 0).code, 0);
+}
+
+TEST(ShellCoreS3, GameDockHotkeyAndOverlayShieldLifecycle) {
+  struct GameOverlayGuard {
+    HWND dock_wnd = nullptr;
+    HWND menubar_wnd = nullptr;
+    ~GameOverlayGuard() {
+      ClipCursor(nullptr);
+      gg_set_game_dock_overlay(0, 0, 0);
+      gg_set_game_dock_overlay_state_callback(nullptr, nullptr);
+      gg_set_game_dock_hotkey(0, nullptr, nullptr);
+      gg::notify_fullscreen_detection_state(false, nullptr);
+      if (dock_wnd && IsWindow(dock_wnd)) {
+        gg_clear_window_region(reinterpret_cast<intptr_t>(dock_wnd));
+        DestroyWindow(dock_wnd);
+      }
+      if (menubar_wnd && IsWindow(menubar_wnd)) {
+        gg_clear_window_region(reinterpret_cast<intptr_t>(menubar_wnd));
+        DestroyWindow(menubar_wnd);
+      }
+    }
+  } guard;
+
+  HINSTANCE inst = GetModuleHandleW(nullptr);
+  WNDCLASSEXW wc{};
+  wc.cbSize = sizeof(wc);
+  wc.lpfnWndProc = DefWindowProcW;
+  wc.hInstance = inst;
+  wc.lpszClassName = L"GGTestGameDockOwnerWnd";
+  RegisterClassExW(&wc);
+
+  guard.dock_wnd = CreateWindowExW(
+      WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+      L"GGTestGameDockOwnerWnd",
+      L"MockDock",
+      WS_POPUP | WS_VISIBLE,
+      100,
+      900,
+      600,
+      80,
+      nullptr,
+      nullptr,
+      inst,
+      nullptr);
+  ASSERT_NE(guard.dock_wnd, nullptr);
+  ASSERT_EQ(gg_make_window_non_activating(reinterpret_cast<intptr_t>(guard.dock_wnd), 1).code, 0);
+  ASSERT_EQ(
+      gg_position_window(reinterpret_cast<intptr_t>(guard.dock_wnd), 100, 900, 600, 80, 1, 1).code,
+      0);
+
+  guard.menubar_wnd = CreateWindowExW(
+      WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+      L"GGTestGameDockOwnerWnd",
+      L"MockMenuBar",
+      WS_POPUP | WS_VISIBLE,
+      0,
+      0,
+      1920,
+      24,
+      nullptr,
+      nullptr,
+      inst,
+      nullptr);
+  ASSERT_NE(guard.menubar_wnd, nullptr);
+  ASSERT_EQ(gg_make_window_non_activating(reinterpret_cast<intptr_t>(guard.menubar_wnd), 1).code, 0);
+  ASSERT_EQ(
+      gg_position_window(reinterpret_cast<intptr_t>(guard.menubar_wnd), 0, 0, 1920, 24, 1, 1).code,
+      0);
+  ASSERT_EQ(gg_set_window_click_through_rects(reinterpret_cast<intptr_t>(guard.menubar_wnd), nullptr, 0).code, 0);
+
+  std::vector<uint8_t> states;
+  auto state_cb = +[](uint8_t active, void* ud) {
+    reinterpret_cast<std::vector<uint8_t>*>(ud)->push_back(active);
+  };
+  ASSERT_EQ(gg_set_game_dock_overlay_state_callback(state_cb, &states).code, 0);
+
+  auto hotkey_cb = +[](void*) {};
+  ASSERT_EQ(gg_set_game_dock_hotkey(1, hotkey_cb, nullptr).code, 0);
+
+  // Fullscreen HWND cache helper rejects null/mismatched HWNDs and matches exact cached HWND.
+  gg::notify_fullscreen_detection_state(true, guard.dock_wnd);
+  EXPECT_TRUE(gg::is_last_detected_fullscreen_for_hwnd(guard.dock_wnd));
+  EXPECT_FALSE(gg::is_last_detected_fullscreen_for_hwnd(nullptr));
+  gg::notify_fullscreen_detection_state(false, guard.dock_wnd);
+  EXPECT_FALSE(gg::is_last_detected_fullscreen_for_hwnd(guard.dock_wnd));
+
+  // Simulate a game confining cursor into a small rectangle before pressing Ctrl+].
+  RECT tiny_clip{10, 10, 110, 110};
+  const BOOL clipped = ClipCursor(&tiny_clip);
+
+  ASSERT_EQ(gg_set_game_dock_overlay(1, reinterpret_cast<intptr_t>(guard.dock_wnd), 0).code, 0);
+
+  uint8_t active = 0;
+  intptr_t saved_game = 0;
+  ASSERT_EQ(gg_get_game_dock_overlay_state(&active, &saved_game).code, 0);
+  EXPECT_EQ(active, 1);
+  ASSERT_FALSE(states.empty());
+  EXPECT_EQ(states.back(), 1);
+
+  if (clipped) {
+    RECT after_clip{};
+    ASSERT_TRUE(GetClipCursor(&after_clip));
+    EXPECT_GT(after_clip.right - after_clip.left, 200);
+  }
+
+  HWND shield = FindWindowW(L"GGShellGameInputShieldWnd", nullptr);
+  ASSERT_NE(shield, nullptr);
+  EXPECT_TRUE(IsWindowVisible(shield));
+  EXPECT_NE(GetWindowLongPtrW(shield, GWL_EXSTYLE) & WS_EX_TOPMOST, 0);
+
+  auto is_below = [shield](HWND above) {
+    for (HWND cur = GetWindow(above, GW_HWNDNEXT); cur != nullptr;
+         cur = GetWindow(cur, GW_HWNDNEXT)) {
+      if (cur == shield) return true;
+    }
+    return false;
+  };
+  EXPECT_TRUE(is_below(guard.dock_wnd));
+  EXPECT_TRUE(is_below(guard.menubar_wnd));
+
+  ASSERT_EQ(gg_set_game_dock_overlay(0, reinterpret_cast<intptr_t>(guard.dock_wnd), 1).code, 0);
+  ASSERT_EQ(gg_get_game_dock_overlay_state(&active, &saved_game).code, 0);
+  EXPECT_EQ(active, 0);
+  EXPECT_EQ(saved_game, 0);
+  EXPECT_FALSE(IsWindowVisible(shield));
+  EXPECT_EQ(states.back(), 0);
 }

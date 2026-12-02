@@ -63,12 +63,18 @@ export function MenuBarWindowApp() {
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [isD3dExclusive, setIsD3dExclusive] = useState(false);
   const [edgeHovered, setEdgeHovered] = useState(false);
+  const [gameOverlayReveal, setGameOverlayReveal] = useState(false);
+  const [staticWallpaperUrl, setStaticWallpaperUrl] = useState<string | null>(null);
 
   const edgeHideTimerRef = useRef<number | null>(null);
-  const lastRectSigRef = useRef<string>("");
+  const lastRectSigRef = useRef<string>("__init__");
   const lastAppBarSigRef = useRef<string>("");
   const lastBlurSigRef = useRef<string>("");
+  const lastWallpaperSigRef = useRef<string>("");
+  const gameOverlayRevealRef = useRef<boolean>(false);
+  gameOverlayRevealRef.current = gameOverlayReveal;
   const activeTriggerRef = useRef<BarTriggerKey | null>(null);
+  const openSeqRef = useRef<number>(0);
   activeTriggerRef.current = activeTrigger;
 
   const settings = store.toShellSettingsDto();
@@ -119,6 +125,7 @@ export function MenuBarWindowApp() {
     let unlistenOutside: (() => void) | null = null;
     let unlistenPopover: (() => void) | null = null;
     let unlistenClosed: (() => void) | null = null;
+    let unlistenGameOverlay: (() => void) | null = null;
     let fsDebounceTimer: number | null = null;
 
     const checkFullscreen = () => {
@@ -132,6 +139,35 @@ export function MenuBarWindowApp() {
         })
         .catch(() => {});
     };
+
+    checkFullscreen();
+
+    void bridge
+      .getGameDockOverlayState()
+      .then((active) => {
+        if (alive) {
+          gameOverlayRevealRef.current = active;
+          setGameOverlayReveal(active);
+        }
+      })
+      .catch(() => {});
+
+    void bridge
+      .onGameDockOverlayChanged((active) => {
+        if (!alive) return;
+        gameOverlayRevealRef.current = active;
+        setGameOverlayReveal(active);
+        if (!active && activeTriggerRef.current !== null) {
+          openSeqRef.current += 1;
+          activeTriggerRef.current = null;
+          setActiveTrigger(null);
+          void bridge.closeShellPopover().catch(() => {});
+        }
+      })
+      .then((fn) => {
+        if (!alive) fn();
+        else unlistenGameOverlay = fn;
+      });
 
     void bridge
       .onShellSettingsChanged((next) => {
@@ -187,6 +223,8 @@ export function MenuBarWindowApp() {
     void bridge
       .onMenuOutsideClick(() => {
         if (alive && activeTriggerRef.current !== null) {
+          openSeqRef.current += 1;
+          activeTriggerRef.current = null;
           setActiveTrigger(null);
           void bridge.closeShellPopover();
         }
@@ -201,8 +239,10 @@ export function MenuBarWindowApp() {
         if (!alive) return;
         if (payload.monitorIndex === monitorIndex) {
           const nextKey = (payload.kind === "menubar-menu" ? payload.menuKey : payload.kind) as BarTriggerKey;
+          activeTriggerRef.current = nextKey ?? null;
           setActiveTrigger(nextKey ?? null);
         } else {
+          activeTriggerRef.current = null;
           setActiveTrigger(null);
         }
       })
@@ -213,7 +253,11 @@ export function MenuBarWindowApp() {
 
     void bridge
       .onShellPopoverClosed(() => {
-        if (alive) setActiveTrigger(null);
+        if (alive) {
+          openSeqRef.current += 1;
+          activeTriggerRef.current = null;
+          setActiveTrigger(null);
+        }
       })
       .then((fn) => {
         if (!alive) fn();
@@ -222,7 +266,7 @@ export function MenuBarWindowApp() {
 
     const fsTick = window.setInterval(() => {
       checkFullscreen();
-    }, 1500);
+    }, 750);
 
     const telemetryTick = window.setInterval(() => {
       void refreshSystemTelemetry();
@@ -238,6 +282,7 @@ export function MenuBarWindowApp() {
       if (unlistenOutside) unlistenOutside();
       if (unlistenPopover) unlistenPopover();
       if (unlistenClosed) unlistenClosed();
+      if (unlistenGameOverlay) unlistenGameOverlay();
       if (bridge.isNative) {
         void bridge.setMenuBarAppBar(monitorIndex, 0, false).catch(() => {});
       }
@@ -290,7 +335,7 @@ export function MenuBarWindowApp() {
     isFullscreen,
     isD3dExclusive,
     isHoveredTopEdge: edgeHovered,
-    isMenuOpen: activeTrigger !== null,
+    isMenuOpen: activeTrigger !== null || gameOverlayReveal,
   });
 
   // Top AppBar reservation (only when non-autohiding on desktop)
@@ -305,7 +350,8 @@ export function MenuBarWindowApp() {
     void bridge.setMenuBarAppBar(monitorIndex, heightPx, reserve).catch(() => {});
   }, [autohideState.reserveTopAppBar, bridge, monitor, monitorIndex]);
 
-  // Dynamic Win32 SetWindowRgn so pixels below the 24pt bar (or entire bar when D3D hidden) click through
+  // Dynamic Win32 passthrough: interactive on desktop or during Ctrl+] Game Overlay;
+  // completely click-through during games before Ctrl+] so the cursor never touches MenuBar.
   useEffect(() => {
     if (!monitor || !bridge.isNative) return;
     const scale = Math.max(1, (monitor.dpiX || 96) / 96);
@@ -313,7 +359,9 @@ export function MenuBarWindowApp() {
     const barHeightPx = Math.round((MENUBAR_METRICS.height + 1) * scale);
 
     let rects: RegionRect[] = [];
-    if (autohideState.visible) {
+    if (isFullscreen && !gameOverlayReveal) {
+      rects = [];
+    } else if (autohideState.visible) {
       rects = [{ x: 0, y: 0, width: fullWidth, height: barHeightPx, radius: 0 }];
     } else if (autohideState.allowEdgeReveal) {
       rects = [{ x: 0, y: 0, width: fullWidth, height: Math.max(3, Math.round(3 * scale)), radius: 0 }];
@@ -323,9 +371,48 @@ export function MenuBarWindowApp() {
     if (sig === lastRectSigRef.current) return;
     lastRectSigRef.current = sig;
     void bridge.setWindowClickThroughRects(windowLabel, rects).catch(() => {});
-  }, [autohideState.allowEdgeReveal, autohideState.visible, bridge, monitor, windowLabel]);
+  }, [autohideState.allowEdgeReveal, autohideState.visible, bridge, gameOverlayReveal, isFullscreen, monitor, windowLabel]);
 
-  // Sync live OS backdrop blur ONLY when Menu Bar frosted background is enabled and bar is visible
+  // Pre-capture static desktop wallpaper strip for fullscreen games so MenuBar backdrop never mirrors live game frames
+  useEffect(() => {
+    if (!bridge.isNative || settings.reduceTransparency) {
+      lastWallpaperSigRef.current = "";
+      setStaticWallpaperUrl(null);
+      return;
+    }
+    const appearance = resolveMenuBarAppearance({
+      wallpaperTopLuminance: topLuminance,
+      showBackground: settings.showMenuBarBackground,
+      theme: effectiveTheme,
+      liquidGlass: settings.liquidGlass,
+      reduceTransparency: settings.reduceTransparency,
+    });
+    const blurRadius = appearance.mode === "background" ? appearance.blurSigmaPx : 0;
+    const sig = `${monitorIndex}:${blurRadius}:${Math.round(topLuminance * 100)}`;
+    if (sig === lastWallpaperSigRef.current) return;
+    let alive = true;
+    void bridge
+      .captureBlurredWallpaper(monitorIndex, blurRadius)
+      .then((res) => {
+        if (!alive) return;
+        lastWallpaperSigRef.current = sig;
+        setStaticWallpaperUrl(res.dataUrl || null);
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, [
+    bridge,
+    effectiveTheme,
+    monitorIndex,
+    settings.liquidGlass,
+    settings.reduceTransparency,
+    settings.showMenuBarBackground,
+    topLuminance,
+  ]);
+
+  // Sync live OS backdrop blur ONLY on desktop when Menu Bar frosted background is enabled and bar is visible
   useEffect(() => {
     if (!monitor || !bridge.isNative) return;
     const appearance = resolveMenuBarAppearance({
@@ -339,7 +426,10 @@ export function MenuBarWindowApp() {
     const fullWidth = Math.max(64, monitor.right - monitor.left);
     const barHeightPx = Math.round(MENUBAR_METRICS.height * scale);
     const enabled =
-      autohideState.visible && appearance.mode === "background" && appearance.blurSigmaPx > 0.1;
+      !isFullscreen &&
+      autohideState.visible &&
+      appearance.mode === "background" &&
+      appearance.blurSigmaPx > 0.1;
 
     const spec: BackdropBlurSpec = enabled
       ? {
@@ -370,6 +460,7 @@ export function MenuBarWindowApp() {
     autohideState.visible,
     bridge,
     effectiveTheme,
+    isFullscreen,
     monitor,
     settings.liquidGlass,
     settings.reduceTransparency,
@@ -397,12 +488,21 @@ export function MenuBarWindowApp() {
     };
   }, [bridge, windowLabel]);
 
+  const closeActivePopover = useCallback(() => {
+    openSeqRef.current += 1;
+    activeTriggerRef.current = null;
+    setActiveTrigger(null);
+    void bridge.closeShellPopover();
+  }, [bridge]);
+
   const openTrigger = useCallback(
     async (
       key: BarTriggerKey,
       el: HTMLButtonElement,
-      overflowItems?: MovableStatusItemId[]
+      overflowItems?: MovableStatusItemId[],
+      reqSeq?: number
     ) => {
+      const seq = reqSeq ?? ++openSeqRef.current;
       const rect = el.getBoundingClientRect();
       const dpr = window.devicePixelRatio || 1;
       const monLeft = monitor?.left ?? 0;
@@ -436,11 +536,14 @@ export function MenuBarWindowApp() {
         cursorAlt = mods.altDown;
         freshStatus = latestStatus;
         freshRecent = latestRec;
+        if (openSeqRef.current !== seq) return;
         setStatus(latestStatus);
         if (key === "apple" || key === "spotlight") setRecentItems(latestRec);
       } catch {
         // Fallback to cached snapshots
       }
+
+      if (openSeqRef.current !== seq) return;
 
       const freshMenus = buildMenuBarMenus({
         frontWindow,
@@ -450,6 +553,7 @@ export function MenuBarWindowApp() {
         themePreference: store.themePreference,
       });
 
+      activeTriggerRef.current = key;
       setActiveTrigger(key);
       await bridge.openShellPopover({
         kind: isTopMenu ? "menubar-menu" : key,
@@ -468,6 +572,7 @@ export function MenuBarWindowApp() {
         recentItems: freshRecent,
         trackedWindows: windows,
       });
+      if (openSeqRef.current !== seq) return;
       await bridge.setMenuInteractionWatch(true, key === "help" || key === "spotlight");
     },
     [bridge, frontWindow, monitor, monitorIndex, recentItems, status, store, windows]
@@ -478,22 +583,18 @@ export function MenuBarWindowApp() {
     el: HTMLButtonElement,
     overflowItems?: MovableStatusItemId[]
   ) => {
-    if (activeTrigger === key) {
-      setActiveTrigger(null);
-      void bridge.closeShellPopover();
+    if (activeTriggerRef.current === key) {
+      closeActivePopover();
       return;
     }
-    void openTrigger(key, el, overflowItems);
+    const nextSeq = ++openSeqRef.current;
+    activeTriggerRef.current = key;
+    setActiveTrigger(key);
+    void openTrigger(key, el, overflowItems, nextSeq);
   };
 
-  const handleTriggerHover = (
-    key: BarTriggerKey,
-    el: HTMLButtonElement,
-    overflowItems?: MovableStatusItemId[]
-  ) => {
-    if (activeTrigger !== null && activeTrigger !== key) {
-      void openTrigger(key, el, overflowItems);
-    }
+  const handleTriggerHover = () => {
+    // Switching between bar icons uses explicit LMB clicks so hover never hijacks an open menu.
   };
 
   const handleReorderStatusItems = useCallback(
@@ -526,11 +627,22 @@ export function MenuBarWindowApp() {
 
   const handleShowDesktop = useCallback(() => {
     if (activeTriggerRef.current !== null) {
+      openSeqRef.current += 1;
+      activeTriggerRef.current = null;
       setActiveTrigger(null);
       void bridge.closeShellPopover().catch(() => {});
     }
+    if (gameOverlayRevealRef.current) {
+      gameOverlayRevealRef.current = false;
+      setGameOverlayReveal(false);
+      void bridge.setGameDockOverlay(false, false).catch(() => {});
+    }
     void bridge.openSystemAction("show-desktop").catch(() => {});
   }, [bridge]);
+
+  const monitorHeightLogical = monitor
+    ? Math.max(120, Math.round((monitor.bottom - monitor.top) / Math.max(1, (monitor.dpiX || 96) / 96)))
+    : 1080;
 
   return (
     <div
@@ -561,6 +673,8 @@ export function MenuBarWindowApp() {
         now={now}
         activeTrigger={activeTrigger}
         hiddenByAutohide={!autohideState.visible}
+        staticWallpaperUrl={isFullscreen ? staticWallpaperUrl : null}
+        monitorHeightLogical={monitorHeightLogical}
         onTriggerClick={handleTriggerClick}
         onTriggerHover={handleTriggerHover}
         onShowDesktop={handleShowDesktop}

@@ -504,6 +504,9 @@ export interface NativeBridge {
   ): Promise<MonitorSnapshot[]>;
   ensureDockOverlayWindow(visible: boolean, bounds: DockWindowBounds): Promise<void>;
   getCursorAndModifiers(): Promise<CursorAndModifiers>;
+  setGameDockOverlay(active: boolean, restoreGameFocus?: boolean): Promise<boolean>;
+  getGameDockOverlayState(): Promise<boolean>;
+  onGameDockOverlayChanged(cb: (active: boolean) => void): Promise<() => void>;
   openDockContextMenuPopover(payload: DockContextMenuPayload): Promise<void>;
   getPendingDockMenuPayload(): Promise<DockContextMenuPayload | null>;
   closePopoverWindow(): Promise<void>;

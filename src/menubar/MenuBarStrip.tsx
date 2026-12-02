@@ -45,12 +45,14 @@ export interface MenuBarStripProps {
   activeTrigger: BarTriggerKey | null;
   hiddenByAutohide?: boolean;
   forceShowBatteryInPreview?: boolean;
+  staticWallpaperUrl?: string | null;
+  monitorHeightLogical?: number;
   onTriggerClick: (
     key: BarTriggerKey,
     buttonEl: HTMLButtonElement,
     overflowItems?: MovableStatusItemId[]
   ) => void;
-  onTriggerHover: (
+  onTriggerHover?: (
     key: BarTriggerKey,
     buttonEl: HTMLButtonElement,
     overflowItems?: MovableStatusItemId[]
@@ -100,8 +102,9 @@ export function MenuBarStrip({
   activeTrigger,
   hiddenByAutohide = false,
   forceShowBatteryInPreview = false,
+  staticWallpaperUrl = null,
+  monitorHeightLogical = 1080,
   onTriggerClick,
-  onTriggerHover,
   onShowDesktop,
   onReorderStatusItems,
   onQuickVolumeStep,
@@ -232,15 +235,17 @@ export function MenuBarStrip({
     return { visibleMovableItems: kept, overflowItems: [] as MovableStatusItemId[] };
   }, [menus.length, orderedMovableItems, settings.showBatteryPercent, stripWidth]);
 
+  const hasStaticWallpaper = Boolean(staticWallpaperUrl && !settings.reduceTransparency);
+
   const stripStyle = {
     color: tone.textColor,
     textShadow: tone.textShadow,
-    backgroundColor: appearance.backgroundColor,
-    backgroundImage: appearance.backgroundImage,
+    backgroundColor: hasStaticWallpaper ? "transparent" : appearance.backgroundColor,
+    backgroundImage: hasStaticWallpaper ? "none" : appearance.backgroundImage,
     borderBottom: appearance.borderBottom,
     boxShadow: appearance.boxShadow,
-    backdropFilter: appearance.backdropFilter,
-    WebkitBackdropFilter: appearance.backdropFilter,
+    backdropFilter: hasStaticWallpaper ? "none" : appearance.backdropFilter,
+    WebkitBackdropFilter: hasStaticWallpaper ? "none" : appearance.backdropFilter,
     "--gg-mb-hover": tone.hoverPillBg,
     "--gg-mb-active": tone.activePillBg,
     "--gg-mb-bg-alpha": String(appearance.tintAlpha),
@@ -342,14 +347,9 @@ export function MenuBarStrip({
           aria-expanded={activeTrigger === "bluetooth"}
           onPointerDown={(e) => startAltReorderDrag("bluetooth", e)}
           onMouseDown={(e) => {
-            if (e.altKey) return;
+            if (e.button !== 0 || e.altKey) return;
             e.preventDefault();
             onTriggerClick("bluetooth", e.currentTarget);
-          }}
-          onMouseEnter={(e) => {
-            if (activeTrigger !== null && activeTrigger !== "bluetooth") {
-              onTriggerHover("bluetooth", e.currentTarget);
-            }
           }}
         >
           <BluetoothStatusIcon
@@ -376,14 +376,9 @@ export function MenuBarStrip({
           aria-expanded={activeTrigger === "display"}
           onPointerDown={(e) => startAltReorderDrag("display", e)}
           onMouseDown={(e) => {
-            if (e.altKey) return;
+            if (e.button !== 0 || e.altKey) return;
             e.preventDefault();
             onTriggerClick("display", e.currentTarget);
-          }}
-          onMouseEnter={(e) => {
-            if (activeTrigger !== null && activeTrigger !== "display") {
-              onTriggerHover("display", e.currentTarget);
-            }
           }}
           onWheel={(e) => {
             if (!onQuickBrightnessStep) return;
@@ -411,14 +406,9 @@ export function MenuBarStrip({
           aria-expanded={activeTrigger === "input-source"}
           onPointerDown={(e) => startAltReorderDrag("input-source", e)}
           onMouseDown={(e) => {
-            if (e.altKey) return;
+            if (e.button !== 0 || e.altKey) return;
             e.preventDefault();
             onTriggerClick("input-source", e.currentTarget);
-          }}
-          onMouseEnter={(e) => {
-            if (activeTrigger !== null && activeTrigger !== "input-source") {
-              onTriggerHover("input-source", e.currentTarget);
-            }
           }}
         >
           <InputSourceBadge code={status.inputSourceCode || "EN"} />
@@ -441,14 +431,9 @@ export function MenuBarStrip({
           aria-expanded={activeTrigger === "sound"}
           onPointerDown={(e) => startAltReorderDrag("sound", e)}
           onMouseDown={(e) => {
-            if (e.altKey) return;
+            if (e.button !== 0 || e.altKey) return;
             e.preventDefault();
             onTriggerClick("sound", e.currentTarget);
-          }}
-          onMouseEnter={(e) => {
-            if (activeTrigger !== null && activeTrigger !== "sound") {
-              onTriggerHover("sound", e.currentTarget);
-            }
           }}
           onWheel={(e) => {
             if (!onQuickVolumeStep) return;
@@ -476,14 +461,9 @@ export function MenuBarStrip({
           aria-expanded={activeTrigger === "battery"}
           onPointerDown={(e) => startAltReorderDrag("battery", e)}
           onMouseDown={(e) => {
-            if (e.altKey) return;
+            if (e.button !== 0 || e.altKey) return;
             e.preventDefault();
             onTriggerClick("battery", e.currentTarget);
-          }}
-          onMouseEnter={(e) => {
-            if (activeTrigger !== null && activeTrigger !== "battery") {
-              onTriggerHover("battery", e.currentTarget);
-            }
           }}
         >
           {settings.showBatteryPercent && (
@@ -514,14 +494,9 @@ export function MenuBarStrip({
           aria-expanded={activeTrigger === "network"}
           onPointerDown={(e) => startAltReorderDrag("network", e)}
           onMouseDown={(e) => {
-            if (e.altKey) return;
+            if (e.button !== 0 || e.altKey) return;
             e.preventDefault();
             onTriggerClick("network", e.currentTarget);
-          }}
-          onMouseEnter={(e) => {
-            if (activeTrigger !== null && activeTrigger !== "network") {
-              onTriggerHover("network", e.currentTarget);
-            }
           }}
         >
           <WifiStatusIcon
@@ -547,14 +522,9 @@ export function MenuBarStrip({
         aria-expanded={activeTrigger === "spotlight"}
         onPointerDown={(e) => startAltReorderDrag("spotlight", e)}
         onMouseDown={(e) => {
-          if (e.altKey) return;
+          if (e.button !== 0 || e.altKey) return;
           e.preventDefault();
           onTriggerClick("spotlight", e.currentTarget);
-        }}
-        onMouseEnter={(e) => {
-          if (activeTrigger !== null && activeTrigger !== "spotlight") {
-            onTriggerHover("spotlight", e.currentTarget);
-          }
         }}
       >
         <SpotlightStatusIcon size={15} />
@@ -565,11 +535,35 @@ export function MenuBarStrip({
   return (
     <div
       ref={stripRef}
-      className={`gg-mb-strip ${themeClass} ${surfaceClass} ${hiddenByAutohide ? "is-autohidden" : ""}`.trim()}
+      className={`gg-mb-strip ${themeClass} ${surfaceClass} ${hiddenByAutohide ? "is-autohidden" : ""} ${
+        hasStaticWallpaper ? "has-static-wallpaper" : ""
+      }`.trim()}
       style={stripStyle}
       role="menubar"
       aria-label="GGShell menu bar"
     >
+      {hasStaticWallpaper && staticWallpaperUrl && (
+        <>
+          <div
+            className="gg-mb-static-wallpaper"
+            aria-hidden="true"
+            style={{
+              backgroundImage: `url("${staticWallpaperUrl}")`,
+              backgroundSize: `100% ${monitorHeightLogical}px`,
+            }}
+          />
+          {appearance.mode === "background" && (
+            <div
+              className="gg-mb-static-tint"
+              aria-hidden="true"
+              style={{
+                backgroundColor: appearance.backgroundColor,
+                backgroundImage: appearance.backgroundImage,
+              }}
+            />
+          )}
+        </>
+      )}
       <div ref={leftRef} className="gg-mb-left">
         <button
           type="button"
@@ -594,13 +588,9 @@ export function MenuBarStrip({
               activeTrigger === m.key ? "is-open" : ""
             }`.trim()}
             onMouseDown={(e) => {
+              if (e.button !== 0) return;
               e.preventDefault();
               onTriggerClick(m.key, e.currentTarget);
-            }}
-            onMouseEnter={(e) => {
-              if (activeTrigger !== null && activeTrigger !== m.key) {
-                onTriggerHover(m.key, e.currentTarget);
-              }
             }}
           >
             {m.isEmblem ? (
@@ -621,13 +611,9 @@ export function MenuBarStrip({
             aria-label="More Menu Bar Items"
             aria-expanded={activeTrigger === "overflow"}
             onMouseDown={(e) => {
+              if (e.button !== 0) return;
               e.preventDefault();
               onTriggerClick("overflow", e.currentTarget, overflowItems);
-            }}
-            onMouseEnter={(e) => {
-              if (activeTrigger !== null && activeTrigger !== "overflow") {
-                onTriggerHover("overflow", e.currentTarget, overflowItems);
-              }
             }}
           >
             <OverflowStatusIcon size={14} />
@@ -645,13 +631,9 @@ export function MenuBarStrip({
               aria-label="Control Center"
               aria-expanded={activeTrigger === "control-center"}
               onMouseDown={(e) => {
+                if (e.button !== 0) return;
                 e.preventDefault();
                 onTriggerClick("control-center", e.currentTarget);
-              }}
-              onMouseEnter={(e) => {
-                if (activeTrigger !== null && activeTrigger !== "control-center") {
-                  onTriggerHover("control-center", e.currentTarget);
-                }
               }}
             >
               <ControlCenterStatusIcon size={16} />
@@ -665,13 +647,9 @@ export function MenuBarStrip({
             aria-label="Clock and Calendar"
             aria-expanded={activeTrigger === "calendar"}
             onMouseDown={(e) => {
+              if (e.button !== 0) return;
               e.preventDefault();
               onTriggerClick("calendar", e.currentTarget);
-            }}
-            onMouseEnter={(e) => {
-              if (activeTrigger !== null && activeTrigger !== "calendar") {
-                onTriggerHover("calendar", e.currentTarget);
-              }
             }}
           >
             <span className="gg-mb-clock">

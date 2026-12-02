@@ -311,6 +311,8 @@ pub fn run() {
     std::panic::set_hook(Box::new(move |info| {
         // SAFETY: Best-effort cleanup on panic so AppBars and taskbar are never left locked.
         unsafe {
+            ffi::gg_set_game_dock_hotkey(0, None, std::ptr::null_mut());
+            ffi::gg_set_game_dock_overlay(0, 0, 0);
             ffi::gg_appbar_remove_all();
         }
         ffi::restore_taskbar_safe(&panic_flag_file);
@@ -398,6 +400,8 @@ pub fn run() {
             commands::dispatch_dock_menu_action,
             commands::resolve_icon_preview,
             commands::inspect_drop_paths,
+            commands::set_game_dock_overlay,
+            commands::get_game_dock_overlay_state,
             menubar_commands::get_shell_settings,
             menubar_commands::save_shell_settings,
             menubar_commands::sample_monitor_top_luminance,
@@ -435,6 +439,8 @@ pub fn run() {
         if let tauri::RunEvent::Exit = event {
             // SAFETY: Release native hooks and AppBars before restoring the taskbar and shutting down core.
             unsafe {
+                ffi::gg_set_game_dock_hotkey(0, None, std::ptr::null_mut());
+                ffi::gg_set_game_dock_overlay(0, 0, 0);
                 ffi::gg_stop_window_tracker();
                 ffi::gg_appbar_remove_all();
             }

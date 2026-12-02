@@ -440,7 +440,10 @@ GgResult gg_set_window_click_through_rects(intptr_t hwnd_raw, const GgRegionRect
       }
     } else if (have_cursor) {
       const bool inside = point_in_entry_screen(hwnd, entry, cur);
-      if (!(mouse_down && !entry.passthrough_active)) {
+      if (entry.rects.empty() || !(mouse_down && !entry.passthrough_active)) {
+        if (entry.rects.empty()) {
+          entry.internal_drag_active = false;
+        }
         desired_passthrough = !inside;
         if (desired_passthrough != entry.passthrough_active) {
           entry.passthrough_active = desired_passthrough;

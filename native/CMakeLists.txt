@@ -10,8 +10,10 @@ option(GGSHELL_BUILD_TESTS "Build GoogleTest unit tests and spike harness" ON)
 add_library(shellcore STATIC
   src/appearance_and_glass.cpp
   src/window_overlay.cpp
+  src/liquid_glass_d3d11.cpp
   src/overlay_backdrop_blur.cpp
   src/menu_keyboard_hook.cpp
+  src/game_dock_overlay.cpp
   src/appbar_and_fullscreen.cpp
   src/taskbar_guard.cpp
   src/window_tracker_and_icons.cpp
@@ -46,6 +48,8 @@ target_link_libraries(shellcore PUBLIC
   comctl32
   d2d1
   d3d11
+  d3dcompiler
+  dcomp
   dxgi
   dxguid
   windowscodecs

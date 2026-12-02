@@ -65,6 +65,7 @@ export interface DockBarProps {
   poofs: readonly PoofParticleBurst[];
   isFullscreenHidden: boolean;
   isD3dExclusive: boolean;
+  gameOverlayReveal?: boolean;
   edgeRevealActive?: boolean;
   activeMenu: DockContextMenuPayload | null;
   onDismissMenu: () => void;
@@ -209,6 +210,7 @@ export function DockBar({
   poofs,
   isFullscreenHidden,
   isD3dExclusive,
+  gameOverlayReveal = false,
   edgeRevealActive = false,
   activeMenu,
   onDismissMenu,
@@ -346,6 +348,7 @@ export function DockBar({
     autoHide: settings.autoHide,
     isFullscreenHidden,
     isD3dExclusive,
+    gameOverlayReveal,
     edgeRevealActive,
     autoHideVisible,
     isDragging: isAnyDragActive,

@@ -13,6 +13,7 @@
 #include <powrprof.h>
 #include <propvarutil.h>
 #include <shellapi.h>
+#include <shldisp.h>
 #include <shlobj.h>
 #include <shobjidl.h>
 #include <wlanapi.h>
@@ -813,6 +814,22 @@ bool ends_with_ci(std::wstring_view haystack, std::wstring_view suffix) noexcept
   return _wcsnicmp(tail.data(), suffix.data(), suffix.size()) == 0;
 }
 
+bool is_large_borderless_window(HWND w, LONG_PTR style, const RECT& rc) noexcept {
+  if ((style & WS_POPUP) == 0 || (style & WS_CHILD) != 0) {
+    return false;
+  }
+  HMONITOR hmon = MonitorFromWindow(w, MONITOR_DEFAULTTONEAREST);
+  if (!hmon) return false;
+  MONITORINFO mi{};
+  mi.cbSize = sizeof(mi);
+  if (!GetMonitorInfoW(hmon, &mi)) return false;
+  const int32_t ww = rc.right - rc.left;
+  const int32_t wh = rc.bottom - rc.top;
+  const int32_t mw = mi.rcMonitor.right - mi.rcMonitor.left;
+  const int32_t mh = mi.rcMonitor.bottom - mi.rcMonitor.top;
+  return mw > 0 && mh > 0 && ww >= (mw * 3) / 4 && wh >= (mh * 3) / 4;
+}
+
 bool is_desktop_toggle_eligible(HWND w) noexcept {
   if (!w || !IsWindow(w) || !IsWindowVisible(w) || IsIconic(w)) {
     return false;
@@ -862,11 +879,12 @@ bool is_desktop_toggle_eligible(HWND w) noexcept {
     return false;
   }
   const bool is_uwp_frame = (_wcsicmp(cls, L"ApplicationFrameWindow") == 0);
-  if (GetWindowTextLengthW(w) == 0 && !is_uwp_frame) {
+  const LONG_PTR style = GetWindowLongPtrW(w, GWL_STYLE);
+  const bool large_borderless = is_large_borderless_window(w, style, rc);
+  if (GetWindowTextLengthW(w) == 0 && !is_uwp_frame && !large_borderless) {
     return false;
   }
-  const LONG_PTR style = GetWindowLongPtrW(w, GWL_STYLE);
-  if ((style & WS_MINIMIZEBOX) == 0 && !is_uwp_frame) {
+  if ((style & WS_MINIMIZEBOX) == 0 && !is_uwp_frame && !large_borderless) {
     return false;
   }
 
@@ -897,11 +915,24 @@ bool is_desktop_toggle_eligible(HWND w) noexcept {
   return true;
 }
 
+bool invoke_shell_toggle_desktop() noexcept {
+  gg::ScopedComInit com;
+  Microsoft::WRL::ComPtr<IShellDispatch4> shell_disp;
+  const HRESULT hr = CoCreateInstance(
+      CLSID_Shell, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&shell_disp));
+  if (FAILED(hr) || !shell_disp) {
+    return false;
+  }
+  return SUCCEEDED(shell_disp->ToggleDesktop());
+}
+
 void toggle_desktop_windows() {
   static std::mutex s_mtx;
   static std::vector<HWND> s_minimized;
+  static bool s_used_shell_toggle = false;
 
   std::vector<HWND> to_restore;
+  bool use_shell_toggle_restore = false;
   {
     std::lock_guard<std::mutex> lock(s_mtx);
     std::vector<HWND> visible;
@@ -917,15 +948,50 @@ void toggle_desktop_windows() {
 
     if (!visible.empty()) {
       s_minimized = std::move(visible);
+      bool need_shell_toggle = false;
       for (HWND w : s_minimized) {
-        ShowWindowAsync(w, SW_MINIMIZE);
+        const LONG_PTR st = GetWindowLongPtrW(w, GWL_STYLE);
+        if ((st & WS_MINIMIZEBOX) == 0) {
+          need_shell_toggle = true;
+          break;
+        }
+        DWORD pid = 0;
+        GetWindowThreadProcessId(w, &pid);
+        if (pid != 0) {
+          gg::UniqueHandle proc(OpenProcess(PROCESS_SET_INFORMATION, FALSE, pid));
+          if (!proc.valid()) {
+            need_shell_toggle = true;
+            break;
+          }
+        }
+      }
+
+      const bool has_shell = FindWindowW(L"Shell_TrayWnd", nullptr) != nullptr;
+      s_used_shell_toggle = has_shell && need_shell_toggle && invoke_shell_toggle_desktop();
+      if (s_used_shell_toggle) {
+        Sleep(35);
+      }
+      for (HWND w : s_minimized) {
+        if (!IsWindow(w) || IsIconic(w)) continue;
+        const LONG_PTR st = GetWindowLongPtrW(w, GWL_STYLE);
+        ShowWindowAsync(w, (st & WS_MINIMIZEBOX) ? SW_MINIMIZE : SW_FORCEMINIMIZE);
+        if (!IsIconic(w) && (st & WS_MINIMIZEBOX) == 0) {
+          ShowWindowAsync(w, SW_MINIMIZE);
+        }
       }
       return;
     }
     if (!s_minimized.empty()) {
       to_restore = std::move(s_minimized);
       s_minimized.clear();
+      use_shell_toggle_restore = s_used_shell_toggle;
+      s_used_shell_toggle = false;
     }
+  }
+
+  if (use_shell_toggle_restore) {
+    invoke_shell_toggle_desktop();
+    Sleep(35);
   }
 
   HWND frontmost = nullptr;

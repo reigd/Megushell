@@ -1396,4 +1396,127 @@ describe("DockBar backdrop mode", () => {
     spyPerf.mockRestore();
     vi.useRealTimers();
   });
+
+  it("suppresses bottom-edge reveal in fullscreen games while allowing Ctrl+] game overlay toggle and app switch cleanup", async () => {
+    vi.useFakeTimers();
+    const baseBridge = createMockNativeBridge();
+    let cursorPos = { screenX: 960, screenY: 1079, altDown: false };
+    let fsState = {
+      isFullscreen: true,
+      isMaximized: false,
+      isD3dExclusive: false,
+      qunsCode: 5,
+      foregroundHwnd: 7777,
+    };
+    const overlayListeners = new Set<(active: boolean) => void>();
+    const setGameDockOverlaySpy = vi.fn().mockImplementation(async (active: boolean) => {
+      for (const fn of overlayListeners) fn(active);
+      return active;
+    });
+    const activateWindowSpy = vi.fn().mockResolvedValue(undefined);
+
+    const mockBridge = {
+      ...baseBridge,
+      isNative: true,
+      getMonitors: vi.fn().mockResolvedValue([
+        {
+          index: 0,
+          devicePath: "\\\\.\\DISPLAY1",
+          left: 0,
+          top: 0,
+          right: 1920,
+          bottom: 1080,
+          workLeft: 0,
+          workTop: 0,
+          workRight: 1920,
+          workBottom: 1032,
+          dpiX: 96,
+          dpiY: 96,
+          isPrimary: true,
+          wallpaperPosition: 0,
+          bgColorRgb: 0,
+        },
+      ]),
+      ensureDockOverlayWindow: vi.fn().mockResolvedValue(undefined),
+      setWindowClickThroughRects: vi.fn().mockResolvedValue(undefined),
+      syncWindowBackdropBlur: vi.fn().mockResolvedValue(undefined),
+      getFullscreenState: vi.fn().mockImplementation(async () => ({ ...fsState })),
+      getCursorAndModifiers: vi.fn().mockImplementation(async () => ({ ...cursorPos })),
+      getGameDockOverlayState: vi.fn().mockResolvedValue(false),
+      onGameDockOverlayChanged: vi.fn().mockImplementation(async (cb: (active: boolean) => void) => {
+        overlayListeners.add(cb);
+        return () => overlayListeners.delete(cb);
+      }),
+      setGameDockOverlay: setGameDockOverlaySpy,
+      activateWindow: activateWindowSpy,
+    };
+    const spyBridge = vi.spyOn(bridgeModule, "getNativeBridge").mockReturnValue(mockBridge);
+
+    const { container } = render(<DockWindowApp />);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(200);
+    });
+
+    // 1. Borderless fullscreen game active: bottom-edge hover must NOT reveal Dock
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(600);
+    });
+    const shell = container.querySelector(".gg-dock-anchor") as HTMLElement;
+    expect(shell.className).toContain("gg-dock-anchor--hidden");
+
+    // 2. Normal maximized app (isFullscreen=false, isMaximized=true): bottom-edge hover DOES reveal Dock
+    fsState = {
+      isFullscreen: false,
+      isMaximized: true,
+      isD3dExclusive: false,
+      qunsCode: 5,
+      foregroundHwnd: 8888,
+    };
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(800);
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(100);
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(200);
+    });
+    expect(shell.className).not.toContain("gg-dock-anchor--hidden");
+
+    // 3. Return to fullscreen game & move cursor away -> hides again; then trigger Ctrl+] overlay -> reveals Dock
+    cursorPos = { screenX: 960, screenY: 500, altDown: false };
+    fsState = {
+      isFullscreen: true,
+      isMaximized: false,
+      isD3dExclusive: false,
+      qunsCode: 5,
+      foregroundHwnd: 7777,
+    };
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(800);
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(300);
+    });
+    expect(shell.className).toContain("gg-dock-anchor--hidden");
+
+    await act(async () => {
+      for (const fn of overlayListeners) fn(true);
+      await Promise.resolve();
+    });
+    expect(shell.className).not.toContain("gg-dock-anchor--hidden");
+
+    // 4. Clicking an app while game overlay is active clears the shield without restoring game focus
+    const terminalBtn = container.querySelector('button[aria-label="Terminal"]') as HTMLElement;
+    expect(terminalBtn).toBeTruthy();
+    await act(async () => {
+      fireEvent.click(terminalBtn);
+      await vi.advanceTimersByTimeAsync(50);
+    });
+    expect(setGameDockOverlaySpy).toHaveBeenCalledWith(false, false);
+    expect(activateWindowSpy).toHaveBeenCalled();
+
+    spyBridge.mockRestore();
+    vi.useRealTimers();
+  });
 });

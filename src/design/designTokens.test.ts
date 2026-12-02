@@ -120,14 +120,14 @@ describe("glass.tokens", () => {
       kind: "dock",
       wallpaperLuminance: 0.42,
     });
-    expect(parseTintAlpha(dockLightClear.cssVars["--gg-glass-tint"])).toBeGreaterThanOrEqual(0.12);
-    expect(parseTintAlpha(dockLightClear.cssVars["--gg-glass-tint"])).toBeLessThanOrEqual(0.28);
+    expect(parseTintAlpha(dockLightClear.cssVars["--gg-glass-tint"])).toBeGreaterThanOrEqual(0.07);
+    expect(parseTintAlpha(dockLightClear.cssVars["--gg-glass-tint"])).toBeLessThanOrEqual(0.22);
     expect(parseTintAlpha(dockLightMid.cssVars["--gg-glass-tint"])).toBeLessThan(
       parseTintAlpha(dockLightOpaque.cssVars["--gg-glass-tint"]),
     );
-    expect(dockLightClear.backdropBlurSigmaPx).toBeCloseTo(7.5, 2);
-    expect(dockLightMid.backdropBlurSigmaPx).toBeCloseTo(12.5, 2);
-    expect(dockLightOpaque.backdropBlurSigmaPx).toBeCloseTo(22.0, 2);
+    expect(dockLightClear.backdropBlurSigmaPx).toBeCloseTo(3.2, 2);
+    expect(dockLightMid.backdropBlurSigmaPx).toBeCloseTo(5.5, 2);
+    expect(dockLightOpaque.backdropBlurSigmaPx).toBeCloseTo(16.0, 2);
     expect(dockLightClear.cssVars["--gg-glass-meniscus"]).not.toBe("none");
 
     const darkOnDark = resolveGlassMaterial({

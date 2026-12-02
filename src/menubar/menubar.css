@@ -50,6 +50,20 @@
   background-size: 96px 96px;
 }
 
+.gg-mb-static-wallpaper,
+.gg-mb-static-tint {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 0;
+}
+
+.gg-mb-static-wallpaper {
+  background-position: 0 0;
+  background-repeat: no-repeat;
+  overflow: hidden;
+}
+
 .gg-mb-left,
 .gg-mb-right {
   position: relative;
@@ -964,7 +978,7 @@
 }
 
 .gg-cc-glass-tile.gg-theme-light:not(.gg-glass--opaque) > .glass-surface__content {
-  background: rgba(22, 28, 40, 0.15);
+  background: rgba(22, 28, 40, 0.12);
 }
 
 .gg-cc-glass-tile:not(.gg-glass--opaque) svg {

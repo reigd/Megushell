@@ -342,32 +342,28 @@ export function PopoverWindowApp() {
     }
   }, [shellPayload, syncControlCenterBlurAndRects]);
 
-  // Reveal cloaked popover HWND strictly after React commits + WebView2 swaps two fresh frames
+  // Reveal cloaked popover HWND after React commits + WebView2 prepares the first frame
   useEffect(() => {
     if (!bridge.isNative || activeRevealSeq === null || revealedSeqRef.current === activeRevealSeq) {
       return;
     }
     let alive = true;
-    let raf2 = 0;
     const raf1 = window.requestAnimationFrame(() => {
-      raf2 = window.requestAnimationFrame(() => {
-        if (!alive) return;
-        revealedSeqRef.current = activeRevealSeq;
-        if (isFloatingGlassPopover(shellPayload?.kind) && ccCssRectsRef.current.length > 0) {
-          void syncControlCenterBlurAndRects(ccCssRectsRef.current, shellPayload).finally(() => {
-            if (alive) {
-              void bridge.revealPopoverWindow(activeRevealSeq).catch(() => {});
-            }
-          });
-        } else {
-          void bridge.revealPopoverWindow(activeRevealSeq).catch(() => {});
-        }
-      });
+      if (!alive) return;
+      revealedSeqRef.current = activeRevealSeq;
+      if (isFloatingGlassPopover(shellPayload?.kind) && ccCssRectsRef.current.length > 0) {
+        void syncControlCenterBlurAndRects(ccCssRectsRef.current, shellPayload).finally(() => {
+          if (alive) {
+            void bridge.revealPopoverWindow(activeRevealSeq).catch(() => {});
+          }
+        });
+      } else {
+        void bridge.revealPopoverWindow(activeRevealSeq).catch(() => {});
+      }
     });
     return () => {
       alive = false;
       window.cancelAnimationFrame(raf1);
-      if (raf2) window.cancelAnimationFrame(raf2);
     };
   }, [activeRevealSeq, bridge, shellPayload, syncControlCenterBlurAndRects]);
 

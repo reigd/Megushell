@@ -76,6 +76,9 @@ typedef void (*GgMenuOutsideClickCallback)(
     int32_t screen_y,
     void* user_data);
 
+typedef void (*GgGameDockHotkeyCallback)(void* user_data);
+typedef void (*GgGameDockOverlayStateCallback)(uint8_t active, void* user_data);
+
 // General & memory management
 GgResult gg_core_init(void);
 void gg_core_shutdown(void);
@@ -156,6 +159,22 @@ GgResult gg_set_menu_keyboard_hook(
     uint8_t enabled,
     uint8_t swallow_nav_keys,
     GgMenuKeyCallback cb,
+    void* user_data);
+
+// Game Dock overlay hotkey (Ctrl + ]) & input-isolation shield
+GgResult gg_set_game_dock_hotkey(
+    uint8_t enabled,
+    GgGameDockHotkeyCallback cb,
+    void* user_data);
+GgResult gg_set_game_dock_overlay(
+    uint8_t active,
+    intptr_t dock_hwnd,
+    uint8_t restore_game_focus);
+GgResult gg_get_game_dock_overlay_state(
+    uint8_t* out_active,
+    intptr_t* out_saved_game_hwnd);
+GgResult gg_set_game_dock_overlay_state_callback(
+    GgGameDockOverlayStateCallback cb,
     void* user_data);
 
 // S4: AppBar work area reservation & fullscreen detection

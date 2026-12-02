@@ -1,4 +1,5 @@
 #include "common.hpp"
+#include "liquid_glass_d3d11.hpp"
 
 #include <unknwn.h>
 #include <winrt/base.h>
@@ -22,6 +23,7 @@
 #include <atomic>
 #include <cmath>
 #include <condition_variable>
+#include <cwchar>
 #include <mutex>
 #include <thread>
 #include <unordered_map>
@@ -233,21 +235,32 @@ struct AppliedBlurSnapshot {
   int32_t width = 0;
   int32_t height = 0;
   float sigma_px = 0.0f;
+  HWND blur_hwnd = nullptr;
 };
 
 struct BlurShapeVisual {
   wuc::SpriteVisual visual{nullptr};
   wuc::CompositionRoundedRectangleGeometry clip_geom{nullptr};
+  wuc::CompositionEffectBrush brush{nullptr};
+  float applied_sigma = -1.0f;
+  float applied_sat = -1.0f;
 };
 
 struct BlurCompanionEntry {
   HWND owner_hwnd = nullptr;
   HWND blur_hwnd = nullptr;
   HWND mag_hwnd = nullptr;
+  bool uses_d3d11 = false;
+  bool d3d_clean_captured = false;
+  gg::LiquidGlassSurfaceTarget d3d_target;
+  uint64_t last_rendered_frame_gen = 0;
+  std::vector<BlurShapeRect> d3d_rendered_rects;
+  float d3d_rendered_sigma = -1.0f;
+  float d3d_rendered_sat = -1.0f;
+
   wucd::DesktopWindowTarget target{nullptr};
   wuc::ContainerVisual root_visual{nullptr};
   std::vector<BlurShapeVisual> shape_visuals;
-  wuc::CompositionEffectBrush brush{nullptr};
 
   bool active = false;
   bool applied_multi_rect = false;
@@ -289,12 +302,18 @@ struct BackdropBlurRuntime {
   std::atomic<ULONGLONG> last_activity_ms{0};
   UINT current_timer_ms = 0;
 
-  // Worker-thread only COM / Composition state
+  // Worker-thread only COM / D3D11 / Composition state
   bool mag_initialized = false;
   winrt::com_ptr<ABI::Windows::System::IDispatcherQueueController> dq_controller;
   wuc::Compositor compositor{nullptr};
   wuc::CompositionEffectFactory effect_factory{nullptr};
   wuc::CompositionBackdropBrush backdrop_brush{nullptr};
+  gg::LiquidGlassD3D11Runtime liquid_d3d;
+  uint64_t poll_tick_seq = 0;
+  HWND last_fg_hwnd = nullptr;
+  RECT last_fg_rect{};
+  ULONGLONG fg_dirty_at_ms = 0;
+  bool dock_pulse_pending = false;
 
   ~BackdropBlurRuntime() { shutdown(); }
   void shutdown();
@@ -313,6 +332,8 @@ LRESULT CALLBACK blur_companion_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPA
       return MA_NOACTIVATE;
     case WM_NCACTIVATE:
       return 0;
+    case WM_NCHITTEST:
+      return HTTRANSPARENT;
     default:
       return DefWindowProcW(hwnd, msg, wparam, lparam);
   }
@@ -364,6 +385,7 @@ HRGN build_multi_rect_window_rgn(
 
 void compute_companion_alloc_bounds(
     bool multi_rect,
+    bool dxgi_mode,
     const BlurShapeRect& first_inset,
     int32_t bbox_x,
     int32_t bbox_y,
@@ -374,26 +396,32 @@ void compute_companion_alloc_bounds(
     int32_t& out_aw,
     int32_t& out_ah) noexcept {
   if (multi_rect) {
+    const int32_t pad = 28;
+    const int32_t desired_w = dxgi_mode ? (std::max)(bbox_w + pad * 2, 480) : (bbox_w + pad * 2);
+    const int32_t desired_h = dxgi_mode ? (std::max)(bbox_h + pad * 2, 680) : (bbox_h + pad * 2);
     const POINT center_pt{bbox_x + bbox_w / 2, bbox_y + bbox_h / 2};
     HMONITOR hmon = MonitorFromPoint(center_pt, MONITOR_DEFAULTTONEAREST);
     MONITORINFO mi{};
     mi.cbSize = sizeof(mi);
     if (!hmon || !GetMonitorInfoW(hmon, &mi)) {
-      out_ax = bbox_x - 24;
-      out_ay = bbox_y - 24;
-      out_aw = bbox_w + 48;
-      out_ah = bbox_h + 48;
+      out_aw = desired_w;
+      out_ah = desired_h;
+      out_ax = bbox_x - (out_aw - bbox_w) / 2;
+      out_ay = bbox_y - (out_ah - bbox_h) / 2;
       return;
     }
-    const int32_t pad = 24;
-    const int32_t raw_l = (std::max)(static_cast<int32_t>(mi.rcMonitor.left), bbox_x - pad);
-    const int32_t raw_t = (std::max)(static_cast<int32_t>(mi.rcMonitor.top), bbox_y - pad);
-    const int32_t raw_r = (std::min)(static_cast<int32_t>(mi.rcMonitor.right), bbox_x + bbox_w + pad);
-    const int32_t raw_b = (std::min)(static_cast<int32_t>(mi.rcMonitor.bottom), bbox_y + bbox_h + pad);
-    out_ax = (std::min)(bbox_x, raw_l);
-    out_ay = (std::min)(bbox_y, raw_t);
-    out_aw = (std::max)(bbox_w, raw_r - out_ax);
-    out_ah = (std::max)(bbox_h, raw_b - out_ay);
+    const int32_t mon_l = static_cast<int32_t>(mi.rcMonitor.left);
+    const int32_t mon_t = static_cast<int32_t>(mi.rcMonitor.top);
+    const int32_t mon_r = static_cast<int32_t>(mi.rcMonitor.right);
+    const int32_t mon_b = static_cast<int32_t>(mi.rcMonitor.bottom);
+    out_aw = (std::max)(bbox_w, (std::min)(desired_w, mon_r - mon_l));
+    out_ah = (std::max)(bbox_h, (std::min)(desired_h, mon_b - mon_t));
+    out_ax = std::clamp(bbox_x - (out_aw - bbox_w) / 2, mon_l, (std::max)(mon_l, mon_r - out_aw));
+    out_ay = std::clamp(bbox_y - (out_ah - bbox_h) / 2, mon_t, (std::max)(mon_t, mon_b - out_ah));
+    out_ax = (std::min)(out_ax, bbox_x);
+    out_ay = (std::min)(out_ay, bbox_y);
+    out_aw = (std::max)(out_aw, bbox_x + bbox_w - out_ax);
+    out_ah = (std::max)(out_ah, bbox_y + bbox_h - out_ay);
     return;
   }
 
@@ -415,9 +443,9 @@ void compute_companion_alloc_bounds(
   mi.cbSize = sizeof(mi);
   if (!hmon || !GetMonitorInfoW(hmon, &mi)) {
     out_ax = bx - 64;
-    out_ay = by - 16;
+    out_ay = by - 24;
     out_aw = bw + 128;
-    out_ah = bh + 32;
+    out_ah = bh + 48;
     return;
   }
 
@@ -425,20 +453,148 @@ void compute_companion_alloc_bounds(
     out_ax = (std::min)(bx - 64, static_cast<int32_t>(mi.rcMonitor.left));
     const int32_t right = (std::max)(bx + bw + 64, static_cast<int32_t>(mi.rcMonitor.right));
     out_aw = (std::max)(bw, right - out_ax);
-    out_ay = by - 16;
-    out_ah = bh + 32;
+    out_ay = by - 24;
+    out_ah = bh + 48;
   } else {
     out_ay = (std::min)(by - 64, static_cast<int32_t>(mi.rcMonitor.top));
     const int32_t bottom = (std::max)(by + bh + 64, static_cast<int32_t>(mi.rcMonitor.bottom));
     out_ah = (std::max)(bh, bottom - out_ay);
-    out_ax = bx - 16;
-    out_aw = bw + 32;
+    out_ax = bx - 24;
+    out_aw = bw + 48;
   }
+}
+
+bool render_companion_d3d11(
+    BackdropBlurRuntime& rt,
+    BlurCompanionEntry& comp,
+    const std::vector<BlurShapeRect>& inset_rects,
+    float sigma_px,
+    float saturation,
+    uint64_t frame_gen) noexcept {
+  if (!comp.uses_d3d11 || inset_rects.empty()) return false;
+  gg::LiquidGlassRenderParams rparams;
+  rparams.origin_x = comp.alloc_x;
+  rparams.origin_y = comp.alloc_y;
+  rparams.width = comp.alloc_w;
+  rparams.height = comp.alloc_h;
+  rparams.sigma_px = sigma_px;
+  rparams.saturation = saturation;
+  rparams.refraction_strength = 1.0f;
+  rparams.rects.reserve(inset_rects.size());
+  for (const auto& r : inset_rects) {
+    rparams.rects.push_back(gg::LiquidGlassTileRect{
+        r.screen_x, r.screen_y, r.width, r.height, r.radius_px});
+  }
+  if (!rt.liquid_d3d.render_to_target(comp.d3d_target, rparams)) {
+    return false;
+  }
+  comp.last_rendered_frame_gen = frame_gen;
+  comp.d3d_rendered_rects = inset_rects;
+  comp.d3d_rendered_sigma = sigma_px;
+  comp.d3d_rendered_sat = saturation;
+  return true;
+}
+
+bool is_screenshot_foreground_window(HWND fg) noexcept {
+  if (!fg || !IsWindow(fg)) return false;
+  DWORD pid = 0;
+  GetWindowThreadProcessId(fg, &pid);
+  if (pid == 0 || pid == GetCurrentProcessId()) return false;
+  HANDLE proc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+  if (!proc) return false;
+  wchar_t exe_path[MAX_PATH]{};
+  DWORD cap = MAX_PATH;
+  const BOOL ok = QueryFullProcessImageNameW(proc, 0, exe_path, &cap);
+  CloseHandle(proc);
+  if (!ok || cap == 0) return false;
+  const wchar_t* base = std::wcsrchr(exe_path, L'\\');
+  base = base ? (base + 1) : exe_path;
+  constexpr const wchar_t* kTools[] = {
+      L"lightshot.exe",
+      L"snippingtool.exe",
+      L"screenclippinghost.exe",
+      L"snipaste.exe",
+      L"sharex.exe",
+      L"greenshot.exe",
+      L"flameshot.exe",
+  };
+  for (const wchar_t* tool : kTools) {
+    if (_wcsicmp(base, tool) == 0) return true;
+  }
+  return false;
+}
+
+bool compute_dock_exclude_rect(const BackdropBlurRuntime& rt, RECT& out_rc) noexcept {
+  for (const auto& [_, comp] : rt.companions) {
+    if (comp.active && comp.uses_d3d11 && !comp.applied_multi_rect &&
+        comp.applied_w > 0 && comp.applied_h > 0) {
+      out_rc.left = comp.applied_x - 48;
+      out_rc.top = comp.applied_y - 48;
+      out_rc.right = comp.applied_x + comp.applied_w + 48;
+      out_rc.bottom = comp.applied_y + comp.applied_h + 48;
+      return true;
+    }
+  }
+  return false;
+}
+
+struct TempExcludeGuard {
+  HWND targets[2]{};
+  size_t count = 0;
+
+  void add(HWND hw) noexcept {
+    if (count < 2 && hw && IsWindow(hw)) {
+      if (SetWindowDisplayAffinity(hw, 0x00000011u)) {
+        targets[count++] = hw;
+      }
+    }
+  }
+  ~TempExcludeGuard() {
+    for (size_t i = 0; i < count; ++i) {
+      if (targets[i] && IsWindow(targets[i])) {
+        SetWindowDisplayAffinity(targets[i], 0u);
+      }
+    }
+  }
+};
+
+bool run_clean_dock_capture_pulse(
+    BackdropBlurRuntime& rt,
+    HWND owner,
+    HWND blur_hwnd,
+    int32_t sample_x,
+    int32_t sample_y,
+    uint64_t& out_frame_gen) noexcept {
+  if (!rt.liquid_d3d.is_ready()) return false;
+  if (is_screenshot_foreground_window(GetForegroundWindow())) return false;
+
+  bool captured = false;
+  {
+    TempExcludeGuard guard;
+    if (owner && IsWindow(owner) && IsWindowVisible(owner)) {
+      guard.add(owner);
+    }
+    if (blur_hwnd && IsWindow(blur_hwnd) && IsWindowVisible(blur_hwnd)) {
+      guard.add(blur_hwnd);
+    }
+    if (guard.count > 0) {
+      DwmFlush();
+      DwmFlush();
+    }
+    bool has_frame = false;
+    captured = rt.liquid_d3d.force_refresh_monitor_full(
+                   sample_x, sample_y, 60, out_frame_gen, has_frame) &&
+               has_frame;
+  }
+  return captured;
 }
 
 std::vector<HWND> build_exclude_list(const BackdropBlurRuntime& rt) {
   std::vector<HWND> hwnds;
   gg::collect_overlay_hwnds(hwnds);
+  if (HWND shield = gg::get_game_shield_hwnd(); shield && IsWindow(shield)) {
+    hwnds.push_back(shield);
+  }
   for (const auto& [owner, comp] : rt.companions) {
     if (owner && IsWindow(owner)) hwnds.push_back(owner);
     if (comp.blur_hwnd && IsWindow(comp.blur_hwnd)) hwnds.push_back(comp.blur_hwnd);
@@ -475,10 +631,17 @@ void hide_companion(BlurCompanionEntry& comp) {
     ShowWindow(comp.blur_hwnd, SW_HIDE);
   }
   comp.active = false;
+  comp.d3d_clean_captured = false;
 }
 
-void destroy_companion(BlurCompanionEntry& comp) {
+void destroy_companion(BackdropBlurRuntime& rt, BlurCompanionEntry& comp) {
   comp.active = false;
+  comp.uses_d3d11 = false;
+  comp.d3d_clean_captured = false;
+  comp.last_rendered_frame_gen = 0;
+  comp.d3d_rendered_rects.clear();
+  comp.d3d_rendered_sigma = -1.0f;
+  comp.d3d_rendered_sat = -1.0f;
   comp.applied_multi_rect = false;
   comp.applied_rects.clear();
   comp.alloc_x = 0;
@@ -493,11 +656,13 @@ void destroy_companion(BlurCompanionEntry& comp) {
   comp.applied_h = -1;
   comp.applied_sigma = -1.0f;
   comp.applied_sat = -1.0f;
+  rt.liquid_d3d.destroy_surface_target(comp.d3d_target);
   for (auto& sv : comp.shape_visuals) {
     if (sv.visual) {
       sv.visual.Clip(nullptr);
       sv.visual.Brush(nullptr);
     }
+    sv.brush = nullptr;
   }
   comp.shape_visuals.clear();
   if (comp.root_visual) {
@@ -508,7 +673,6 @@ void destroy_companion(BlurCompanionEntry& comp) {
     comp.target.Root(nullptr);
     comp.target = nullptr;
   }
-  comp.brush = nullptr;
   if (comp.mag_hwnd && IsWindow(comp.mag_hwnd)) {
     DestroyWindow(comp.mag_hwnd);
     comp.mag_hwnd = nullptr;
@@ -519,6 +683,61 @@ void destroy_companion(BlurCompanionEntry& comp) {
   }
 }
 
+bool ensure_dxgi_companion_created(
+    BackdropBlurRuntime& rt,
+    BlurCompanionEntry& comp,
+    HWND owner,
+    int32_t ax,
+    int32_t ay,
+    int32_t aw,
+    int32_t ah) {
+  if (comp.uses_d3d11 && comp.blur_hwnd && IsWindow(comp.blur_hwnd) && comp.d3d_target.impl) {
+    return true;
+  }
+  destroy_companion(rt, comp);
+
+  HINSTANCE hinst = GetModuleHandleW(nullptr);
+  HWND blur_hwnd = CreateWindowExW(
+      WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_LAYERED | WS_EX_TRANSPARENT |
+          WS_EX_NOREDIRECTIONBITMAP,
+      kBlurCompanionClassName,
+      L"",
+      WS_POPUP,
+      ax,
+      ay,
+      aw,
+      ah,
+      nullptr,
+      nullptr,
+      hinst,
+      nullptr);
+  if (!blur_hwnd) return false;
+
+  DWM_WINDOW_CORNER_PREFERENCE corner = DWMWCP_DONOTROUND;
+  DwmSetWindowAttribute(blur_hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, &corner, sizeof(corner));
+  DWMNCRENDERINGPOLICY ncrp = DWMNCRP_DISABLED;
+  DwmSetWindowAttribute(blur_hwnd, DWMWA_NCRENDERING_POLICY, &ncrp, sizeof(ncrp));
+
+  if (!rt.liquid_d3d.create_surface_target(blur_hwnd, aw, ah, comp.d3d_target)) {
+    DestroyWindow(blur_hwnd);
+    return false;
+  }
+
+  (void)owner;
+  comp.uses_d3d11 = true;
+  comp.d3d_clean_captured = false;
+  comp.blur_hwnd = blur_hwnd;
+  comp.mag_hwnd = nullptr;
+  comp.alloc_x = ax;
+  comp.alloc_y = ay;
+  comp.alloc_w = aw;
+  comp.alloc_h = ah;
+  comp.last_rendered_frame_gen = 0;
+  comp.d3d_rendered_rects.clear();
+  comp.applied_rects.clear();
+  return true;
+}
+
 bool ensure_companion_created(
     BackdropBlurRuntime& rt,
     BlurCompanionEntry& comp,
@@ -526,11 +745,11 @@ bool ensure_companion_created(
     int32_t ay,
     int32_t aw,
     int32_t ah) {
-  if (comp.blur_hwnd && IsWindow(comp.blur_hwnd) && comp.mag_hwnd && IsWindow(comp.mag_hwnd) && comp.target &&
-      comp.root_visual) {
+  if (!comp.uses_d3d11 && comp.blur_hwnd && IsWindow(comp.blur_hwnd) && comp.mag_hwnd && IsWindow(comp.mag_hwnd) &&
+      comp.target && comp.root_visual) {
     return true;
   }
-  destroy_companion(comp);
+  destroy_companion(rt, comp);
 
   HINSTANCE hinst = GetModuleHandleW(nullptr);
   HWND blur_hwnd = CreateWindowExW(
@@ -590,9 +809,6 @@ bool ensure_companion_created(
       return false;
     }
 
-    auto brush = rt.effect_factory.CreateBrush();
-    brush.SetSourceParameter(L"Backdrop", rt.backdrop_brush);
-
     auto root_visual = rt.compositor.CreateContainerVisual();
     root_visual.Size({static_cast<float>(aw), static_cast<float>(ah)});
     target.Root(root_visual);
@@ -602,7 +818,6 @@ bool ensure_companion_created(
     comp.target = std::move(target);
     comp.root_visual = std::move(root_visual);
     comp.shape_visuals.clear();
-    comp.brush = std::move(brush);
     comp.alloc_x = ax;
     comp.alloc_y = ay;
     comp.alloc_w = aw;
@@ -682,7 +897,7 @@ void process_sync_on_worker(BackdropBlurRuntime& rt) {
   // Prune dead owners first
   for (auto it = rt.companions.begin(); it != rt.companions.end();) {
     if (!IsWindow(it->first) || specs_copy.find(it->first) == specs_copy.end()) {
-      destroy_companion(it->second);
+      destroy_companion(rt, it->second);
       it = rt.companions.erase(it);
     } else {
       ++it;
@@ -729,26 +944,159 @@ void process_sync_on_worker(BackdropBlurRuntime& rt) {
     const int32_t bbox_w = bbox_r - bbox_l;
     const int32_t bbox_h = bbox_b - bbox_t;
 
-    const bool fits_alloc =
-        comp.blur_hwnd && IsWindow(comp.blur_hwnd) && comp.mag_hwnd && IsWindow(comp.mag_hwnd) && comp.target &&
-        comp.root_visual &&
+    const uint64_t poll_tick = ++rt.poll_tick_seq;
+    uint64_t mon_frame_gen = 0;
+    bool mon_has_frame = false;
+    bool want_dxgi = rt.liquid_d3d.is_ready() && (spec.multi_rect || inset_rects[0].radius_px > 0);
+    if (want_dxgi) {
+      const int32_t cx = bbox_l + bbox_w / 2;
+      const int32_t cy = bbox_t + bbox_h / 2;
+      if (spec.multi_rect) {
+        if (!comp.active || comp.last_rendered_frame_gen == 0) {
+          RECT dock_excl{};
+          const RECT* dock_excl_ptr = compute_dock_exclude_rect(rt, dock_excl) ? &dock_excl : nullptr;
+          want_dxgi = rt.liquid_d3d.poll_monitor_for_point(
+              cx, cy, mon_frame_gen, mon_has_frame, poll_tick, dock_excl_ptr) &&
+              mon_has_frame;
+        } else {
+          mon_frame_gen = comp.last_rendered_frame_gen;
+          mon_has_frame = true;
+        }
+      } else {
+        if (!comp.d3d_clean_captured) {
+          if (run_clean_dock_capture_pulse(rt, owner, comp.blur_hwnd, cx, cy, mon_frame_gen)) {
+            mon_has_frame = true;
+            comp.d3d_clean_captured = true;
+          } else {
+            want_dxgi = rt.liquid_d3d.poll_monitor_for_point(cx, cy, mon_frame_gen, mon_has_frame, poll_tick) &&
+                mon_has_frame;
+          }
+        } else {
+          mon_frame_gen = comp.last_rendered_frame_gen;
+          mon_has_frame = mon_frame_gen != 0;
+          if (!mon_has_frame) {
+            want_dxgi = rt.liquid_d3d.poll_monitor_for_point(cx, cy, mon_frame_gen, mon_has_frame, poll_tick) &&
+                mon_has_frame;
+          }
+        }
+      }
+    }
+
+    const bool has_live_surface =
+        comp.blur_hwnd && IsWindow(comp.blur_hwnd) &&
+        comp.uses_d3d11 == want_dxgi &&
+        (comp.uses_d3d11
+             ? (comp.d3d_target.impl != nullptr)
+             : (comp.mag_hwnd && IsWindow(comp.mag_hwnd) && comp.target && comp.root_visual));
+
+    bool alloc_moved = false;
+    bool fits_alloc =
+        has_live_surface &&
         bbox_l >= comp.alloc_x && bbox_t >= comp.alloc_y &&
         bbox_r <= comp.alloc_x + comp.alloc_w &&
         bbox_b <= comp.alloc_y + comp.alloc_h;
+    if (!fits_alloc && has_live_surface && comp.uses_d3d11 && spec.multi_rect &&
+        bbox_w <= comp.alloc_w && bbox_h <= comp.alloc_h) {
+      // Reuse existing DXGI swapchain & HWND across menu switches by translating alloc_x/alloc_y.
+      int32_t new_ax = bbox_l - (comp.alloc_w - bbox_w) / 2;
+      int32_t new_ay = bbox_t - (comp.alloc_h - bbox_h) / 2;
+      const POINT cpt{bbox_l + bbox_w / 2, bbox_t + bbox_h / 2};
+      HMONITOR hmon = MonitorFromPoint(cpt, MONITOR_DEFAULTTONEAREST);
+      MONITORINFO mi{};
+      mi.cbSize = sizeof(mi);
+      if (hmon && GetMonitorInfoW(hmon, &mi)) {
+        const int32_t mon_l = static_cast<int32_t>(mi.rcMonitor.left);
+        const int32_t mon_t = static_cast<int32_t>(mi.rcMonitor.top);
+        const int32_t mon_r = static_cast<int32_t>(mi.rcMonitor.right);
+        const int32_t mon_b = static_cast<int32_t>(mi.rcMonitor.bottom);
+        new_ax = std::clamp(new_ax, mon_l, (std::max)(mon_l, mon_r - comp.alloc_w));
+        new_ay = std::clamp(new_ay, mon_t, (std::max)(mon_t, mon_b - comp.alloc_h));
+      }
+      if (new_ax <= bbox_l && new_ay <= bbox_t &&
+          new_ax + comp.alloc_w >= bbox_r && new_ay + comp.alloc_h >= bbox_b) {
+        comp.alloc_x = new_ax;
+        comp.alloc_y = new_ay;
+        alloc_moved = true;
+        fits_alloc = true;
+      }
+    }
     if (!fits_alloc) {
-      destroy_companion(comp);
+      destroy_companion(rt, comp);
       int32_t ax = 0, ay = 0, aw = 0, ah = 0;
       compute_companion_alloc_bounds(
-          spec.multi_rect, inset_rects[0], bbox_l, bbox_t, bbox_w, bbox_h, ax, ay, aw, ah);
-      if (!ensure_companion_created(rt, comp, ax, ay, aw, ah)) {
+          spec.multi_rect, want_dxgi, inset_rects[0], bbox_l, bbox_t, bbox_w, bbox_h, ax, ay, aw, ah);
+      bool created = false;
+      if (want_dxgi) {
+        created = ensure_dxgi_companion_created(rt, comp, owner, ax, ay, aw, ah);
+        if (!created) {
+          want_dxgi = false;
+        }
+      }
+      if (!want_dxgi) {
+        compute_companion_alloc_bounds(
+            spec.multi_rect, false, inset_rects[0], bbox_l, bbox_t, bbox_w, bbox_h, ax, ay, aw, ah);
+        created = ensure_companion_created(rt, comp, ax, ay, aw, ah);
+      }
+      if (!created) {
         hide_companion(comp);
         continue;
       }
     }
 
     const bool was_inactive = !comp.active;
+
+    if (comp.uses_d3d11) {
+      const bool needs_render =
+          was_inactive ||
+          alloc_moved ||
+          comp.last_rendered_frame_gen != mon_frame_gen ||
+          comp.d3d_rendered_rects != inset_rects ||
+          std::fabs(comp.d3d_rendered_sigma - spec.sigma_px) > 0.02f ||
+          std::fabs(comp.d3d_rendered_sat - spec.saturation) > 0.005f;
+      if (needs_render &&
+          !render_companion_d3d11(rt, comp, inset_rects, spec.sigma_px, spec.saturation, mon_frame_gen)) {
+        // Fallback immediately to WC_MAGNIFIER if DXGI lost or render failed mid-frame.
+        destroy_companion(rt, comp);
+        int32_t ax = 0, ay = 0, aw = 0, ah = 0;
+        compute_companion_alloc_bounds(
+            spec.multi_rect, false, inset_rects[0], bbox_l, bbox_t, bbox_w, bbox_h, ax, ay, aw, ah);
+        if (!ensure_companion_created(rt, comp, ax, ay, aw, ah)) {
+          hide_companion(comp);
+          continue;
+        }
+      } else {
+        comp.applied_sigma = spec.sigma_px;
+        comp.applied_sat = spec.saturation;
+        comp.applied_multi_rect = spec.multi_rect;
+        comp.applied_rects = std::move(inset_rects);
+        comp.applied_x = bbox_l;
+        comp.applied_y = bbox_t;
+        comp.applied_w = bbox_w;
+        comp.applied_h = bbox_h;
+        comp.active = true;
+
+        const bool need_show = was_inactive || !IsWindowVisible(comp.blur_hwnd);
+        if (spec.multi_rect && need_show) {
+          rt.liquid_d3d.play_open_animation(comp.d3d_target, 0.11f);
+        }
+        if (need_show || alloc_moved) {
+          SetWindowPos(
+              comp.blur_hwnd,
+              owner,
+              comp.alloc_x,
+              comp.alloc_y,
+              comp.alloc_w,
+              comp.alloc_h,
+              SWP_NOACTIVATE | (need_show ? SWP_SHOWWINDOW : 0));
+        } else if (!is_companion_stacked_behind_owner(owner, comp.blur_hwnd)) {
+          SetWindowPos(comp.blur_hwnd, owner, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        }
+        continue;
+      }
+    }
+
     const bool region_changed =
-        was_inactive || comp.applied_multi_rect != spec.multi_rect || comp.applied_rects != inset_rects;
+        was_inactive || !comp.active || comp.applied_multi_rect != spec.multi_rect || comp.applied_rects != inset_rects;
 
     bool rgn_updated = false;
     if (region_changed) {
@@ -759,13 +1107,13 @@ void process_sync_on_worker(BackdropBlurRuntime& rt) {
           back.visual.Clip(nullptr);
           back.visual.Brush(nullptr);
         }
+        back.brush = nullptr;
         comp.shape_visuals.pop_back();
       }
       while (comp.shape_visuals.size() < inset_rects.size()) {
         auto clip_geom = rt.compositor.CreateRoundedRectangleGeometry();
         auto clip = rt.compositor.CreateGeometricClip(clip_geom);
         auto visual = rt.compositor.CreateSpriteVisual();
-        visual.Brush(comp.brush);
         visual.Clip(clip);
         comp.root_visual.Children().InsertAtTop(visual);
         comp.shape_visuals.push_back(BlurShapeVisual{std::move(visual), std::move(clip_geom)});
@@ -781,6 +1129,15 @@ void process_sync_on_worker(BackdropBlurRuntime& rt) {
         sv.clip_geom.Offset({0.0f, 0.0f});
         sv.clip_geom.Size({static_cast<float>(ir.width), static_cast<float>(ir.height)});
         sv.clip_geom.CornerRadius({static_cast<float>(ir.radius_px), static_cast<float>(ir.radius_px)});
+
+        if (!sv.brush) {
+          auto brush = rt.effect_factory.CreateBrush();
+          brush.SetSourceParameter(L"Backdrop", rt.backdrop_brush);
+          sv.brush = std::move(brush);
+          sv.applied_sigma = -1.0f;
+          sv.applied_sat = -1.0f;
+          sv.visual.Brush(sv.brush);
+        }
       }
 
       const int32_t rel_x = bbox_l - comp.alloc_x;
@@ -842,14 +1199,20 @@ void process_sync_on_worker(BackdropBlurRuntime& rt) {
       }
     }
 
-    if (std::fabs(comp.applied_sigma - spec.sigma_px) > 0.02f) {
-      comp.brush.Properties().InsertScalar(L"Blur.StandardDeviation", spec.sigma_px);
-      comp.applied_sigma = spec.sigma_px;
+    for (size_t i = 0; i < comp.shape_visuals.size() && i < inset_rects.size(); ++i) {
+      auto& sv = comp.shape_visuals[i];
+      if (!sv.brush) continue;
+      if (std::fabs(sv.applied_sigma - spec.sigma_px) > 0.02f) {
+        sv.brush.Properties().InsertScalar(L"Blur.StandardDeviation", spec.sigma_px);
+        sv.applied_sigma = spec.sigma_px;
+      }
+      if (std::fabs(sv.applied_sat - spec.saturation) > 0.005f) {
+        sv.brush.Properties().InsertScalar(L"Sat.Saturation", spec.saturation);
+        sv.applied_sat = spec.saturation;
+      }
     }
-    if (std::fabs(comp.applied_sat - spec.saturation) > 0.005f) {
-      comp.brush.Properties().InsertScalar(L"Sat.Saturation", spec.saturation);
-      comp.applied_sat = spec.saturation;
-    }
+    comp.applied_sigma = spec.sigma_px;
+    comp.applied_sat = spec.saturation;
 
     comp.applied_multi_rect = spec.multi_rect;
     comp.applied_rects = std::move(inset_rects);
@@ -859,7 +1222,8 @@ void process_sync_on_worker(BackdropBlurRuntime& rt) {
     comp.applied_h = bbox_h;
     comp.active = true;
 
-    if (was_inactive) {
+    const bool show_needed = was_inactive || !IsWindowVisible(comp.blur_hwnd);
+    if (show_needed) {
       // Show stationary full-span companion blur window directly behind owner_hwnd in Z-order.
       SetWindowPos(
           comp.blur_hwnd,
@@ -873,14 +1237,14 @@ void process_sync_on_worker(BackdropBlurRuntime& rt) {
       SetWindowPos(comp.blur_hwnd, owner, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
     }
 
-    if (was_inactive || rgn_updated || (!exclude_list.empty() && exclude_list != comp.last_excluded)) {
+    if (show_needed || rgn_updated || (!exclude_list.empty() && exclude_list != comp.last_excluded)) {
       refresh_owners.push_back(owner);
     }
   }
 
   for (HWND owner : refresh_owners) {
     auto it = rt.companions.find(owner);
-    if (it != rt.companions.end() && it->second.active) {
+    if (it != rt.companions.end() && it->second.active && !it->second.uses_d3d11) {
       refresh_magnifier_source(it->second, exclude_list);
     }
   }
@@ -895,7 +1259,8 @@ void process_sync_on_worker(BackdropBlurRuntime& rt) {
           comp.applied_y,
           comp.applied_w,
           comp.applied_h,
-          comp.applied_sigma};
+          comp.applied_sigma,
+          comp.blur_hwnd};
     }
     if (target_gen > rt.completed_sync_gen) {
       rt.completed_sync_gen = target_gen;
@@ -910,12 +1275,51 @@ void process_timer_on_worker(BackdropBlurRuntime& rt) {
   if (rt.init_failed || !rt.mag_initialized) return;
 
   bool snapshot_dirty = false;
+  bool any_popover_active = false;
+  for (const auto& [owner, comp] : rt.companions) {
+    if (comp.active && comp.uses_d3d11 && comp.applied_multi_rect && IsWindowVisible(owner)) {
+      any_popover_active = true;
+      break;
+    }
+  }
+
+  RECT dock_excl{};
+  const RECT* dock_excl_ptr = compute_dock_exclude_rect(rt, dock_excl) ? &dock_excl : nullptr;
+  bool dock_pulse_due = false;
+  if (!any_popover_active && rt.liquid_d3d.is_ready()) {
+    HWND fg = GetForegroundWindow();
+    if (fg && IsWindow(fg)) {
+      DWORD fg_pid = 0;
+      GetWindowThreadProcessId(fg, &fg_pid);
+      if (fg_pid != 0 && fg_pid != GetCurrentProcessId() && !is_screenshot_foreground_window(fg)) {
+        RECT fg_rc{};
+        GetWindowRect(fg, &fg_rc);
+        if (fg != rt.last_fg_hwnd || !EqualRect(&fg_rc, &rt.last_fg_rect)) {
+          rt.last_fg_hwnd = fg;
+          rt.last_fg_rect = fg_rc;
+          rt.fg_dirty_at_ms = GetTickCount64();
+          if (dock_excl_ptr != nullptr) {
+            rt.dock_pulse_pending = true;
+          }
+        }
+      }
+    }
+    if (rt.dock_pulse_pending && dock_excl_ptr != nullptr &&
+        !is_screenshot_foreground_window(GetForegroundWindow()) &&
+        (GetTickCount64() - rt.fg_dirty_at_ms >= 220)) {
+      dock_pulse_due = true;
+      rt.dock_pulse_pending = false;
+    }
+  }
+
+  bool need_fallback_resync = false;
+  const uint64_t poll_tick = ++rt.poll_tick_seq;
   const auto exclude_list = build_exclude_list(rt);
   for (auto it = rt.companions.begin(); it != rt.companions.end();) {
     HWND owner = it->first;
     auto& comp = it->second;
     if (!IsWindow(owner)) {
-      destroy_companion(comp);
+      destroy_companion(rt, comp);
       it = rt.companions.erase(it);
       snapshot_dirty = true;
       continue;
@@ -933,7 +1337,36 @@ void process_timer_on_worker(BackdropBlurRuntime& rt) {
       if (!is_companion_stacked_behind_owner(owner, comp.blur_hwnd)) {
         SetWindowPos(comp.blur_hwnd, owner, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
       }
-      refresh_magnifier_source(comp, exclude_list);
+      if (comp.uses_d3d11) {
+        if (any_popover_active) {
+          // Never overwrite cached monitor texture while a visible DXGI popover is open (preserves WDA_NONE for screenshots).
+          ++it;
+          continue;
+        }
+        uint64_t frame_gen = 0;
+        bool has_frame = false;
+        const int32_t cx = comp.applied_x + comp.applied_w / 2;
+        const int32_t cy = comp.applied_y + comp.applied_h / 2;
+        if (dock_pulse_due && !comp.applied_multi_rect) {
+          if (run_clean_dock_capture_pulse(rt, owner, comp.blur_hwnd, cx, cy, frame_gen)) {
+            has_frame = true;
+            comp.d3d_clean_captured = true;
+            dock_pulse_due = false;
+          }
+        }
+        if (!has_frame &&
+            (!rt.liquid_d3d.poll_monitor_for_point(cx, cy, frame_gen, has_frame, poll_tick, dock_excl_ptr) ||
+             !has_frame)) {
+          need_fallback_resync = true;
+        } else if (frame_gen != comp.last_rendered_frame_gen) {
+          if (!render_companion_d3d11(
+                  rt, comp, comp.applied_rects, comp.applied_sigma, comp.applied_sat, frame_gen)) {
+            need_fallback_resync = true;
+          }
+        }
+      } else {
+        refresh_magnifier_source(comp, exclude_list);
+      }
     }
     ++it;
   }
@@ -948,8 +1381,14 @@ void process_timer_on_worker(BackdropBlurRuntime& rt) {
           comp.applied_y,
           comp.applied_w,
           comp.applied_h,
-          comp.applied_sigma};
+          comp.applied_sigma,
+          comp.blur_hwnd};
     }
+  }
+
+  if (need_fallback_resync) {
+    process_sync_on_worker(rt);
+    return;
   }
 
   update_adaptive_timer_locked(rt);
@@ -970,7 +1409,7 @@ LRESULT CALLBACK blur_msg_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lp
       }
       auto it = rt.companions.find(owner);
       if (it != rt.companions.end()) {
-        destroy_companion(it->second);
+        destroy_companion(rt, it->second);
         rt.companions.erase(it);
       }
       update_adaptive_timer_locked(rt);
@@ -1020,13 +1459,17 @@ bool init_composition_stack(BackdropBlurRuntime& rt) {
     rt.backdrop_brush = rt.compositor.CreateBackdropBrush();
 
     auto param = wuc::CompositionEffectSourceParameter(L"Backdrop");
-    auto sat = winrt::make_self<SaturationD2DEffect>(param, 1.2f);
-    auto blur = winrt::make_self<GaussianBlurD2DEffect>(sat.as<wge::IGraphicsEffectSource>(), 12.5f);
+    auto sat = winrt::make_self<SaturationD2DEffect>(param, 1.34f);
+    auto blur = winrt::make_self<GaussianBlurD2DEffect>(sat.as<wge::IGraphicsEffectSource>(), 5.5f);
     rt.effect_factory = rt.compositor.CreateEffectFactory(
         blur.as<wge::IGraphicsEffect>(),
         {L"Blur.StandardDeviation", L"Sat.Saturation"});
+
+    // Initialize D3D11 + HLSL Liquid Glass over DXGI Desktop Duplication (best-effort; falls back cleanly to Magnifier).
+    rt.liquid_d3d.init(true);
     return true;
   } catch (...) {
+    rt.liquid_d3d.shutdown();
     rt.effect_factory = nullptr;
     rt.backdrop_brush = nullptr;
     rt.compositor = nullptr;
@@ -1093,7 +1536,7 @@ void blur_worker_main() {
   }
 
   for (auto& [_, comp] : rt.companions) {
-    destroy_companion(comp);
+    destroy_companion(rt, comp);
   }
   rt.companions.clear();
   if (rt.current_timer_ms != 0 && msg_hwnd) {
@@ -1103,6 +1546,7 @@ void blur_worker_main() {
   if (msg_hwnd) {
     DestroyWindow(msg_hwnd);
   }
+  rt.liquid_d3d.shutdown();
   rt.effect_factory = nullptr;
   rt.backdrop_brush = nullptr;
   rt.compositor = nullptr;
@@ -1215,6 +1659,17 @@ void destroy_window_backdrop_blur(HWND owner_hwnd) noexcept {
 
 void shutdown_backdrop_blur_runtime() noexcept {
   blur_rt().shutdown();
+}
+
+HWND get_backdrop_blur_hwnd(HWND owner_hwnd) noexcept {
+  if (!owner_hwnd) return nullptr;
+  auto& rt = blur_rt();
+  std::lock_guard<std::mutex> lk(rt.mtx);
+  auto it = rt.applied_snapshots.find(owner_hwnd);
+  if (it == rt.applied_snapshots.end() || !it->second.active) {
+    return nullptr;
+  }
+  return it->second.blur_hwnd;
 }
 
 }  // namespace gg

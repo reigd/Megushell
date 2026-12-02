@@ -13,9 +13,27 @@ export function DockWindowApp() {
   const bridge = useMemo(() => getNativeBridge(), []);
   const appearance = useAppearanceStore();
   const [monitor, setMonitor] = useState<MonitorSnapshot | null>(null);
-  const dock = useDockController({ monitorIndex: monitor?.index ?? 0 });
   const [winBounds, setWinBounds] = useState<DockWindowBounds | null>(null);
   const [edgeRevealActive, setEdgeRevealActive] = useState(false);
+  const [gameOverlayReveal, setGameOverlayReveal] = useState(false);
+
+  const gameOverlayRevealRef = useRef<boolean>(false);
+  gameOverlayRevealRef.current = gameOverlayReveal;
+  const dismissGameOverlayBeforeSwitch = useCallback(async () => {
+    if (!gameOverlayRevealRef.current) return;
+    gameOverlayRevealRef.current = false;
+    setGameOverlayReveal(false);
+    try {
+      await bridge.setGameDockOverlay(false, false);
+    } catch {
+      // Best-effort cleanup before activating/launching another app.
+    }
+  }, [bridge]);
+
+  const dock = useDockController({
+    monitorIndex: monitor?.index ?? 0,
+    onBeforeSwitchApp: dismissGameOverlayBeforeSwitch,
+  });
 
   const revealTimerRef = useRef<number | null>(null);
   const hideTimerRef = useRef<number | null>(null);
@@ -184,7 +202,39 @@ export function DockWindowApp() {
     settings.position,
   ]);
 
-  // Edge cursor reveal polling ONLY while autoHide or fullscreen-hidden (zero idle overhead otherwise)
+  // Subscribe to native Ctrl+] Game Dock Overlay toggle state
+  useEffect(() => {
+    let alive = true;
+    let unlisten: (() => void) | null = null;
+    const applyOverlayState = (active: boolean) => {
+      if (!alive) return;
+      gameOverlayRevealRef.current = active;
+      setGameOverlayReveal(active);
+      if (active && bridge.isNative && winBoundsRef.current) {
+        void bridge.ensureDockOverlayWindow(true, winBoundsRef.current).catch(() => {});
+      }
+    };
+    void bridge
+      .getGameDockOverlayState()
+      .then((active) => {
+        applyOverlayState(active);
+      })
+      .catch(() => {});
+    void bridge
+      .onGameDockOverlayChanged((active) => {
+        applyOverlayState(active);
+      })
+      .then((fn) => {
+        if (!alive) fn();
+        else unlisten = fn;
+      });
+    return () => {
+      alive = false;
+      if (unlisten) unlisten();
+    };
+  }, [bridge]);
+
+  // Edge cursor reveal polling ONLY while autoHide or non-game fullscreen-hidden (disabled in games)
   useEffect(() => {
     const clearTimers = () => {
       if (revealTimerRef.current !== null) {
@@ -200,6 +250,8 @@ export function DockWindowApp() {
     if (
       !bridge.isNative ||
       !monitor ||
+      gameOverlayReveal ||
+      dock.isTrueFullscreen ||
       (!settings.autoHide && !dock.isFullscreenHidden) ||
       (dock.isFullscreenHidden && dock.isD3dExclusive)
     ) {
@@ -301,6 +353,8 @@ export function DockWindowApp() {
     bridge,
     dock.isD3dExclusive,
     dock.isFullscreenHidden,
+    dock.isTrueFullscreen,
+    gameOverlayReveal,
     monitor,
     settings.autoHide,
     settings.iconSize,
@@ -484,6 +538,7 @@ export function DockWindowApp() {
         poofs={dock.poofs}
         isFullscreenHidden={dock.isFullscreenHidden}
         isD3dExclusive={dock.isD3dExclusive}
+        gameOverlayReveal={gameOverlayReveal}
         edgeRevealActive={edgeRevealActive}
         activeMenu={dock.activeMenu}
         onDismissMenu={dock.dismissMenu}

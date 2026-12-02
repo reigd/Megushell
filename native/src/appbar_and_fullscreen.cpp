@@ -4,6 +4,7 @@
 #include <shellapi.h>
 
 #include <algorithm>
+#include <atomic>
 #include <condition_variable>
 #include <map>
 #include <mutex>
@@ -14,6 +15,9 @@
 #include <vector>
 
 namespace {
+
+std::atomic<bool> g_last_is_fullscreen{false};
+std::atomic<uintptr_t> g_last_fs_fg_hwnd{0};
 
 constexpr UINT WM_GG_APPBAR_CALLBACK = WM_APP + 200;
 constexpr UINT WM_GG_APPBAR_SET = WM_APP + 201;
@@ -566,7 +570,16 @@ void classify_window_coverage(
       rc.bottom >= target.rcMonitor.bottom - kEdgeTol;
   const bool covers_above_work_top =
       (target.rcWork.top > target.rcMonitor.top + 4) && (rc.top <= target.rcMonitor.top + kEdgeTol);
-  bool is_true_fs = covers_mon && (borderless || covers_above_work_top);
+  bool client_covers_mon = false;
+  RECT client_rc{};
+  if (!zoomed && covers_mon && GetClientRect(hwnd, &client_rc)) {
+    const int cw = client_rc.right - client_rc.left;
+    const int ch = client_rc.bottom - client_rc.top;
+    const int mw = target.rcMonitor.right - target.rcMonitor.left;
+    const int mh = target.rcMonitor.bottom - target.rcMonitor.top;
+    client_covers_mon = (cw >= mw - kEdgeTol * 2) && (ch >= mh - kEdgeTol * 2);
+  }
+  bool is_true_fs = covers_mon && (borderless || covers_above_work_top || client_covers_mon);
 
   const int work_w = (std::max)(1, static_cast<int>(target.rcWork.right - target.rcWork.left));
   const int work_h = (std::max)(1, static_cast<int>(target.rcWork.bottom - target.rcWork.top));
@@ -632,6 +645,20 @@ BOOL CALLBACK scan_top_fullscreen_wnd(HWND hwnd, LPARAM lparam) {
 namespace gg {
 void shutdown_appbar_runtime() {
   ab_rt().shutdown();
+}
+
+void notify_fullscreen_detection_state(bool is_fullscreen, HWND fg_hwnd) noexcept {
+  g_last_is_fullscreen.store(is_fullscreen, std::memory_order_release);
+  g_last_fs_fg_hwnd.store(
+      (is_fullscreen && fg_hwnd) ? reinterpret_cast<uintptr_t>(fg_hwnd) : 0,
+      std::memory_order_release);
+}
+
+bool is_last_detected_fullscreen_for_hwnd(HWND fg_hwnd) noexcept {
+  if (!fg_hwnd || !g_last_is_fullscreen.load(std::memory_order_acquire)) {
+    return false;
+  }
+  return reinterpret_cast<uintptr_t>(fg_hwnd) == g_last_fs_fg_hwnd.load(std::memory_order_acquire);
 }
 }  // namespace gg
 
@@ -765,6 +792,7 @@ GgResult gg_query_fullscreen_state_ex(
 
   *out_is_fullscreen = is_fs ? 1 : 0;
   *out_is_maximized = is_max ? 1 : 0;
+  gg::notify_fullscreen_detection_state(is_fs, fg);
   return gg::ok_result();
 }
 

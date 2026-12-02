@@ -161,6 +161,7 @@ export function createMockNativeBridge(): NativeBridge {
   let nextHwnd = 1050;
   let nextPid = 12000;
   let altDown = false;
+  let gameDockOverlayActive = false;
   let showDesktopHiddenHwnds: number[] = [];
   let dockConfig = createInitialMockDockConfig();
   let shellSettings: ShellSettings = {
@@ -284,6 +285,7 @@ export function createMockNativeBridge(): NativeBridge {
   const shellPopoverClosedListeners = new Set<() => void>();
   const settingsPaneListeners = new Set<(pane: SettingsPaneId) => void>();
   const powerDialogListeners = new Set<(payload: PowerDialogPayload) => void>();
+  const gameDockOverlayListeners = new Set<(active: boolean) => void>();
 
   let mockWindows: TrackedWindow[] = [
     {
@@ -659,6 +661,27 @@ export function createMockNativeBridge(): NativeBridge {
 
     async getCursorAndModifiers(): Promise<CursorAndModifiers> {
       return { screenX: 0, screenY: 0, altDown };
+    },
+
+    async setGameDockOverlay(active: boolean, _restoreGameFocus = false): Promise<boolean> {
+      if (gameDockOverlayActive !== active) {
+        gameDockOverlayActive = active;
+        for (const listener of gameDockOverlayListeners) {
+          listener(active);
+        }
+      }
+      return gameDockOverlayActive;
+    },
+
+    async getGameDockOverlayState(): Promise<boolean> {
+      return gameDockOverlayActive;
+    },
+
+    async onGameDockOverlayChanged(cb: (active: boolean) => void): Promise<() => void> {
+      gameDockOverlayListeners.add(cb);
+      return () => {
+        gameDockOverlayListeners.delete(cb);
+      };
     },
 
     async openDockContextMenuPopover(payload: DockContextMenuPayload): Promise<void> {

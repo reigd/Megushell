@@ -242,5 +242,20 @@ describe("dockAutoHide geometry & state", () => {
         embedded: true,
       })
     ).toBe(false);
+
+    // Game overlay hotkey (Ctrl+]) force-reveals Dock even during D3D exclusive or auto-hide
+    expect(
+      resolveDockHiddenState({
+        autoHide: true,
+        isFullscreenHidden: true,
+        isD3dExclusive: true,
+        gameOverlayReveal: true,
+        edgeRevealActive: false,
+        autoHideVisible: false,
+        isDragging: false,
+        hasActiveMenu: false,
+        embedded: false,
+      })
+    ).toBe(false);
   });
 });

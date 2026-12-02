@@ -168,12 +168,12 @@ export function resolveGlassMaterial(input: GlassMaterialInput): ResolvedGlassMa
   let clampedFrostAlpha: number;
   if (input.kind === "dock") {
     if (isLight) {
-      const dockBase = slider <= 0.5 ? lerp(0.14, 0.22, slider * 2) : lerp(0.22, 0.62, (slider - 0.5) * 2);
+      const dockBase = slider <= 0.5 ? lerp(0.08, 0.14, slider * 2) : lerp(0.14, 0.56, (slider - 0.5) * 2);
       const subtleDarkAssist = Math.max(0, (0.35 - luminance) * 0.05);
-      clampedFrostAlpha = Math.max(0.14, Math.min(0.68, dockBase + subtleDarkAssist));
+      clampedFrostAlpha = Math.max(0.08, Math.min(0.62, dockBase + subtleDarkAssist));
     } else {
-      const dockBase = slider <= 0.5 ? lerp(0.16, 0.26, slider * 2) : lerp(0.26, 0.66, (slider - 0.5) * 2);
-      clampedFrostAlpha = Math.max(0.16, Math.min(0.72, dockBase + brightSceneGuard * 0.25));
+      const dockBase = slider <= 0.5 ? lerp(0.1, 0.17, slider * 2) : lerp(0.17, 0.6, (slider - 0.5) * 2);
+      clampedFrostAlpha = Math.max(0.1, Math.min(0.66, dockBase + brightSceneGuard * 0.25));
     }
   } else {
     const baseCurve =
@@ -202,14 +202,18 @@ export function resolveGlassMaterial(input: GlassMaterialInput): ResolvedGlassMa
 
   const backdropBlurSigmaPx =
     input.kind === "dock"
-      ? round3(slider <= 0.5 ? lerp(7.5, 12.5, slider * 2) : lerp(12.5, 22.0, (slider - 0.5) * 2))
+      ? round3(slider <= 0.5 ? lerp(3.2, 5.5, slider * 2) : lerp(5.5, 16.0, (slider - 0.5) * 2))
       : round3(Math.max(6, lerp(8.5, 20.0, slider) + bias.blurBias));
   const blurPx = Math.round(backdropBlurSigmaPx);
   const distortionScale = Math.round(lerp(-26, -8, slider) * bias.distortFactor);
   // `displace` maps to <feGaussianBlur stdDeviation> in GlassSurface SVG filter, matching native D2D blur sigma.
   const displace = backdropBlurSigmaPx;
   const backdropSaturation = round3(
-    input.kind === "dock" ? lerp(1.3, 1.1, slider) : lerp(1.38, 1.12, slider)
+    input.kind === "dock"
+      ? slider <= 0.5
+        ? lerp(1.48, 1.34, slider * 2)
+        : lerp(1.34, 1.12, (slider - 0.5) * 2)
+      : lerp(1.38, 1.12, slider)
   );
   const saturation = backdropSaturation;
   const opacity = round3(lerp(0.84, 0.98, slider));
@@ -217,36 +221,61 @@ export function resolveGlassMaterial(input: GlassMaterialInput): ResolvedGlassMa
   const chromaSpread = (1 - slider) * (input.kind === "dock" ? 1 : 0.4);
 
   const isDock = input.kind === "dock";
-  const rimTopLeft = isLight ? round3(lerp(0.48, 0.3, slider)) : round3(lerp(0.36, 0.2, slider));
-  const rimMidTop = isLight ? round3(lerp(0.24, 0.15, slider)) : round3(lerp(0.18, 0.1, slider));
-  const rimSide = isLight ? round3(lerp(0.12, 0.08, slider)) : round3(lerp(0.09, 0.05, slider));
-  const rimBottomRight = isLight ? round3(lerp(0.3, 0.2, slider)) : round3(lerp(0.22, 0.12, slider));
-  const rimGradient = `linear-gradient(168deg, rgba(255, 255, 255, ${rimTopLeft}) 0%, rgba(255, 255, 255, ${rimMidTop}) 24%, rgba(255, 255, 255, ${rimSide}) 52%, rgba(255, 255, 255, ${rimMidTop}) 78%, rgba(255, 255, 255, ${rimBottomRight}) 100%)`;
+  const rimAngleDeg = isDock ? 155 : 168;
+  const rimTopLeft = isDock
+    ? isLight
+      ? round3(lerp(0.72, 0.42, slider))
+      : round3(lerp(0.58, 0.32, slider))
+    : isLight
+      ? round3(lerp(0.48, 0.3, slider))
+      : round3(lerp(0.36, 0.2, slider));
+  const rimMidTop = isDock
+    ? isLight
+      ? round3(lerp(0.34, 0.19, slider))
+      : round3(lerp(0.26, 0.14, slider))
+    : isLight
+      ? round3(lerp(0.24, 0.15, slider))
+      : round3(lerp(0.18, 0.1, slider));
+  const rimSide = isDock
+    ? isLight
+      ? round3(lerp(0.11, 0.06, slider))
+      : round3(lerp(0.08, 0.04, slider))
+    : isLight
+      ? round3(lerp(0.12, 0.08, slider))
+      : round3(lerp(0.09, 0.05, slider));
+  const rimBottomRight = isDock
+    ? isLight
+      ? round3(lerp(0.48, 0.28, slider))
+      : round3(lerp(0.38, 0.2, slider))
+    : isLight
+      ? round3(lerp(0.3, 0.2, slider))
+      : round3(lerp(0.22, 0.12, slider));
+  const rimGradient = `linear-gradient(${rimAngleDeg}deg, rgba(255, 255, 255, ${rimTopLeft}) 0%, rgba(255, 255, 255, ${rimMidTop}) 20%, rgba(255, 255, 255, ${rimSide}) 50%, rgba(255, 255, 255, ${rimMidTop}) 80%, rgba(255, 255, 255, ${rimBottomRight}) 100%)`;
 
   const specTopAlpha = isDock
     ? isLight
-      ? lerp(0.3, 0.16, slider)
-      : lerp(0.2, 0.1, slider)
+      ? lerp(0.46, 0.22, slider)
+      : lerp(0.32, 0.15, slider)
     : isLight
       ? lerp(0.68, 0.44, slider)
       : lerp(0.42, 0.22, slider);
   const specBottomAlpha = isDock
     ? isLight
-      ? lerp(0.14, 0.07, slider)
-      : lerp(0.08, 0.04, slider)
+      ? lerp(0.22, 0.1, slider)
+      : lerp(0.15, 0.07, slider)
     : isLight
       ? lerp(0.3, 0.18, slider)
       : lerp(0.16, 0.08, slider);
   const innerGlow = isDock
     ? isLight
-      ? `rgba(255, 255, 255, ${round3(lerp(0.09, 0.04, slider))})`
-      : `rgba(255, 255, 255, ${round3(lerp(0.05, 0.02, slider))})`
+      ? `rgba(255, 255, 255, ${round3(lerp(0.14, 0.06, slider))})`
+      : `rgba(255, 255, 255, ${round3(lerp(0.09, 0.035, slider))})`
     : "transparent";
   const borderAlpha = isLight ? lerp(0.42, 0.26, slider) : lerp(0.24, 0.14, slider);
   const meniscus = isDock
     ? isLight
-      ? `linear-gradient(180deg, rgba(255, 255, 255, ${round3(lerp(0.18, 0.09, slider))}) 0%, rgba(255, 255, 255, ${round3(lerp(0.04, 0.015, slider))}) 22%, rgba(255, 255, 255, 0) 60%, rgba(255, 255, 255, ${round3(lerp(0.07, 0.03, slider))}) 100%)`
-      : `linear-gradient(180deg, rgba(255, 255, 255, ${round3(lerp(0.12, 0.06, slider))}) 0%, rgba(255, 255, 255, ${round3(lerp(0.025, 0.01, slider))}) 22%, rgba(255, 255, 255, 0) 60%, rgba(255, 255, 255, ${round3(lerp(0.05, 0.02, slider))}) 100%)`
+      ? `linear-gradient(170deg, rgba(255, 255, 255, ${round3(lerp(0.24, 0.11, slider))}) 0%, rgba(255, 255, 255, ${round3(lerp(0.055, 0.02, slider))}) 20%, rgba(255, 255, 255, 0) 56%, rgba(255, 255, 255, ${round3(lerp(0.13, 0.05, slider))}) 100%)`
+      : `linear-gradient(170deg, rgba(255, 255, 255, ${round3(lerp(0.17, 0.08, slider))}) 0%, rgba(255, 255, 255, ${round3(lerp(0.035, 0.015, slider))}) 20%, rgba(255, 255, 255, 0) 56%, rgba(255, 255, 255, ${round3(lerp(0.09, 0.035, slider))}) 100%)`
     : isLight
       ? `linear-gradient(180deg, rgba(255, 255, 255, ${round3(lerp(0.26, 0.14, slider))}) 0%, rgba(255, 255, 255, ${round3(lerp(0.05, 0.02, slider))}) 24%, rgba(255, 255, 255, 0) 64%, rgba(255, 255, 255, ${round3(lerp(0.12, 0.05, slider))}) 100%)`
       : `linear-gradient(180deg, rgba(255, 255, 255, ${round3(lerp(0.16, 0.08, slider))}) 0%, rgba(255, 255, 255, ${round3(lerp(0.03, 0.01, slider))}) 24%, rgba(255, 255, 255, 0) 64%, rgba(255, 255, 255, ${round3(lerp(0.08, 0.03, slider))}) 100%)`;
