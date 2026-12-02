@@ -22,8 +22,8 @@ Frontmost display name resolves via `resolveFrontmostAppDisplayName` (`explorer.
 
 | Item | Display Shortcut | Windows Action / Keystroke | Disabled Condition |
 |------|------------------|----------------------------|--------------------|
-| `About <App>` | — | `system-action: about-pc` | Never disabled |
-| `Settings...` | `⌘,` | `Ctrl + ,` (`vkCode = 0xBC`) when non-Finder target exists; otherwise GGShell Settings | — |
+| `App Properties...` | — | `system-action: app-properties` (native Windows Properties dialog for `.exe`) | `!frontWindow.exePath` |
+| `Show in Explorer` | — | `system-action: reveal-in-explorer` (selects `.exe` in File Explorer) | `!frontWindow.exePath` |
 | `Hide <App>` | `⌘H` | `hide_app_windows(pid)` (`SW_MINIMIZE`) | `targetPid === 0` |
 | `Hide Others` | `⌥⌘H` | Minimizes other tracked GUI app PIDs except `targetPid` | `allWindows.length <= 1` |
 | `Show All` | — | `gg_window_command(0, 3)` (restores minimized tracked windows) | `!allWindows.some(w => w.isMinimized)` |

@@ -163,6 +163,13 @@ export function MenuBarWindowApp() {
           setActiveTrigger(null);
           void bridge.closeShellPopover().catch(() => {});
         }
+        checkFullscreen();
+        void bridge
+          .enumerateWindows(false)
+          .then((wins) => {
+            if (alive) setWindows(wins);
+          })
+          .catch(() => {});
       })
       .then((fn) => {
         if (!alive) fn();
@@ -326,8 +333,9 @@ export function MenuBarWindowApp() {
         recentItems,
         status,
         themePreference: store.themePreference,
+        isFullscreen,
       }),
-    [frontWindow, recentItems, status, store.themePreference, windows]
+    [frontWindow, isFullscreen, recentItems, status, store.themePreference, windows]
   );
 
   const autohideState = resolveMenuBarAutohideState({
@@ -523,33 +531,44 @@ export function MenuBarWindowApp() {
 
       let freshRecent = recentItems;
       let freshStatus = status;
+      let freshWindows = windows;
       let cursorAlt = false;
+      const shouldRefreshWindows = isTopMenu && !frontWindow;
       try {
-        const [mods, latestStatus, latestRec] = await Promise.all([
+        const [mods, latestStatus, latestRec, latestWins] = await Promise.all([
           bridge.getCursorAndModifiers().catch(() => ({ screenX: 0, screenY: 0, altDown: false })),
           !isTopMenu && key !== "spotlight" ? bridge.querySystemStatus().catch(() => status) : Promise.resolve(status),
           key === "apple" || key === "go" || key === "spotlight"
             ? bridge.enumerateRecentItems().catch(() => recentItems)
             : Promise.resolve(recentItems),
+          shouldRefreshWindows
+            ? bridge.enumerateWindows(false).catch(() => windows)
+            : Promise.resolve(windows),
         ]);
         cursorAlt = mods.altDown;
         freshStatus = latestStatus;
         freshRecent = latestRec;
+        freshWindows = latestWins;
         if (openSeqRef.current !== seq) return;
         setStatus(latestStatus);
         if (key === "apple" || key === "go" || key === "spotlight") setRecentItems(latestRec);
+        if (shouldRefreshWindows) setWindows(latestWins);
       } catch {
         // Fallback to cached snapshots
       }
 
       if (openSeqRef.current !== seq) return;
 
+      const effectiveFrontWindow =
+        freshWindows.find((w) => w.isForeground && !w.isMinimized) ?? frontWindow;
+
       const freshMenus = buildMenuBarMenus({
-        frontWindow,
-        allWindows: windows,
+        frontWindow: effectiveFrontWindow,
+        allWindows: freshWindows,
         recentItems: freshRecent,
         status: freshStatus,
         themePreference: store.themePreference,
+        isFullscreen,
       });
 
       activeTriggerRef.current = key;
@@ -561,19 +580,19 @@ export function MenuBarWindowApp() {
         anchorScreenBottom,
         monitorIndex,
         menuKey: isTopMenu ? (key as TopMenuKey) : undefined,
-        targetHwnd: frontWindow?.hwnd ?? 0,
+        targetHwnd: effectiveFrontWindow?.hwnd ?? 0,
         altHeld: cursorAlt,
         overflowItems,
         menuSnapshot: freshMenus,
         statusSnapshot: freshStatus,
         settingsSnapshot: store.toShellSettingsDto(),
         recentItems: freshRecent,
-        trackedWindows: windows,
+        trackedWindows: freshWindows,
       });
       if (openSeqRef.current !== seq) return;
       await bridge.setMenuInteractionWatch(true, key === "spotlight");
     },
-    [bridge, frontWindow, monitor, monitorIndex, recentItems, status, store, windows]
+    [bridge, frontWindow, isFullscreen, monitor, monitorIndex, recentItems, status, store, windows]
   );
 
   const handleTriggerClick = (

@@ -985,6 +985,8 @@ pub fn open_system_action(action: String, arg: Option<String>) -> AppResult<()> 
             | "show-desktop"
             | "open-folder"
             | "open-path"
+            | "app-properties"
+            | "reveal-in-explorer"
             | "lock"
             | "sleep"
             | "logoff"
@@ -1015,6 +1017,19 @@ pub fn open_system_action(action: String, arg: Option<String>) -> AppResult<()> 
         if !valid_folder {
             return Err(AppError::Invalid(format!(
                 "unsupported folder key: {:?}",
+                arg
+            )));
+        }
+    }
+    if matches!(action.as_str(), "app-properties" | "reveal-in-explorer") {
+        let path_ok = arg
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .is_some_and(|p| std::path::Path::new(p).exists());
+        if !path_ok {
+            return Err(AppError::Invalid(format!(
+                "existing path required for {action}: {:?}",
                 arg
             )));
         }

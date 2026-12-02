@@ -323,6 +323,38 @@ describe("menuGeometry & builders", () => {
       status: MOCK_STATUS,
       themePreference: "auto",
     });
+    const viewFullscreenDefault = codeMenus
+      .find((m) => m.key === "view")
+      ?.items.find((i) => i.id === "view-fullscreen");
+    expect(viewFullscreenDefault?.label).toBe("Enter Full Screen");
+    expect(viewFullscreenDefault?.disabled).toBe(false);
+
+    const fullscreenCodeMenus = buildMenuBarMenus({
+      frontWindow: FRONT_WIN,
+      allWindows: MOCK_WINDOWS,
+      recentItems: [],
+      status: MOCK_STATUS,
+      themePreference: "auto",
+      isFullscreen: true,
+    });
+    const viewFullscreenActive = fullscreenCodeMenus
+      .find((m) => m.key === "view")
+      ?.items.find((i) => i.id === "view-fullscreen");
+    expect(viewFullscreenActive?.label).toBe("Exit Full Screen");
+    expect(viewFullscreenActive?.disabled).toBe(false);
+
+    const codeAppMenu = codeMenus.find((m) => m.key === "app");
+    expect(codeAppMenu?.items.some((i) => i.id === "app-settings")).toBe(false);
+    expect(codeAppMenu?.items.find((i) => i.id === "app-properties")).toMatchObject({
+      label: "App Properties...",
+      disabled: false,
+      action: { type: "system-action", action: "app-properties", arg: FRONT_WIN.exePath },
+    });
+    expect(codeAppMenu?.items.find((i) => i.id === "app-reveal-explorer")).toMatchObject({
+      label: "Show in Explorer",
+      disabled: false,
+      action: { type: "system-action", action: "reveal-in-explorer", arg: FRONT_WIN.exePath },
+    });
     expect(codeMenus.map((m) => m.key)).toEqual([
       "apple",
       "app",

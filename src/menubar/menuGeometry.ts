@@ -431,10 +431,18 @@ export interface BuildMenuBarParams {
   recentItems: RecentItemEntry[];
   status: SystemStatusSnapshot;
   themePreference: ThemePreference;
+  isFullscreen?: boolean;
 }
 
 export function buildMenuBarMenus(params: BuildMenuBarParams): TopMenuDefinition[] {
-  const { frontWindow, allWindows, recentItems, status, themePreference } = params;
+  const {
+    frontWindow,
+    allWindows,
+    recentItems,
+    status,
+    themePreference,
+    isFullscreen = false,
+  } = params;
   const targetHwnd = frontWindow?.hwnd ?? 0;
   const targetPid = frontWindow?.pid ?? 0;
   const appName = resolveFrontmostAppDisplayName(frontWindow);
@@ -571,6 +579,8 @@ export function buildMenuBarMenus(params: BuildMenuBarParams): TopMenuDefinition
     ],
   };
 
+  const appExePath = frontWindow?.exePath?.trim() ?? "";
+
   const appMenu: TopMenuDefinition = isFinder
     ? {
         key: "app",
@@ -631,29 +641,18 @@ export function buildMenuBarMenus(params: BuildMenuBarParams): TopMenuDefinition
         isBold: true,
         items: [
           {
-            id: "app-about",
+            id: "app-properties",
             kind: "item",
-            label: `About ${appName}`,
-            action: { type: "system-action", action: "about-pc" },
+            label: "App Properties...",
+            disabled: !appExePath,
+            action: { type: "system-action", action: "app-properties", arg: appExePath },
           },
-          { id: "app-sep-1", kind: "separator" },
           {
-            id: "app-settings",
+            id: "app-reveal-explorer",
             kind: "item",
-            label: "Settings...",
-            shortcut: { win: true, key: "," },
-            action: canSendShortcuts
-              ? {
-                  type: "shortcut",
-                  targetHwnd,
-                  ctrl: true,
-                  alt: false,
-                  shift: false,
-                  win: false,
-                  vkCode: 0xbc,
-                  label: "Settings",
-                }
-              : { type: "open-settings", pane: "appearance" },
+            label: "Show in Explorer",
+            disabled: !appExePath,
+            action: { type: "system-action", action: "reveal-in-explorer", arg: appExePath },
           },
           { id: "app-sep-2", kind: "separator" },
           {
@@ -816,7 +815,13 @@ export function buildMenuBarMenus(params: BuildMenuBarParams): TopMenuDefinition
           },
         ],
       },
-      mappedShortcutItem("view-fullscreen", "Enter Full Screen", targetHwnd, { ctrl: true, win: true, key: "F" }, { vkCode: 0x7a }),
+      mappedShortcutItem(
+        "view-fullscreen",
+        isFullscreen && targetHwnd !== 0 ? "Exit Full Screen" : "Enter Full Screen",
+        targetHwnd,
+        { ctrl: true, win: true, key: "F" },
+        { vkCode: 0x7a }
+      ),
     ],
   };
 

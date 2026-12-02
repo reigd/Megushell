@@ -148,6 +148,7 @@ bool is_last_detected_fullscreen_for_hwnd(HWND fg_hwnd) noexcept;
 bool is_game_dock_overlay_active() noexcept;
 bool is_game_dock_overlay_keyboard_shield_active() noexcept;
 HWND get_game_shield_hwnd() noexcept;
+HWND get_game_overlay_saved_hwnd() noexcept;
 void set_game_keyboard_shield_hook(bool enabled) noexcept;
 void set_game_dock_ll_hotkey_fallback(
     bool enabled,

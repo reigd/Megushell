@@ -1316,6 +1316,10 @@ GgResult gg_send_shortcut_to_hwnd(
     return gg::err_result(ERROR_INVALID_PARAMETER, "vk_code must be non-zero");
   }
 
+  if (gg::is_game_dock_overlay_active()) {
+    gg_set_game_dock_overlay(0, 0, 0);
+  }
+
   if (GetForegroundWindow() != target) {
     gg_activate_window(reinterpret_cast<intptr_t>(target));
   }
@@ -1348,6 +1352,10 @@ GgResult gg_send_shortcut_to_hwnd(
 }
 
 GgResult gg_window_command(intptr_t hwnd_raw, uint32_t cmd) {
+  if (gg::is_game_dock_overlay_active()) {
+    gg_set_game_dock_overlay(0, 0, 0);
+  }
+
   HWND hwnd = reinterpret_cast<HWND>(hwnd_raw);
   if (cmd == 3) {
     // Restore all minimized normal top-level windows (Show All).
@@ -1898,6 +1906,9 @@ GgResult gg_open_system_action(const char* action_utf8, const char* arg_utf8) {
     if (!arg_utf8 || arg_utf8[0] == '\0') {
       return gg::err_result(ERROR_INVALID_PARAMETER, "missing folder key");
     }
+    if (gg::is_game_dock_overlay_active()) {
+      gg_set_game_dock_overlay(0, 0, 0);
+    }
     const std::string key(arg_utf8);
     if (key == "applications") {
       ShellExecuteW(nullptr, L"open", L"explorer.exe", L"shell:AppsFolder", nullptr, SW_SHOWNORMAL);
@@ -1945,6 +1956,9 @@ GgResult gg_open_system_action(const char* action_utf8, const char* arg_utf8) {
     if (!arg_utf8 || arg_utf8[0] == '\0') {
       return gg::err_result(ERROR_INVALID_PARAMETER, "missing path argument");
     }
+    if (gg::is_game_dock_overlay_active()) {
+      gg_set_game_dock_overlay(0, 0, 0);
+    }
     const std::wstring wpath = gg::utf8_to_wide(arg_utf8);
     SHELLEXECUTEINFOW sei{};
     sei.cbSize = sizeof(sei);
@@ -1954,6 +1968,52 @@ GgResult gg_open_system_action(const char* action_utf8, const char* arg_utf8) {
     sei.nShow = SW_SHOWNORMAL;
     if (!ShellExecuteExW(&sei)) {
       return gg::win32_err(GetLastError(), "ShellExecuteExW open-path failed");
+    }
+    return gg::ok_result();
+  }
+  if (action == "app-properties") {
+    if (!arg_utf8 || arg_utf8[0] == '\0') {
+      return gg::err_result(ERROR_INVALID_PARAMETER, "missing path argument");
+    }
+    if (gg::is_game_dock_overlay_active()) {
+      gg_set_game_dock_overlay(0, 0, 0);
+    }
+    const std::wstring wpath = gg::utf8_to_wide(arg_utf8);
+    if (!SHObjectProperties(nullptr, SHOP_FILEPATH, wpath.c_str(), nullptr)) {
+      SHELLEXECUTEINFOW sei{};
+      sei.cbSize = sizeof(sei);
+      sei.fMask = SEE_MASK_INVOKEIDLIST | SEE_MASK_FLAG_NO_UI;
+      sei.lpVerb = L"properties";
+      sei.lpFile = wpath.c_str();
+      sei.nShow = SW_SHOWNORMAL;
+      if (!ShellExecuteExW(&sei)) {
+        return gg::win32_err(GetLastError(), "ShellExecuteExW app-properties failed");
+      }
+    }
+    return gg::ok_result();
+  }
+  if (action == "reveal-in-explorer") {
+    if (!arg_utf8 || arg_utf8[0] == '\0') {
+      return gg::err_result(ERROR_INVALID_PARAMETER, "missing path argument");
+    }
+    if (gg::is_game_dock_overlay_active()) {
+      gg_set_game_dock_overlay(0, 0, 0);
+    }
+    const std::wstring wpath = gg::utf8_to_wide(arg_utf8);
+    gg::ScopedComInit com(COINIT_APARTMENTTHREADED);
+    PIDLIST_ABSOLUTE pidl = ILCreateFromPathW(wpath.c_str());
+    if (pidl) {
+      const HRESULT hr = SHOpenFolderAndSelectItems(pidl, 0, nullptr, 0);
+      ILFree(pidl);
+      if (SUCCEEDED(hr)) {
+        return gg::ok_result();
+      }
+    }
+    const std::wstring params = L"/select,\"" + wpath + L"\"";
+    HINSTANCE exec_res =
+        ShellExecuteW(nullptr, L"open", L"explorer.exe", params.c_str(), nullptr, SW_SHOWNORMAL);
+    if (reinterpret_cast<intptr_t>(exec_res) <= 32) {
+      return gg::win32_err(GetLastError(), "ShellExecuteW reveal-in-explorer failed");
     }
     return gg::ok_result();
   }

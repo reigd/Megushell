@@ -44,6 +44,7 @@ struct GameOverlayRuntime {
   std::atomic<ULONGLONG> last_hotkey_tick_ms{0};
   HWND dock_hwnd = nullptr;
   HWND saved_game_hwnd = nullptr;
+  std::atomic<HWND> saved_game_hwnd_atomic{nullptr};
   ULONGLONG activated_tick_ms = 0;
 
   std::mutex cb_mtx;
@@ -276,6 +277,7 @@ void exit_shield_on_ui_thread(HWND dock_hwnd_override, bool restore_game_focus, 
   const bool was_active = r.active.exchange(false, std::memory_order_acq_rel);
   HWND to_restore = restore_game_focus ? r.saved_game_hwnd : nullptr;
   r.saved_game_hwnd = nullptr;
+  r.saved_game_hwnd_atomic.store(nullptr, std::memory_order_release);
   if (dock_hwnd_override) {
     r.dock_hwnd = dock_hwnd_override;
   }
@@ -328,6 +330,7 @@ void enter_shield_on_ui_thread(ShieldEnterReq* req) {
     } else {
       r.saved_game_hwnd = nullptr;
     }
+    r.saved_game_hwnd_atomic.store(r.saved_game_hwnd, std::memory_order_release);
   }
   if (req->dock_hwnd && IsWindow(req->dock_hwnd)) {
     r.dock_hwnd = req->dock_hwnd;
@@ -486,6 +489,7 @@ LRESULT CALLBACK shield_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpar
         place_shield_behind_dock(hwnd, r.dock_hwnd);
         if (r.saved_game_hwnd && !IsWindow(r.saved_game_hwnd)) {
           r.saved_game_hwnd = nullptr;
+          r.saved_game_hwnd_atomic.store(nullptr, std::memory_order_release);
         }
       }
       return 0;
@@ -632,6 +636,12 @@ HWND get_game_shield_hwnd() noexcept {
   return gort().shield_hwnd_atomic.load(std::memory_order_acquire);
 }
 
+HWND get_game_overlay_saved_hwnd() noexcept {
+  auto& r = gort();
+  if (!r.active.load(std::memory_order_acquire)) return nullptr;
+  return r.saved_game_hwnd_atomic.load(std::memory_order_acquire);
+}
+
 void shutdown_game_dock_overlay() noexcept {
   gort().shutdown();
 }
@@ -751,6 +761,7 @@ GgResult gg_set_game_dock_overlay(
       gg::set_game_keyboard_shield_hook(false);
       r.active.store(false, std::memory_order_release);
       r.saved_game_hwnd = nullptr;
+      r.saved_game_hwnd_atomic.store(nullptr, std::memory_order_release);
       ClipCursor(nullptr);
     }
     if (was_active) {
@@ -773,7 +784,8 @@ GgResult gg_get_game_dock_overlay_state(
   auto& r = gort();
   const bool active = r.active.load(std::memory_order_acquire);
   *out_active = active ? 1 : 0;
-  *out_saved_game_hwnd = active ? reinterpret_cast<intptr_t>(r.saved_game_hwnd) : 0;
+  *out_saved_game_hwnd =
+      active ? reinterpret_cast<intptr_t>(r.saved_game_hwnd_atomic.load(std::memory_order_acquire)) : 0;
   return gg::ok_result();
 }
 

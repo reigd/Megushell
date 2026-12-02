@@ -292,6 +292,8 @@ export type SystemActionKind =
   | "show-desktop"
   | "open-folder"
   | "open-path"
+  | "app-properties"
+  | "reveal-in-explorer"
   | "lock"
   | "sleep"
   | "logoff"

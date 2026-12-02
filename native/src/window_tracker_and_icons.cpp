@@ -430,11 +430,19 @@ GgResult gg_enumerate_windows(GgWindowInfo** out_windows, uint32_t* out_count) {
 
   try {
     gg::ScopedComInit com;
+    HWND effective_fg = GetForegroundWindow();
+    if (gg::is_game_dock_overlay_active()) {
+      HWND saved = gg::get_game_overlay_saved_hwnd();
+      if (saved && IsWindow(saved) && IsWindowVisible(saved)) {
+        effective_fg = saved;
+      }
+    }
+
     struct EnumCtx {
       std::vector<GgWindowInfo> items;
       HWND fg;
       DWORD self_pid;
-    } ctx{{}, GetForegroundWindow(), GetCurrentProcessId()};
+    } ctx{{}, effective_fg, GetCurrentProcessId()};
 
     EnumWindows(
         [](HWND hwnd, LPARAM lp) -> BOOL {
@@ -499,6 +507,24 @@ GgResult gg_enumerate_windows(GgWindowInfo** out_windows, uint32_t* out_count) {
         reinterpret_cast<LPARAM>(&ctx));
 
     if (ctx.items.empty()) return gg::ok_result();
+
+    if (ctx.fg != nullptr) {
+      const bool has_fg = std::any_of(ctx.items.begin(), ctx.items.end(), [](const GgWindowInfo& w) {
+        return w.is_foreground != 0;
+      });
+      if (!has_fg) {
+        HWND root_owner = GetAncestor(ctx.fg, GA_ROOTOWNER);
+        if (root_owner && root_owner != ctx.fg) {
+          const intptr_t owner_raw = reinterpret_cast<intptr_t>(root_owner);
+          for (auto& w : ctx.items) {
+            if (w.hwnd == owner_raw) {
+              w.is_foreground = 1;
+              break;
+            }
+          }
+        }
+      }
+    }
 
     auto* arr = static_cast<GgWindowInfo*>(std::malloc(sizeof(GgWindowInfo) * ctx.items.size()));
     if (!arr) return gg::err_result(ERROR_OUTOFMEMORY, "malloc failed");
