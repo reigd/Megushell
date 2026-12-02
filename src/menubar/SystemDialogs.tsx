@@ -1,5 +1,7 @@
 import { useEffect, useState } from "react";
 import { LogOut, Power, RotateCcw } from "lucide-react";
+import { formatSecondsUnit, formatWindowCount, useI18n } from "../shared/i18n";
+import { MacTrafficLights } from "../shared/ui/MacTrafficLights";
 import type { PowerDialogKind, TrackedWindow } from "../shared/ipc/types";
 import { resolveFrontmostAppDisplayName } from "./menuGeometry";
 
@@ -49,6 +51,7 @@ export function ForceQuitDialogView({
   onClose,
   onDragTitlebar,
 }: ForceQuitDialogViewProps) {
+  const { language, t } = useI18n();
   const groups = groupWindowsForForceQuit(windows);
   const [selectedKey, setSelectedKey] = useState<string>(groups[0]?.key ?? "");
   const activeGroup = groups.find((g) => g.key === selectedKey) ?? groups[0] ?? null;
@@ -66,29 +69,20 @@ export function ForceQuitDialogView({
       <div
         className="gg-mac-titlebar"
         onMouseDown={(e) => {
-          if (e.button === 0 && !(e.target instanceof HTMLButtonElement)) {
+          if (e.button === 0 && !(e.target instanceof Element && e.target.closest("button"))) {
             onDragTitlebar?.();
           }
         }}
       >
-        <div className="gg-mac-traffic">
-          <button
-            type="button"
-            className="gg-traffic-dot is-close"
-            aria-label="Close Force Quit dialog"
-            onClick={onClose}
-          />
-          <span className="gg-traffic-dot is-disabled" aria-hidden="true" />
-          <span className="gg-traffic-dot is-disabled" aria-hidden="true" />
-        </div>
-        <span className="gg-mac-title">Force Quit Applications</span>
+        <MacTrafficLights closeLabel={t("dialogs.fq.closeAria")} onClose={onClose} />
+        <span className="gg-mac-title">{t("dialogs.fq.title")}</span>
         <span style={{ width: 44 }} aria-hidden="true" />
       </div>
 
-      <div className="gg-fq-list" role="listbox" aria-label="Running applications">
+      <div className="gg-fq-list" role="listbox" aria-label={t("dialogs.fq.listAria")}>
         {groups.length === 0 ? (
           <div style={{ padding: 18, textAlign: "center", fontSize: 12.5, opacity: 0.7 }}>
-            No active user applications found.
+            {t("dialogs.fq.empty")}
           </div>
         ) : (
           groups.map((g) => {
@@ -122,7 +116,9 @@ export function ForceQuitDialogView({
                 )}
                 <span style={{ flex: 1, fontWeight: 550 }}>{g.label}</span>
                 <span style={{ fontSize: 11, opacity: selected ? 0.85 : 0.6 }}>
-                  {g.windowCount > 1 ? `${g.windowCount} windows` : "Running"}
+                  {g.windowCount > 1
+                    ? formatWindowCount(language, g.windowCount)
+                    : t("dialogs.fq.running")}
                 </span>
               </button>
             );
@@ -131,9 +127,7 @@ export function ForceQuitDialogView({
       </div>
 
       <div className="gg-dialog-footer">
-        <span className="gg-dialog-hint">
-          If an application doesn&apos;t respond, select its name and click Force Quit.
-        </span>
+        <span className="gg-dialog-hint">{t("dialogs.fq.hint")}</span>
         <div className="gg-dialog-actions">
           <button
             type="button"
@@ -143,7 +137,7 @@ export function ForceQuitDialogView({
               if (activeGroup) onForceQuit(activeGroup.pids, activeGroup.label);
             }}
           >
-            Force Quit
+            {t("dialogs.fq.action")}
           </button>
         </div>
       </div>
@@ -168,6 +162,7 @@ export function PowerConfirmDialogView({
   onCancel,
   onDragTitlebar,
 }: PowerConfirmDialogViewProps) {
+  const { language, t } = useI18n();
   const [secondsLeft, setSecondsLeft] = useState(initialSeconds);
 
   useEffect(() => {
@@ -198,20 +193,28 @@ export function PowerConfirmDialogView({
 
   const title =
     kind === "restart"
-      ? "Are you sure you want to restart your computer now?"
+      ? t("dialogs.power.restart.title")
       : kind === "shutdown"
-        ? "Are you sure you want to shut down your computer now?"
-        : `Are you sure you want to quit all applications and log out ${username} now?`;
+        ? t("dialogs.power.shutdown.title")
+        : t("dialogs.power.logoff.title", { username });
 
   const actionLabel =
-    kind === "restart" ? "Restart" : kind === "shutdown" ? "Shut Down" : "Log Out";
-
-  const verbPhrase =
     kind === "restart"
-      ? "restart automatically"
+      ? t("dialogs.power.restart.action")
       : kind === "shutdown"
-        ? "shut down automatically"
-        : "log out automatically";
+        ? t("dialogs.power.shutdown.action")
+        : t("dialogs.power.logoff.action");
+
+  const countdownKey =
+    kind === "restart"
+      ? "dialogs.power.restart.countdown"
+      : kind === "shutdown"
+        ? "dialogs.power.shutdown.countdown"
+        : "dialogs.power.logoff.countdown";
+  const countdownParts = t(countdownKey, {
+    count: "__COUNT__",
+    unit: formatSecondsUnit(language, secondsLeft),
+  }).split("__COUNT__");
 
   return (
     <div className="gg-mac-window">
@@ -219,21 +222,12 @@ export function PowerConfirmDialogView({
         className="gg-mac-titlebar"
         style={{ height: 30 }}
         onMouseDown={(e) => {
-          if (e.button === 0 && !(e.target instanceof HTMLButtonElement)) {
+          if (e.button === 0 && !(e.target instanceof Element && e.target.closest("button"))) {
             onDragTitlebar?.();
           }
         }}
       >
-        <div className="gg-mac-traffic">
-          <button
-            type="button"
-            className="gg-traffic-dot is-close"
-            aria-label="Cancel power action"
-            onClick={onCancel}
-          />
-          <span className="gg-traffic-dot is-disabled" aria-hidden="true" />
-          <span className="gg-traffic-dot is-disabled" aria-hidden="true" />
-        </div>
+        <MacTrafficLights closeLabel={t("dialogs.power.cancelAria")} onClose={onCancel} />
         <span className="gg-mac-title" style={{ fontSize: 12 }}>
           {actionLabel}
         </span>
@@ -255,8 +249,9 @@ export function PowerConfirmDialogView({
             {title}
           </div>
           <div className="gg-dialog-hint" style={{ fontSize: 12 }}>
-            If you do nothing, this PC will {verbPhrase} in <strong>{secondsLeft}</strong>{" "}
-            {secondsLeft === 1 ? "second" : "seconds"}.
+            {countdownParts[0]}
+            <strong>{secondsLeft}</strong>
+            {countdownParts[1] ?? ""}
           </div>
         </div>
       </div>
@@ -264,7 +259,7 @@ export function PowerConfirmDialogView({
       <div className="gg-dialog-footer" style={{ justifyContent: "flex-end" }}>
         <div className="gg-dialog-actions">
           <button type="button" className="gg-mac-btn" onClick={onCancel}>
-            Cancel
+            {t("dialogs.power.cancel")}
           </button>
           <button type="button" className="gg-mac-btn is-primary" onClick={onConfirm}>
             {actionLabel}

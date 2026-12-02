@@ -692,6 +692,47 @@ export function computeDockDragShifts(params: {
 }
 
 /**
+ * Computes the rest-relative center coordinate inside an open external-pin Dock gap.
+ */
+export function computeExternalPinGapCenter(
+  entries: readonly DockRenderEntry[],
+  restCenters: ReadonlyMap<string, number>,
+  baseSize: number,
+  targetPinnedIndex: number
+): number | null {
+  if (entries.length === 0) return null;
+
+  const slotPitch = baseSize + DOCK_METRICS.capsuleGap;
+  const pinnedMeta: Array<{ entryIndex: number; slotId: string }> = [];
+  for (let i = 0; i < entries.length; i += 1) {
+    const e = entries[i]!;
+    if (e.type === "item" && e.item.section === "pinned") {
+      pinnedMeta.push({ entryIndex: i, slotId: e.item.slotId });
+    }
+  }
+
+  const clampedInsertIdx = Math.max(0, Math.min(pinnedMeta.length, targetPinnedIndex));
+  const insertEntryIndex =
+    clampedInsertIdx < pinnedMeta.length
+      ? pinnedMeta[clampedInsertIdx]!.entryIndex
+      : pinnedMeta.length > 0
+        ? pinnedMeta[pinnedMeta.length - 1]!.entryIndex + 1
+        : 1;
+
+  const prevEntry = insertEntryIndex > 0 ? entries[insertEntryIndex - 1] : undefined;
+  if (prevEntry && prevEntry.type === "item") {
+    return (restCenters.get(prevEntry.item.slotId) ?? 0) + 0.5 * slotPitch;
+  }
+
+  const nextEntry = entries[insertEntryIndex];
+  if (nextEntry && nextEntry.type === "item") {
+    return (restCenters.get(nextEntry.item.slotId) ?? 0) - 0.5 * slotPitch;
+  }
+
+  return 0;
+}
+
+/**
  * Computes pure-GPU transform shifts (translate3d + backing scale3d) for Dock
  * magnification without mutating DOM slot width/height on hot animation frames.
  */

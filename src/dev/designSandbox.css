@@ -337,12 +337,19 @@
   font-weight: 700;
 }
 
-.gg-menubar-item:hover {
+.gg-menubar-inner.has-hover-pill .gg-menubar-item:hover {
   background: var(--gg-bar-hover);
+  box-shadow: var(--gg-bar-hover-shadow, none);
+  backdrop-filter: var(--gg-bar-pill-backdrop, none);
+  -webkit-backdrop-filter: var(--gg-bar-pill-backdrop, none);
 }
 
-.gg-menubar-item.is-open {
+.gg-menubar-inner .gg-menubar-item.is-open,
+.gg-menubar-inner.has-hover-pill .gg-menubar-item.is-open {
   background: var(--gg-bar-active);
+  box-shadow: var(--gg-bar-active-shadow, none);
+  backdrop-filter: var(--gg-bar-pill-backdrop, none);
+  -webkit-backdrop-filter: var(--gg-bar-pill-backdrop, none);
 }
 
 .gg-menubar-status-btn {

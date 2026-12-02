@@ -27,6 +27,10 @@ fn default_true() -> bool {
     true
 }
 
+fn default_language() -> String {
+    "en".to_string()
+}
+
 fn default_status_item_order() -> Vec<String> {
     ALLOWED_STATUS_ITEMS
         .iter()
@@ -45,6 +49,8 @@ pub struct ShellSettingsDto {
     pub show_menu_bar_background: bool,
     #[serde(default)]
     pub use_custom_menu_bar_logo: bool,
+    #[serde(default)]
+    pub show_menu_bar_hover_pill: bool,
     pub menu_bar_autohide: String,
     pub show_clock_seconds: bool,
     pub clock_use_24h: bool,
@@ -71,6 +77,8 @@ pub struct ShellSettingsDto {
     #[serde(default = "default_status_item_order")]
     pub status_item_order: Vec<String>,
     pub wallpaper_id: String,
+    #[serde(default = "default_language")]
+    pub language: String,
 }
 
 impl Default for ShellSettingsDto {
@@ -83,6 +91,7 @@ impl Default for ShellSettingsDto {
             reduce_motion: false,
             show_menu_bar_background: false,
             use_custom_menu_bar_logo: false,
+            show_menu_bar_hover_pill: false,
             menu_bar_autohide: "fullscreen".to_string(),
             show_clock_seconds: false,
             clock_use_24h: false,
@@ -101,6 +110,7 @@ impl Default for ShellSettingsDto {
             show_control_center: true,
             status_item_order: default_status_item_order(),
             wallpaper_id: "golden-gate-sunlit".to_string(),
+            language: default_language(),
         }
     }
 }
@@ -138,6 +148,10 @@ pub fn normalize_shell_settings(mut cfg: ShellSettingsDto) -> ShellSettingsDto {
     if cfg.wallpaper_id.trim().is_empty() {
         cfg.wallpaper_id = "golden-gate-sunlit".to_string();
     }
+    cfg.language = match cfg.language.as_str() {
+        "en" | "uk" | "ru" => cfg.language,
+        _ => default_language(),
+    };
     cfg
 }
 
@@ -1444,6 +1458,7 @@ pub async fn open_settings_window(app: AppHandle, pane: Option<String>) -> AppRe
         Some("dock") => "dock",
         Some("menubar") => "menubar",
         Some("customization") => "customization",
+        Some("language") => "language",
         _ => "appearance",
     };
 
@@ -1641,6 +1656,7 @@ mod tests {
             theme_preference: "neon".into(),
             menu_bar_autohide: "sometimes".into(),
             wallpaper_id: "   ".into(),
+            language: "de".into(),
             ..ShellSettingsDto::default()
         };
         let norm = normalize_shell_settings(dirty);
@@ -1649,6 +1665,7 @@ mod tests {
         assert_eq!(norm.theme_preference, "auto");
         assert_eq!(norm.menu_bar_autohide, "fullscreen");
         assert_eq!(norm.wallpaper_id, "golden-gate-sunlit");
+        assert_eq!(norm.language, "en");
 
         let dir =
             std::env::temp_dir().join(format!("ggshell-settings-test-{}", std::process::id()));
@@ -1656,6 +1673,17 @@ mod tests {
         write_json_atomic(&path, &norm).expect("atomic settings write succeeds");
         let loaded = read_or_seed_shell_settings(&path);
         assert_eq!(loaded, norm);
+
+        for lang in ["uk", "ru"] {
+            let localized = normalize_shell_settings(ShellSettingsDto {
+                language: lang.into(),
+                ..ShellSettingsDto::default()
+            });
+            assert_eq!(localized.language, lang);
+            write_json_atomic(&path, &localized).expect("localized settings write succeeds");
+            let reloaded = read_or_seed_shell_settings(&path);
+            assert_eq!(reloaded.language, lang);
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1735,16 +1763,20 @@ mod tests {
         assert_eq!(parsed.theme_preference, "light");
         assert_eq!(parsed.menu_bar_autohide, "never");
         assert!(!parsed.use_custom_menu_bar_logo);
+        assert!(!parsed.show_menu_bar_hover_pill);
         assert!(parsed.show_spotlight);
         assert!(parsed.show_control_center);
+        assert_eq!(parsed.language, "en");
 
         let custom_logo_json = legacy_json.replace(
             r#""showMenuBarBackground": false,"#,
-            r#""showMenuBarBackground": false, "useCustomMenuBarLogo": true,"#,
+            r#""showMenuBarBackground": false, "useCustomMenuBarLogo": true, "showMenuBarHoverPill": true, "language": "uk","#,
         );
         let parsed_custom: ShellSettingsDto = serde_json::from_str(&custom_logo_json)
             .expect("custom logo settings json parses cleanly");
         assert!(parsed_custom.use_custom_menu_bar_logo);
+        assert!(parsed_custom.show_menu_bar_hover_pill);
+        assert_eq!(parsed_custom.language, "uk");
         assert!(parsed_custom.show_input_source);
         assert!(!parsed_custom.show_bluetooth);
         assert!(!parsed_custom.show_display);

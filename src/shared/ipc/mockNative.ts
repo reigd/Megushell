@@ -172,6 +172,7 @@ export function createMockNativeBridge(): NativeBridge {
     reduceMotion: false,
     showMenuBarBackground: false,
     useCustomMenuBarLogo: false,
+    showMenuBarHoverPill: false,
     menuBarAutohide: "fullscreen",
     showClockSeconds: false,
     clockUse24h: false,
@@ -190,6 +191,7 @@ export function createMockNativeBridge(): NativeBridge {
     showControlCenter: true,
     statusItemOrder: [...DEFAULT_STATUS_ITEM_ORDER],
     wallpaperId: "golden-gate-sunlit",
+    language: "en",
   };
   let mockSystemStatus: SystemStatusSnapshot = {
     hasBattery: true,

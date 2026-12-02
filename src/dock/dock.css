@@ -206,6 +206,36 @@
   animation: ggDockSlotExit 0.18s cubic-bezier(0.22, 1, 0.36, 1) forwards;
 }
 
+.gg-dock-drop-preview {
+  position: absolute;
+  z-index: 4;
+  pointer-events: none;
+  will-change: transform, opacity;
+  opacity: 0;
+}
+
+.gg-dock-drop-preview--bottom {
+  left: 50%;
+  bottom: var(--dock-pad-indicator);
+  transform-origin: 50% 100%;
+}
+
+.gg-dock-drop-preview--left {
+  left: var(--dock-pad-indicator);
+  top: 50%;
+  transform-origin: 0% 50%;
+}
+
+.gg-dock-drop-preview--right {
+  right: var(--dock-pad-indicator);
+  top: 50%;
+  transform-origin: 100% 50%;
+}
+
+.gg-dock-drop-preview .gg-squircle-icon {
+  filter: drop-shadow(0 8px 16px rgba(0, 0, 0, 0.28));
+}
+
 .gg-dock-exiting-ghost--bottom {
   left: 50%;
   bottom: var(--dock-pad-indicator);

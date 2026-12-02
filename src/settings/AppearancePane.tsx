@@ -2,6 +2,7 @@ import { WALLPAPER_PRESETS } from "../assets/slots/wallpapers";
 import { resolveEffectiveTheme, useAppearanceStore } from "../design/appearanceStore";
 import { resolveGlassSliderNotch, type ThemePreference } from "../design/glass.tokens";
 import { formatShortcutGlyphs, resolveMenuBarAppearance } from "../design/menubar.tokens";
+import { getWallpaperLabel, useI18n, type MessageKey } from "../shared/i18n";
 import {
   ControlCenterStatusIcon,
   DockSampleIcon,
@@ -40,14 +41,15 @@ export function PillSwitch({
   );
 }
 
-const THEME_MODES: Array<{ id: ThemePreference; label: string }> = [
-  { id: "auto", label: "Auto" },
-  { id: "light", label: "Light" },
-  { id: "dark", label: "Dark" },
+const THEME_MODES: Array<{ id: ThemePreference; labelKey: MessageKey }> = [
+  { id: "auto", labelKey: "settings.appearance.mode.auto" },
+  { id: "light", labelKey: "settings.appearance.mode.light" },
+  { id: "dark", labelKey: "settings.appearance.mode.dark" },
 ];
 
 export function AppearancePane() {
   const store = useAppearanceStore();
+  const { language, t } = useI18n();
   const effectiveTheme = resolveEffectiveTheme(store.themePreference, store.systemDarkMode);
   const activeWallpaper =
     WALLPAPER_PRESETS.find((w) => w.id === store.wallpaperId) ?? WALLPAPER_PRESETS[0]!;
@@ -59,10 +61,17 @@ export function AppearancePane() {
     reduceTransparency: store.reduceTransparency,
   });
   const barTone = barAppearance.tone;
+  const notch = resolveGlassSliderNotch(store.liquidGlass);
+  const notchLabel =
+    notch === "clear"
+      ? t("settings.appearance.glass.notch.clear")
+      : notch === "opaque"
+        ? t("settings.appearance.glass.notch.opaque")
+        : t("settings.appearance.glass.notch.medium");
 
   return (
     <div className="gg-set-pane-stack">
-      <div className="gg-set-section-label">Live Desktop Preview</div>
+      <div className="gg-set-section-label">{t("settings.appearance.section.preview")}</div>
       <div
         className="gg-live-preview-stage"
         style={{
@@ -98,10 +107,10 @@ export function AppearancePane() {
               style={{ filter: barTone.iconDropShadow }}
             />
             <strong>Finder</strong>
-            <span>File</span>
-            <span>Edit</span>
-            <span>View</span>
-            <span>Go</span>
+            <span>{t("menubar.file.title")}</span>
+            <span>{t("menubar.edit.title")}</span>
+            <span>{t("menubar.view.title")}</span>
+            <span>{t("menubar.go.title")}</span>
           </span>
           <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
             <WifiStatusIcon size={12} style={{ filter: barTone.iconDropShadow }} />
@@ -123,10 +132,10 @@ export function AppearancePane() {
           >
             <div className="gg-menu-list" style={{ gap: 1 }}>
               <div className="gg-menu-row is-active" style={{ height: 20, fontSize: 11 }}>
-                <span className="gg-menu-label">Liquid Glass Preview</span>
+                <span className="gg-menu-label">{t("settings.appearance.preview.menuTitle")}</span>
               </div>
               <div className="gg-menu-row" style={{ height: 20, fontSize: 11 }}>
-                <span className="gg-menu-label">Copy Selection</span>
+                <span className="gg-menu-label">{t("settings.appearance.preview.menuCopy")}</span>
                 <span className="gg-menu-shortcut" style={{ fontSize: 11 }}>
                   {formatShortcutGlyphs({ win: true, key: "C" })}
                 </span>
@@ -161,8 +170,12 @@ export function AppearancePane() {
 
       <div className="gg-set-group">
         <div className="gg-set-row-col">
-          <div className="gg-set-row-title">Appearance Mode</div>
-          <div className="gg-theme-cards" role="radiogroup" aria-label="Appearance mode">
+          <div className="gg-set-row-title">{t("settings.appearance.mode.title")}</div>
+          <div
+            className="gg-theme-cards"
+            role="radiogroup"
+            aria-label={t("settings.appearance.mode.aria")}
+          >
             {THEME_MODES.map((m) => {
               const selected = store.themePreference === m.id;
               return (
@@ -177,7 +190,7 @@ export function AppearancePane() {
                   <span className={`gg-theme-thumb is-${m.id}`}>
                     <span className="gg-theme-mini-win" />
                   </span>
-                  <span>{m.label}</span>
+                  <span>{t(m.labelKey)}</span>
                 </button>
               );
             })}
@@ -186,14 +199,9 @@ export function AppearancePane() {
 
         <div className="gg-set-row-col">
           <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline" }}>
-            <span className="gg-set-row-title">Liquid Glass Transparency</span>
+            <span className="gg-set-row-title">{t("settings.appearance.glass.title")}</span>
             <span className="gg-set-row-desc" style={{ fontWeight: 600 }}>
-              {Math.round(store.liquidGlass * 100)}% (
-              {(() => {
-                const n = resolveGlassSliderNotch(store.liquidGlass);
-                return n.charAt(0).toUpperCase() + n.slice(1);
-              })()}
-              )
+              {Math.round(store.liquidGlass * 100)}% ({notchLabel})
             </span>
           </div>
           <input
@@ -201,31 +209,31 @@ export function AppearancePane() {
             min={0}
             max={100}
             value={Math.round(store.liquidGlass * 100)}
-            aria-label="Liquid Glass transparency slider"
+            aria-label={t("settings.appearance.glass.aria")}
             className="gg-apple-range"
             onChange={(e) =>
               void store.persistShellPatch({ liquidGlass: Number(e.target.value) / 100 })
             }
           />
           <div className="gg-slider-notches">
-            <span>Clear</span>
-            <span>Medium</span>
-            <span>Opaque</span>
+            <span>{t("settings.appearance.glass.notch.clear")}</span>
+            <span>{t("settings.appearance.glass.notch.medium")}</span>
+            <span>{t("settings.appearance.glass.notch.opaque")}</span>
           </div>
         </div>
       </div>
 
-      <div className="gg-set-section-label">Accessibility &amp; Wallpaper Calibration</div>
+      <div className="gg-set-section-label">{t("settings.appearance.section.accessibility")}</div>
       <div className="gg-set-group">
         <div className="gg-set-row">
           <div className="gg-set-row-copy">
-            <span className="gg-set-row-title">Reduce Transparency</span>
+            <span className="gg-set-row-title">{t("settings.appearance.reduceTransparency.title")}</span>
             <span className="gg-set-row-desc">
-              Replace translucent Liquid Glass with high-contrast solid surfaces.
+              {t("settings.appearance.reduceTransparency.desc")}
             </span>
           </div>
           <PillSwitch
-            label="Reduce Transparency"
+            label={t("settings.appearance.reduceTransparency.title")}
             checked={store.reduceTransparency}
             onChange={(next) => void store.persistShellPatch({ reduceTransparency: next })}
           />
@@ -233,20 +241,20 @@ export function AppearancePane() {
 
         <div className="gg-set-row">
           <div className="gg-set-row-copy">
-            <span className="gg-set-row-title">Reduce Motion</span>
+            <span className="gg-set-row-title">{t("settings.appearance.reduceMotion.title")}</span>
             <span className="gg-set-row-desc">
-              Replace spring animations with fast, calm cross-dissolves.
+              {t("settings.appearance.reduceMotion.desc")}
             </span>
           </div>
           <PillSwitch
-            label="Reduce Motion"
+            label={t("settings.appearance.reduceMotion.title")}
             checked={store.reduceMotion}
             onChange={(next) => void store.persistShellPatch({ reduceMotion: next })}
           />
         </div>
 
         <div className="gg-set-row-col">
-          <div className="gg-set-row-title">Preview Wallpaper</div>
+          <div className="gg-set-row-title">{t("settings.appearance.wallpaper.title")}</div>
           <div className="gg-wallpaper-chips">
             {WALLPAPER_PRESETS.map((w) => (
               <button
@@ -255,7 +263,7 @@ export function AppearancePane() {
                 className={`gg-wall-chip ${store.wallpaperId === w.id ? "is-active" : ""}`.trim()}
                 onClick={() => void store.persistShellPatch({ wallpaperId: w.id })}
               >
-                {w.label}
+                {getWallpaperLabel(language, w.id, w.label)}
               </button>
             ))}
           </div>

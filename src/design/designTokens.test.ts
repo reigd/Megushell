@@ -279,6 +279,82 @@ describe("menubar.tokens & motion.tokens", () => {
     expect(rtDark.tone.iconDropShadow).toBe("none");
   });
 
+  it("renders luminous Liquid Glass hover/active pills with specular shadows and falls back cleanly under Reduce Transparency", () => {
+    const lightClear = resolveMenuBarAppearance({
+      wallpaperTopLuminance: 0.78,
+      showBackground: false,
+      theme: "light",
+      liquidGlass: 0,
+      reduceTransparency: false,
+    });
+    const lightOpaque = resolveMenuBarAppearance({
+      wallpaperTopLuminance: 0.78,
+      showBackground: false,
+      theme: "light",
+      liquidGlass: 1,
+      reduceTransparency: false,
+    });
+    const lightBg = resolveMenuBarAppearance({
+      wallpaperTopLuminance: 0.2,
+      showBackground: true,
+      theme: "light",
+      liquidGlass: 0.5,
+      reduceTransparency: false,
+    });
+    const darkClear = resolveMenuBarAppearance({
+      wallpaperTopLuminance: 0.22,
+      showBackground: false,
+      theme: "dark",
+      liquidGlass: 0.5,
+      reduceTransparency: false,
+    });
+    const rtLight = resolveMenuBarAppearance({
+      wallpaperTopLuminance: 0.78,
+      showBackground: false,
+      theme: "light",
+      liquidGlass: 0.5,
+      reduceTransparency: true,
+    });
+    const rtDark = resolveMenuBarAppearance({
+      wallpaperTopLuminance: 0.22,
+      showBackground: false,
+      theme: "dark",
+      liquidGlass: 0.5,
+      reduceTransparency: true,
+    });
+
+    // Transparent strip remains pure transparent while pills carry Liquid Glass highlights.
+    expect(lightClear.tintAlpha).toBe(0);
+    expect(lightClear.backgroundColor).toBe("transparent");
+    expect(lightOpaque.tintAlpha).toBe(0);
+    expect(lightOpaque.backgroundColor).toBe("transparent");
+
+    for (const app of [lightClear, lightOpaque, lightBg, darkClear]) {
+      expect(app.tone.hoverPillBg.startsWith("linear-gradient(180deg, rgba(255, 255, 255,")).toBe(true);
+      expect(app.tone.activePillBg.startsWith("linear-gradient(180deg, rgba(255, 255, 255,")).toBe(true);
+      expect(app.tone.hoverPillShadow).toContain("inset 0 0.5px 0 rgba(255, 255, 255,");
+      expect(app.tone.activePillShadow).toContain("inset 0 0.5px 0 rgba(255, 255, 255,");
+      expect(app.tone.pillBackdropFilter).toContain("blur(");
+    }
+
+    expect(lightClear.tone.hoverPillBg).not.toContain("rgba(15, 23, 42");
+    expect(lightClear.tone.pillBackdropFilter).toContain("blur(8px)");
+    expect(lightOpaque.tone.pillBackdropFilter).toContain("blur(12px)");
+    expect(lightOpaque.tone.hoverPillBg).not.toBe(lightClear.tone.hoverPillBg);
+
+    expect(rtLight.tone.hoverPillBg).toBe("rgba(15, 23, 42, 0.09)");
+    expect(rtLight.tone.activePillBg).toBe("rgba(15, 23, 42, 0.16)");
+    expect(rtLight.tone.hoverPillShadow).toBe("none");
+    expect(rtLight.tone.activePillShadow).toBe("none");
+    expect(rtLight.tone.pillBackdropFilter).toBe("none");
+
+    expect(rtDark.tone.hoverPillBg).toBe("rgba(255, 255, 255, 0.14)");
+    expect(rtDark.tone.activePillBg).toBe("rgba(255, 255, 255, 0.22)");
+    expect(rtDark.tone.hoverPillShadow).toBe("none");
+    expect(rtDark.tone.activePillShadow).toBe("none");
+    expect(rtDark.tone.pillBackdropFilter).toBe("none");
+  });
+
   it("formats macOS modifier glyphs from Windows shortcut specs", () => {
     expect(formatShortcutGlyphs({ ctrl: true, shift: true, key: "Z" })).toBe("⌃⇧Z");
     expect(formatShortcutGlyphs({ ctrl: true, alt: true, win: true, key: "P" })).toBe("⌃⌥⌘P");

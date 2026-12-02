@@ -17,6 +17,7 @@ import {
 } from "../design/dock.tokens";
 import type { ResolvedTheme } from "../design/glass.tokens";
 import { MOTION_SPRINGS, MOTION_TIMINGS } from "../design/motion.tokens";
+import { useI18n } from "../shared/i18n";
 import { getNativeBridge } from "../shared/ipc/bridge";
 import type {
   DockContextMenuPayload,
@@ -41,6 +42,7 @@ import {
   computeDockRestCenters,
   computeDragTargetPinnedIndex,
   computeDragVisualCrossOffset,
+  computeExternalPinGapCenter,
   isDragClearOfDock,
   isLikelyPinnableAppPath,
   matchesExactPinRecord,
@@ -92,6 +94,8 @@ interface SlotMotionState {
   gravity: number;
   hopping: boolean;
   nextHopAt: number;
+  wasFlashing: boolean;
+  flashHopsRemaining: number;
   layoutShift: number;
   layoutShiftVel: number;
   crossOffset: number;
@@ -99,6 +103,55 @@ interface SlotMotionState {
   extraScale: number;
   extraScaleVel: number;
   opacity: number;
+}
+
+export interface AttentionBounceQueueState {
+  wasFlashing: boolean;
+  flashHopsRemaining: number;
+  hopping: boolean;
+  nextHopAt: number;
+}
+
+/**
+ * Queues a finite macOS-style attention hop burst on flash rising edge and clears it when dismissed.
+ */
+export function syncAttentionBounceQueue(
+  state: AttentionBounceQueueState,
+  isFlashingNow: boolean,
+  nowMs: number,
+  count: number
+): void {
+  if (isFlashingNow && !state.wasFlashing) {
+    state.flashHopsRemaining = Math.max(0, Math.floor(count));
+    if (!state.hopping) {
+      state.nextHopAt = nowMs;
+    }
+  } else if (!isFlashingNow) {
+    state.flashHopsRemaining = 0;
+  }
+  state.wasFlashing = isFlashingNow;
+}
+
+function createSlotMotionState(baseSize: number): SlotMotionState {
+  return {
+    size: baseSize,
+    velocity: 0,
+    lift: 0,
+    rise: 0,
+    launchVel: 0,
+    gravity: 0,
+    hopping: false,
+    nextHopAt: 0,
+    wasFlashing: false,
+    flashHopsRemaining: 0,
+    layoutShift: 0,
+    layoutShiftVel: 0,
+    crossOffset: 0,
+    crossOffsetVel: 0,
+    extraScale: 1,
+    extraScaleVel: 0,
+    opacity: 1,
+  };
 }
 
 interface SpringScalar {
@@ -228,6 +281,7 @@ export function DockBar({
   embedded = false,
 }: DockBarProps) {
   const bridge = useMemo(() => getNativeBridge(), []);
+  const { t } = useI18n();
   const position = settings.position;
   const vertical = position === "left" || position === "right";
 
@@ -280,12 +334,14 @@ export function DockBar({
   const [autoHideVisible, setAutoHideVisible] = useState<boolean>(!settings.autoHide);
   const [dragUi, setDragUi] = useState<DiscreteDragUiState | null>(null);
   const [externalDragActive, setExternalDragActive] = useState<boolean>(false);
+  const [externalPreviewApp, setExternalPreviewApp] = useState<ResolvedDropApp | null>(null);
   const [exitingGhosts, setExitingGhosts] = useState<ExitingGhost[]>([]);
 
   const shellRef = useRef<HTMLDivElement | null>(null);
   const capsuleRef = useRef<HTMLDivElement | null>(null);
   const backingRef = useRef<HTMLDivElement | null>(null);
   const hitShieldRef = useRef<HTMLDivElement | null>(null);
+  const externalPreviewRef = useRef<HTMLDivElement | null>(null);
   const hoverPillRef = useRef<HTMLSpanElement | null>(null);
   const itemRefs = useRef<Map<string, HTMLDivElement>>(new Map());
   const separatorRefs = useRef<Map<string, HTMLSpanElement>>(new Map());
@@ -313,6 +369,11 @@ export function DockBar({
   const capsuleSpanRef = useRef<SpringScalar>({ value: 0, vel: 0 });
   const dragSourcePresenceRef = useRef<SpringScalar>({ value: 1, vel: 0 });
   const externalGapOpenRef = useRef<SpringScalar>({ value: 0, vel: 0 });
+  const externalPreviewPosRef = useRef<{ value: number; vel: number; initialized: boolean }>({
+    value: 0,
+    vel: 0,
+    initialized: false,
+  });
   const prevLayoutSnapshotRef = useRef<LayoutSnapshot | null>(null);
   const pendingDropSettleRef = useRef<PendingDropSettle | null>(null);
   const recentlyPoofedSlotIdsRef = useRef<Set<string>>(new Set());
@@ -648,23 +709,7 @@ export function DockBar({
 
             let st = motionMapRef.current.get(item.slotId);
             if (!st) {
-              st = {
-                size: baseSize,
-                velocity: 0,
-                lift: 0,
-                rise: 0,
-                launchVel: 0,
-                gravity: 0,
-                hopping: false,
-                nextHopAt: 0,
-                layoutShift: 0,
-                layoutShiftVel: 0,
-                crossOffset: 0,
-                crossOffsetVel: 0,
-                extraScale: 1,
-                extraScaleVel: 0,
-                opacity: 1,
-              };
+              st = createSlotMotionState(baseSize);
               motionMapRef.current.set(item.slotId, st);
             }
 
@@ -706,7 +751,7 @@ export function DockBar({
               st.layoutShiftVel = 0;
               st.crossOffset = 0;
               st.crossOffsetVel = 0;
-              st.extraScale = fromExt ? MOTION_TIMINGS.dockDrag.liftedScale : 0.38;
+              st.extraScale = fromExt ? 1 : 0.38;
               st.extraScaleVel = 0;
               st.opacity = fromExt ? 1 : 0.04;
             }
@@ -764,6 +809,10 @@ export function DockBar({
     syncHoverPillPosition(hoveredSlotId);
   }, [hoveredSlotId, entries, position, baseSize, syncHoverPillPosition]);
 
+  useLayoutEffect(() => {
+    syncTransformsNowRef.current?.();
+  }, [externalDragActive, externalPreviewApp]);
+
   useEffect(() => {
     const cap = capsuleRef.current;
     if (!cap) return;
@@ -802,23 +851,7 @@ export function DockBar({
     const getMotion = (slotId: string, base: number): SlotMotionState => {
       let st = motionMapRef.current.get(slotId);
       if (!st) {
-        st = {
-          size: base,
-          velocity: 0,
-          lift: 0,
-          rise: 0,
-          launchVel: 0,
-          gravity: 0,
-          hopping: false,
-          nextHopAt: 0,
-          layoutShift: 0,
-          layoutShiftVel: 0,
-          crossOffset: 0,
-          crossOffsetVel: 0,
-          extraScale: 1,
-          extraScaleVel: 0,
-          opacity: 1,
-        };
+        st = createSlotMotionState(base);
         motionMapRef.current.set(slotId, st);
       }
       return st;
@@ -848,7 +881,8 @@ export function DockBar({
       restOuterSpan: number,
       frameSizes: ReadonlyMap<string, number>,
       magXform: DockTransformLayout,
-      dragSpanDelta: number
+      dragSpanDelta: number,
+      externalGapCenter: number | null
     ): number => {
       const minDelta = -(restOuterSpan - p.capsuleRadius * 2 - 4);
       const combinedDelta = Math.max(
@@ -983,6 +1017,32 @@ export function DockBar({
             : `scale3d(${mainScale.toFixed(4)}, ${crossScale.toFixed(4)}, 1)`;
         } else {
           hitShieldNode.style.transform = "";
+        }
+      }
+
+      const previewNode = externalPreviewRef.current;
+      if (previewNode) {
+        const curExt = externalDragRef.current;
+        const gapOpen = externalGapOpenRef.current.value;
+        const showPreview =
+          curExt.active &&
+          curExt.phase === "app-pin" &&
+          gapOpen > 0.01 &&
+          externalGapCenter !== null;
+
+        if (!showPreview) {
+          previewNode.style.opacity = "0";
+          previewNode.style.transform = "";
+        } else {
+          const pos = externalPreviewPosRef.current.initialized
+            ? externalPreviewPosRef.current.value
+            : externalGapCenter;
+          const previewScale = 0.62 + 0.38 * gapOpen;
+          const previewOpacity = Math.min(1, gapOpen * 1.15);
+          previewNode.style.transform = p.vertical
+            ? `translate3d(0px, calc(-50% + ${pos.toFixed(2)}px), 0) scale(${previewScale.toFixed(4)})`
+            : `translate3d(calc(-50% + ${pos.toFixed(2)}px), 0px, 0) scale(${previewScale.toFixed(4)})`;
+          previewNode.style.opacity = previewOpacity.toFixed(3);
         }
       }
 
@@ -1164,6 +1224,36 @@ export function DockBar({
       const dragTargetIndex =
         curDrag?.active ? curDrag.targetPinnedIndex : curExt.active ? curExt.targetPinnedIndex : 0;
 
+      const externalGapCenter =
+        curExt.active && curExt.phase === "app-pin"
+          ? computeExternalPinGapCenter(p.entries, restCenters, p.baseSize, curExt.targetPinnedIndex)
+          : null;
+
+      if (curExt.active && curExt.phase === "app-pin" && curExt.overPinZone && externalGapCenter !== null) {
+        if (!externalPreviewPosRef.current.initialized || p.reduceMotion) {
+          externalPreviewPosRef.current = {
+            value: externalGapCenter,
+            vel: 0,
+            initialized: true,
+          };
+        } else {
+          const [epVal, epVel, epMoved] = stepSpring(
+            externalPreviewPosRef.current.value,
+            externalPreviewPosRef.current.vel,
+            externalGapCenter,
+            reorderK,
+            reorderC,
+            h,
+            steps,
+            0.02
+          );
+          externalPreviewPosRef.current = { value: epVal, vel: epVel, initialized: true };
+          if (epMoved) anyMoving = true;
+        }
+      } else if (externalGapOpenRef.current.value < 0.02) {
+        externalPreviewPosRef.current.initialized = false;
+      }
+
       const dragShifts = computeDockDragShifts({
         entries: p.entries,
         baseSize: p.baseSize,
@@ -1198,10 +1288,12 @@ export function DockBar({
             : computeDockMagnificationScale(dist, p.baseSize, p.peakSize, p.magnification);
         const targetSize = p.baseSize * scaleTarget;
 
-        // Trigger launch or attention bounce cadence
+        // Trigger launch or finite macOS-style attention bounce cadence
         const wantsLaunchHop =
           p.animateOpening && !p.reduceMotion && p.launchingSlotIds.has(item.slotId);
-        const wantsFlashHop = !p.reduceMotion && p.flashingSlotIds.has(item.slotId);
+        const isFlashingNow = !p.reduceMotion && p.flashingSlotIds.has(item.slotId);
+        syncAttentionBounceQueue(st, isFlashingNow, now, MOTION_TIMINGS.dockAttentionBounce.count);
+        const wantsFlashHop = isFlashingNow && st.flashHopsRemaining > 0;
 
         if ((wantsLaunchHop || wantsFlashHop) && !st.hopping && now >= st.nextHopAt) {
           const hopH = wantsLaunchHop
@@ -1211,10 +1303,15 @@ export function DockBar({
             ? MOTION_TIMINGS.dockLaunchBounce.hopDurationMs
             : MOTION_TIMINGS.dockAttentionBounce.hopDurationMs;
           startHop(st, hopH, hopDur);
+          if (!wantsLaunchHop) {
+            st.flashHopsRemaining = Math.max(0, st.flashHopsRemaining - 1);
+          }
           st.nextHopAt =
             now +
             hopDur +
-            (wantsLaunchHop ? MOTION_TIMINGS.dockLaunchBounce.pauseBetweenHopsMs : 1400);
+            (wantsLaunchHop
+              ? MOTION_TIMINGS.dockLaunchBounce.pauseBetweenHopsMs
+              : MOTION_TIMINGS.dockAttentionBounce.pauseBetweenHopsMs);
         }
         if (wantsLaunchHop || wantsFlashHop) {
           anyMoving = true;
@@ -1405,7 +1502,8 @@ export function DockBar({
         restOuterSpan,
         frameSizes,
         magXform,
-        dragShifts.spanDelta
+        dragShifts.spanDelta,
+        externalGapCenter
       );
       totalDeltaRef.current = combinedDelta;
 
@@ -1489,6 +1587,20 @@ export function DockBar({
         insertGapOpen: externalGapOpenRef.current.value,
       });
 
+      const externalGapCenter =
+        curExt.active && curExt.phase === "app-pin"
+          ? computeExternalPinGapCenter(p.entries, restCenters, p.baseSize, curExt.targetPinnedIndex)
+          : null;
+      if (externalGapCenter === null) {
+        externalPreviewPosRef.current.initialized = false;
+      } else if (curExt.overPinZone && !externalPreviewPosRef.current.initialized) {
+        externalPreviewPosRef.current = {
+          value: externalGapCenter,
+          vel: 0,
+          initialized: true,
+        };
+      }
+
       const magXform = computeDockMagnificationShifts(p.entries, p.baseSize, restOuterSpan, frameSizes);
       lastFrameSizesRef.current = frameSizes;
       lastXformRef.current = magXform;
@@ -1500,7 +1612,8 @@ export function DockBar({
         restOuterSpan,
         frameSizes,
         magXform,
-        dragShifts.spanDelta
+        dragShifts.spanDelta,
+        externalGapCenter
       );
       totalDeltaRef.current = combinedDelta;
       lastReportedDeltaRef.current = combinedDelta;
@@ -1533,7 +1646,7 @@ export function DockBar({
   // Wake animation loop whenever inputs or settings change
   useEffect(() => {
     wakeRef.current?.();
-  }, [entries, settings, launchingSlotIds, flashingSlotIds, dragUi, externalDragActive]);
+  }, [entries, settings, launchingSlotIds, flashingSlotIds, dragUi, externalDragActive, externalPreviewApp]);
 
   // Sync live companion backdrop blur while sliding in and reset hover state when hidden
   const prevHiddenRef = useRef<boolean>(isDockHidden);
@@ -1805,6 +1918,8 @@ export function DockBar({
           ext.inspectionResolved = false;
           ext.resolvedNewApps = [];
           ext.hasAnyPinnableApp = false;
+          externalPreviewPosRef.current.initialized = false;
+          setExternalPreviewApp(null);
           setExternalDragActive(false);
           setDropTargetSlotId(null);
           wakeRef.current?.();
@@ -1812,6 +1927,16 @@ export function DockBar({
         }
 
         if (ev.phase === "enter") {
+          if (
+            ext.active &&
+            ev.paths.length === ext.paths.length &&
+            ev.paths.every((path, idx) => path === ext.paths[idx])
+          ) {
+            setAutoHideVisible(true);
+            evaluateExternalDragPoint(cx, cy);
+            return;
+          }
+
           const nextGen = ext.generation + 1;
           const tentativeAppPin = ev.paths.some(isLikelyPinnableAppPath);
           const inspectPromise =
@@ -1826,6 +1951,8 @@ export function DockBar({
           ext.resolvedNewApps = [];
           ext.hasAnyPinnableApp = tentativeAppPin;
           ext.overPinZone = false;
+          externalPreviewPosRef.current.initialized = false;
+          setExternalPreviewApp(null);
           setExternalDragActive(true);
           setHoveredSlotSync(null);
           setAutoHideVisible(true);
@@ -1841,6 +1968,7 @@ export function DockBar({
               externalDragRef.current.hasAnyPinnableApp = anyPinnable;
               externalDragRef.current.resolvedNewApps = pinnableNew;
               externalDragRef.current.phase = anyPinnable ? "app-pin" : "file-open";
+              setExternalPreviewApp(pinnableNew[0] ?? null);
               evaluateExternalDragPoint(
                 externalDragRef.current.pointerX,
                 externalDragRef.current.pointerY
@@ -1899,6 +2027,8 @@ export function DockBar({
             externalDragRef.current.inspectionResolved = false;
             externalDragRef.current.resolvedNewApps = [];
             externalDragRef.current.hasAnyPinnableApp = false;
+            externalPreviewPosRef.current.initialized = false;
+            setExternalPreviewApp(null);
             setExternalDragActive(false);
             setDropTargetSlotId(null);
 
@@ -2220,9 +2350,11 @@ export function DockBar({
     html5DragDepthRef.current += 1;
     const types = Array.from(ev.dataTransfer?.types ?? []);
     const isAppDrag = types.includes("text/ggshell-app-path");
+    const appPath = isAppDrag ? ev.dataTransfer?.getData("text/ggshell-app-path") ?? "" : "";
     const ext = externalDragRef.current;
     if (!ext.active) {
-      ext.generation += 1;
+      const nextGen = ext.generation + 1;
+      ext.generation = nextGen;
       ext.active = true;
       ext.phase = isAppDrag ? "app-pin" : "file-open";
       ext.hasAnyPinnableApp = isAppDrag;
@@ -2230,6 +2362,34 @@ export function DockBar({
       ext.inspectPromise = null;
       ext.inspectionResolved = false;
       ext.overPinZone = false;
+      externalPreviewPosRef.current.initialized = false;
+      setExternalPreviewApp(
+        isAppDrag && !appPath
+          ? {
+              sourcePath: "",
+              isPinnableApp: true,
+              id: "external-preview",
+              label: "App",
+              exePath: "",
+              aumid: "",
+              args: "",
+              iconDataUrl: null,
+              iconFullBleed: true,
+            }
+          : null
+      );
+      if (appPath) {
+        void bridge
+          .inspectDropPaths([appPath])
+          .then((resolved) => {
+            if (externalDragRef.current.generation !== nextGen) return;
+            const pinnableNew = filterUnpinnedResolvedApps(resolved);
+            externalDragRef.current.inspectionResolved = true;
+            externalDragRef.current.resolvedNewApps = pinnableNew;
+            setExternalPreviewApp(pinnableNew[0] ?? null);
+          })
+          .catch(() => {});
+      }
       setExternalDragActive(true);
       setHoveredSlotSync(null);
       setAutoHideVisible(true);
@@ -2282,6 +2442,8 @@ export function DockBar({
     ext.inspectionResolved = false;
     ext.resolvedNewApps = [];
     ext.hasAnyPinnableApp = false;
+    externalPreviewPosRef.current.initialized = false;
+    setExternalPreviewApp(null);
     setExternalDragActive(false);
     setDropTargetSlotId(null);
     wakeRef.current?.();
@@ -2317,6 +2479,8 @@ export function DockBar({
       ext.inspectionResolved = false;
       ext.resolvedNewApps = [];
       ext.hasAnyPinnableApp = false;
+      externalPreviewPosRef.current.initialized = false;
+      setExternalPreviewApp(null);
       setExternalDragActive(false);
       setDropTargetSlotId(null);
       wakeRef.current?.();
@@ -2349,6 +2513,8 @@ export function DockBar({
         externalDragRef.current.inspectionResolved = false;
         externalDragRef.current.resolvedNewApps = [];
         externalDragRef.current.hasAnyPinnableApp = false;
+        externalPreviewPosRef.current.initialized = false;
+        setExternalPreviewApp(null);
         setExternalDragActive(false);
         setDropTargetSlotId(null);
 
@@ -2380,6 +2546,8 @@ export function DockBar({
     ext.inspectionResolved = false;
     ext.resolvedNewApps = [];
     ext.hasAnyPinnableApp = false;
+    externalPreviewPosRef.current.initialized = false;
+    setExternalPreviewApp(null);
     setExternalDragActive(false);
     setDropTargetSlotId(null);
 
@@ -2430,7 +2598,7 @@ export function DockBar({
           ref={capsuleRef}
           className={`gg-dock-capsule gg-dock-capsule--${position}`}
           role="toolbar"
-          aria-label="GGShell Dock"
+          aria-label={t("dock.aria.toolbar")}
           aria-orientation={vertical ? "vertical" : "horizontal"}
           onPointerMove={(e) => {
             pointerPosRef.current = { x: e.clientX, y: e.clientY, inside: true };
@@ -2518,6 +2686,28 @@ export function DockBar({
             );
           })}
 
+          {/* Live external app drop preview inside the opening Dock gap before LMB release */}
+          {externalDragActive && externalPreviewApp ? (
+            <div
+              ref={externalPreviewRef}
+              data-testid="dock-external-drop-preview"
+              className={`gg-dock-drop-preview gg-dock-drop-preview--${position}`}
+              style={{ width: `${baseSize}px`, height: `${baseSize}px` }}
+              aria-hidden="true"
+            >
+              <DockSlotIcon
+                item={{
+                  kind: "app",
+                  label: externalPreviewApp.label,
+                  iconKey: externalPreviewApp.iconKey,
+                  iconDataUrl: externalPreviewApp.iconDataUrl,
+                  iconFullBleed: externalPreviewApp.iconFullBleed,
+                }}
+                size={baseSize}
+              />
+            </div>
+          ) : null}
+
           <div className={`gg-dock-track gg-dock-track--${position}`}>
             {entries.map((entry) => {
               if (entry.type === "separator") {
@@ -2541,6 +2731,7 @@ export function DockBar({
                 ? resolveDockIndicatorStyle(item.indicator, theme)
                 : null;
               const isDropTarget = dropTargetSlotId === item.slotId;
+              const displayLabel = item.kind === "trash" ? t("dock.trash") : item.label;
 
               return (
                 <div
@@ -2558,8 +2749,8 @@ export function DockBar({
                     type="button"
                     aria-label={
                       item.indicator === "background"
-                        ? `${item.label} — Running in Background`
-                        : item.label
+                        ? t("dock.aria.runningInBackground", { label: displayLabel })
+                        : displayLabel
                     }
                     className="gg-dock-slot"
                     onPointerDown={(ev) => handleSlotPointerDown(ev, item)}
@@ -2597,7 +2788,9 @@ export function DockBar({
                   >
                     <span className="gg-dock-tile" style={{ width: `${baseSize}px`, height: `${baseSize}px` }}>
                       {showRemovePill ? (
-                        <span className={`gg-dock-remove-pill ${hoverThemeClass}`}>Remove</span>
+                        <span className={`gg-dock-remove-pill ${hoverThemeClass}`}>
+                          {t("dock.remove")}
+                        </span>
                       ) : null}
                       <DockSlotIcon item={item} size={baseSize} />
                     </span>
@@ -2625,9 +2818,11 @@ export function DockBar({
               className={`gg-dock-hover-pill gg-dock-hover-pill--${position} ${hoverThemeClass}`}
               role="tooltip"
             >
-              <span className="gg-dock-hover-pill__title">{hoveredItem.label}</span>
+              <span className="gg-dock-hover-pill__title">
+                {hoveredItem.kind === "trash" ? t("dock.trash") : hoveredItem.label}
+              </span>
               {hoveredItem.indicator === "background" ? (
-                <span className="gg-dock-hover-pill__sub">Running in Background</span>
+                <span className="gg-dock-hover-pill__sub">{t("dock.runningInBackground")}</span>
               ) : null}
             </span>
           ) : null}

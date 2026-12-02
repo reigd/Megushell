@@ -18,7 +18,7 @@
 #include <mutex>
 #include <string>
 #include <thread>
-#include <unordered_set>
+#include <unordered_map>
 #include <vector>
 
 using Microsoft::WRL::ComPtr;
@@ -163,7 +163,7 @@ struct TrackerRuntime {
   HKL last_hkl = nullptr;
 
   std::mutex flash_mtx;
-  std::unordered_set<HWND> flashing_hwnds;
+  std::unordered_map<HWND, ULONGLONG> flashing_hwnds;
 
   ~TrackerRuntime() { gg_stop_window_tracker(); }
 };
@@ -188,6 +188,30 @@ void poll_and_emit_input_lang_change(bool force_emit) noexcept {
   if (cur != nullptr && (force_emit || cur != t.last_hkl)) {
     t.last_hkl = cur;
     t.callback(13, reinterpret_cast<intptr_t>(fg), t.user_data);
+  }
+}
+
+constexpr ULONGLONG kFlashAttentionTtlMs = 4500;
+
+void clear_flashes_for_foreground_locked(
+    std::unordered_map<HWND, ULONGLONG>& map,
+    HWND fg_hwnd,
+    DWORD fg_pid) noexcept {
+  for (auto it = map.begin(); it != map.end();) {
+    const HWND candidate = it->first;
+    bool erase = (candidate == fg_hwnd) || !IsWindow(candidate);
+    if (!erase && fg_pid != 0) {
+      DWORD entry_pid = 0;
+      GetWindowThreadProcessId(candidate, &entry_pid);
+      if (entry_pid == fg_pid) {
+        erase = true;
+      }
+    }
+    if (erase) {
+      it = map.erase(it);
+    } else {
+      ++it;
+    }
   }
 }
 
@@ -252,6 +276,11 @@ void CALLBACK win_event_proc(
       return;
   }
   if (event == EVENT_SYSTEM_FOREGROUND) {
+    DWORD fg_pid = 0;
+    GetWindowThreadProcessId(hwnd, &fg_pid);
+    std::lock_guard<std::mutex> lk(trk().flash_mtx);
+    clear_flashes_for_foreground_locked(trk().flashing_hwnds, hwnd, fg_pid);
+  } else if (event == EVENT_OBJECT_DESTROY) {
     std::lock_guard<std::mutex> lk(trk().flash_mtx);
     trk().flashing_hwnds.erase(hwnd);
   }
@@ -272,14 +301,29 @@ LRESULT CALLBACK shell_hook_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM 
   if (t.wm_shellhook != 0 && msg == t.wm_shellhook) {
     HWND target = reinterpret_cast<HWND>(lparam);
     if (wparam == HSHELL_FLASH) {
+      if (!target || !IsWindow(target)) return 0;
+      HWND fg = GetForegroundWindow();
+      HWND fg_root = fg ? GetAncestor(fg, GA_ROOTOWNER) : nullptr;
+      HWND target_root = GetAncestor(target, GA_ROOTOWNER);
+      if (fg == target ||
+          (fg_root && fg_root == target) ||
+          (target_root && (target_root == fg || target_root == fg_root))) {
+        return 0;
+      }
       {
         std::lock_guard<std::mutex> lk(t.flash_mtx);
-        t.flashing_hwnds.insert(target);
+        t.flashing_hwnds[target] = GetTickCount64();
       }
       emit_tracker_event(11, target);
     } else if (wparam == HSHELL_REDRAW) {
-      std::lock_guard<std::mutex> lk(t.flash_mtx);
-      t.flashing_hwnds.erase(target);
+      bool erased = false;
+      {
+        std::lock_guard<std::mutex> lk(t.flash_mtx);
+        erased = t.flashing_hwnds.erase(target) > 0;
+      }
+      if (erased) {
+        emit_tracker_event(11, target);
+      }
     } else if (wparam == HSHELL_LANGUAGE) {
       poll_and_emit_input_lang_change(true);
     }
@@ -499,7 +543,17 @@ GgResult gg_enumerate_windows(GgWindowInfo** out_windows, uint32_t* out_count) {
           info.is_uwp = is_uwp;
           {
             std::lock_guard<std::mutex> lk(trk().flash_mtx);
-            info.is_flashing = trk().flashing_hwnds.contains(hwnd) ? 1 : 0;
+            auto it = trk().flashing_hwnds.find(hwnd);
+            if (it != trk().flashing_hwnds.end()) {
+              if (GetTickCount64() - it->second <= kFlashAttentionTtlMs) {
+                info.is_flashing = 1;
+              } else {
+                trk().flashing_hwnds.erase(it);
+                info.is_flashing = 0;
+              }
+            } else {
+              info.is_flashing = 0;
+            }
           }
           c->items.push_back(info);
           return TRUE;

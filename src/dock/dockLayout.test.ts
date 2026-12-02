@@ -8,6 +8,7 @@ import {
   computeDockRestCenters,
   computeDragTargetPinnedIndex,
   computeDragVisualCrossOffset,
+  computeExternalPinGapCenter,
   decideDockClickAction,
   isDragClearOfDock,
   isLikelyPinnableAppPath,
@@ -567,5 +568,26 @@ describe("Dock click rules & drag behavior", () => {
     expect(recentRemoveShifts.itemTargetShifts.get(TRASH_SLOT_ID)).toBeCloseTo(-0.5 * slotPitch, 3);
     expect(recentRemoveShifts.separatorTargetShifts.get("sep-right")).toBeCloseTo(-0.5 * slotPitch, 3);
     expect(recentRest.restCenters.has("recent:r4")).toBe(true);
+
+    // 5. External pin gap center matches exact rest center of the newly pinned app at each index
+    for (const idx of [0, 1, 2, 3]) {
+      const gapCenter = computeExternalPinGapCenter(entries, restCenters, baseSize, idx);
+      const nextPinned = [...config.pinnedApps];
+      nextPinned.splice(idx, 0, {
+        id: "vscode",
+        label: "VS Code",
+        exePath: "C:\\Apps\\Code.exe",
+        aumid: "",
+        args: "",
+        iconFullBleed: true,
+      });
+      const postPinIdxEntries = buildDockEntries({
+        config: { ...config, pinnedApps: nextPinned },
+        windows: [],
+        backgroundProcesses: [],
+      });
+      const postPinIdxRest = computeDockRestCenters(postPinIdxEntries, baseSize);
+      expect(gapCenter).toBeCloseTo(postPinIdxRest.restCenters.get("pin:vscode")!, 3);
+    }
   });
 });

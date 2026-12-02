@@ -22,6 +22,7 @@ export interface GlassMenuBarPreviewProps {
   openSurface: OpenBarSurface;
   useEthernetIcon?: boolean;
   useCustomLogo?: boolean;
+  showHoverPill?: boolean;
   onToggleSurface: (surface: OpenBarSurface) => void;
 }
 
@@ -36,6 +37,7 @@ export function GlassMenuBarPreview({
   openSurface,
   useEthernetIcon = false,
   useCustomLogo = false,
+  showHoverPill = false,
   onToggleSurface,
 }: GlassMenuBarPreviewProps) {
   const barAppearance = resolveMenuBarAppearance({
@@ -50,7 +52,7 @@ export function GlassMenuBarPreview({
 
   const barContent = (
     <div
-      className="gg-menubar-inner"
+      className={`gg-menubar-inner ${showHoverPill ? "has-hover-pill" : ""}`.trim()}
       style={{
         height: `${MENUBAR_METRICS.height}px`,
         paddingInline: `${MENUBAR_METRICS.paddingX}px`,
@@ -59,6 +61,9 @@ export function GlassMenuBarPreview({
         ["--gg-emblem-cutout" as string]: tone.emblemCutoutColor,
         ["--gg-bar-hover" as string]: tone.hoverPillBg,
         ["--gg-bar-active" as string]: tone.activePillBg,
+        ["--gg-bar-hover-shadow" as string]: tone.hoverPillShadow,
+        ["--gg-bar-active-shadow" as string]: tone.activePillShadow,
+        ["--gg-bar-pill-backdrop" as string]: tone.pillBackdropFilter,
         ["--gg-mb-icon-shadow" as string]: tone.iconDropShadow,
       }}
     >

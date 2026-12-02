@@ -39,7 +39,9 @@ describe("CustomizationPane & Settings tab", () => {
     useAppearanceStore.setState({
       showMenuBarBackground: false,
       useCustomMenuBarLogo: false,
+      showMenuBarHoverPill: false,
       reduceMotion: true,
+      language: "en",
     });
   });
 
@@ -48,15 +50,15 @@ describe("CustomizationPane & Settings tab", () => {
     vi.restoreAllMocks();
   });
 
-  it("renders 'Фон верхней панели' with Apple logo on left, GGShell logo on right, and toggles showMenuBarBackground", async () => {
+  it("renders 'Menu bar background' in English by default with Apple logo on left, GGShell logo on right, and toggles showMenuBarBackground", async () => {
     render(<CustomizationPane />);
 
-    expect(screen.getByText("Фон верхней панели")).toBeTruthy();
+    expect(screen.getByText("Menu bar background")).toBeTruthy();
     const sw = screen.getByTestId("customization-menubar-bg-switch");
     const appleLogo = screen.getByTestId("menubar-bg-apple-logo");
     const appLogo = screen.getByTestId("menubar-bg-app-logo");
 
-    expect(sw.getAttribute("aria-label")).toBe("Фон верхней панели");
+    expect(sw.getAttribute("aria-label")).toBe("Menu bar background");
     expect(sw.getAttribute("aria-checked")).toBe("false");
     expect(appleLogo.className).toContain("is-active");
     expect(appLogo.className).not.toContain("is-active");
@@ -82,25 +84,34 @@ describe("CustomizationPane & Settings tab", () => {
     });
   });
 
-  it("exposes 'Кастомизация' tab in SettingsShellView navigation", () => {
+  it("exposes 'Customization' tab in SettingsShellView navigation and translates when language changes", () => {
     const onPaneChange = vi.fn();
-    render(<SettingsShellView pane="appearance" onPaneChange={onPaneChange} />);
+    const { rerender } = render(<SettingsShellView pane="appearance" onPaneChange={onPaneChange} />);
 
-    const tab = screen.getByRole("button", { name: "Кастомизация" });
+    const tab = screen.getByRole("button", { name: "Customization" });
     expect(tab).toBeTruthy();
     fireEvent.click(tab);
     expect(onPaneChange).toHaveBeenCalledWith("customization");
+
+    useAppearanceStore.setState({ language: "ru" });
+    rerender(<SettingsShellView pane="customization" onPaneChange={onPaneChange} />);
+    expect(screen.getByRole("button", { name: "Кастомизация" })).toBeTruthy();
+    expect(screen.getByText("Фон верхней панели")).toBeTruthy();
+
+    useAppearanceStore.setState({ language: "uk" });
+    rerender(<SettingsShellView pane="customization" onPaneChange={onPaneChange} />);
+    expect(screen.getByText("Фон верхньої панелі")).toBeTruthy();
   });
 
-  it("renders 'Логотип верхней панели' with Apple on left, custom logo on right, and toggles useCustomMenuBarLogo", async () => {
+  it("renders 'Menu bar logo' with Apple on left, custom logo on right, and toggles useCustomMenuBarLogo", async () => {
     render(<CustomizationPane />);
 
-    expect(screen.getByText("Логотип верхней панели")).toBeTruthy();
+    expect(screen.getByText("Menu bar logo")).toBeTruthy();
     const sw = screen.getByTestId("customization-menubar-logo-switch");
     const appleLogo = screen.getByTestId("menubar-logo-apple");
     const customLogo = screen.getByTestId("menubar-logo-custom");
 
-    expect(sw.getAttribute("aria-label")).toBe("Логотип верхней панели");
+    expect(sw.getAttribute("aria-label")).toBe("Menu bar logo");
     expect(sw.getAttribute("aria-checked")).toBe("false");
     expect(appleLogo.className).toContain("is-active");
     expect(customLogo.className).not.toContain("is-active");
@@ -195,5 +206,86 @@ describe("CustomizationPane & Settings tab", () => {
     expect(
       container.querySelector('[data-trigger-key="apple"] svg[data-logo-variant="apple"]'),
     ).toBeNull();
+  });
+
+  it("renders 'Menu bar item highlight' with Apple on left, GGShell logo on right, persists showMenuBarHoverPill, and gates MenuBarStrip has-hover-pill class", async () => {
+    render(<CustomizationPane />);
+
+    expect(screen.getByText("Menu bar item highlight")).toBeTruthy();
+    const sw = screen.getByTestId("customization-menubar-hover-pill-switch");
+    const appleLogo = screen.getByTestId("menubar-hover-pill-apple-logo");
+    const appLogo = screen.getByTestId("menubar-hover-pill-app-logo");
+
+    expect(sw.getAttribute("aria-label")).toBe("Menu bar item highlight");
+    expect(sw.getAttribute("aria-checked")).toBe("false");
+    expect(appleLogo.className).toContain("is-active");
+    expect(appLogo.className).not.toContain("is-active");
+
+    fireEvent.click(sw);
+
+    await waitFor(async () => {
+      expect(sw.getAttribute("aria-checked")).toBe("true");
+      expect(appleLogo.className).not.toContain("is-active");
+      expect(appLogo.className).toContain("is-active");
+      const saved = await getNativeBridge().getShellSettings();
+      expect(saved.showMenuBarHoverPill).toBe(true);
+    });
+
+    const baseSettings = useAppearanceStore.getState().toShellSettingsDto();
+    const status = {
+      hasBattery: true,
+      onAcPower: true,
+      isCharging: true,
+      batteryPercent: 87,
+      batterySecondsRemaining: 14700,
+      networkKind: "wifi" as const,
+      wifiSignal: 88,
+      networkName: "Studio-5G",
+      ipv4: "192.168.1.42",
+      volumeLevel: 0.64,
+      volumeMuted: false,
+      audioDevices: [],
+      username: "Alex",
+      osPrefers24h: false,
+    };
+    const menus = buildMenuBarMenus({
+      frontWindow: null,
+      allWindows: [],
+      recentItems: [],
+      status,
+      themePreference: "light",
+    });
+
+    const { container, rerender } = render(
+      <MenuBarStrip
+        menus={menus}
+        settings={{ ...baseSettings, showMenuBarHoverPill: false }}
+        theme="light"
+        wallpaperTopLuminance={0.72}
+        status={status}
+        now={new Date(2026, 10, 30, 9, 41)}
+        activeTrigger={null}
+        onTriggerClick={vi.fn()}
+        onTriggerHover={vi.fn()}
+      />,
+    );
+
+    expect(container.querySelector('[role="menubar"]')?.className).not.toContain("has-hover-pill");
+
+    rerender(
+      <MenuBarStrip
+        menus={menus}
+        settings={{ ...baseSettings, showMenuBarHoverPill: true }}
+        theme="light"
+        wallpaperTopLuminance={0.72}
+        status={status}
+        now={new Date(2026, 10, 30, 9, 41)}
+        activeTrigger={null}
+        onTriggerClick={vi.fn()}
+        onTriggerHover={vi.fn()}
+      />,
+    );
+
+    expect(container.querySelector('[role="menubar"]')?.className).toContain("has-hover-pill");
   });
 });

@@ -88,7 +88,10 @@ function readInitialSandboxOverrides() {
   const p = new URLSearchParams(window.location.search);
   const rawPane = p.get("pane");
   const pane: SettingsPaneId =
-    rawPane === "dock" || rawPane === "menubar" || rawPane === "customization"
+    rawPane === "dock" ||
+    rawPane === "menubar" ||
+    rawPane === "customization" ||
+    rawPane === "language"
       ? rawPane
       : "appearance";
 
@@ -252,8 +255,9 @@ export function MenuBarSettingsSandboxApp({
         recentItems,
         status,
         themePreference: appearance.themePreference,
+        language: appearance.language,
       }),
-    [appearance.themePreference, dock.windows, frontWindow, recentItems, status]
+    [appearance.language, appearance.themePreference, dock.windows, frontWindow, recentItems, status]
   );
 
   const autohideState = resolveMenuBarAutohideState({

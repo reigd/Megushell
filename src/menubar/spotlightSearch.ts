@@ -1,4 +1,10 @@
-import type { DockPinRecord, RecentItemEntry, TrackedWindow } from "../shared/ipc/types";
+import { normalizeAppLanguage, translate, type MessageKey } from "../shared/i18n";
+import type {
+  AppLanguage,
+  DockPinRecord,
+  RecentItemEntry,
+  TrackedWindow,
+} from "../shared/ipc/types";
 import { filterHelpSearchEntries, resolveFrontmostAppDisplayName } from "./menuGeometry";
 import type { MenuActionDescriptor, TopMenuDefinition } from "./menuTypes";
 
@@ -124,145 +130,153 @@ export function evaluateSpotlightMath(rawQuery: string): string | null {
 
 const STATIC_SYSTEM_ITEMS: Array<{
   id: string;
-  title: string;
-  subtitle: string;
+  titleKey: MessageKey;
+  subtitleKey: MessageKey;
   keywords: string;
   category: SpotlightCategory;
   action: SpotlightResultAction;
 }> = [
   {
     id: "spot-sys-ggshell-appearance",
-    title: "GGShell Appearance Settings",
-    subtitle: "Theme, Liquid Glass & Wallpaper Calibration",
-    keywords: "settings appearance theme dark light liquid glass wallpaper",
+    titleKey: "spotlight.sys.appearance.title",
+    subtitleKey: "spotlight.sys.appearance.sub",
+    keywords: "settings appearance theme dark light liquid glass wallpaper оформление тема обои оформлення шпалери",
     category: "Settings",
     action: { type: "open-settings", pane: "appearance" },
   },
   {
     id: "spot-sys-ggshell-dock",
-    title: "Desktop & Dock Settings",
-    subtitle: "Dock Size, Magnification, Position & Autostart",
-    keywords: "settings dock size position magnification autohide startup",
+    titleKey: "spotlight.sys.dock.title",
+    subtitleKey: "spotlight.sys.dock.sub",
+    keywords: "settings dock size position magnification autohide startup рабочий стол робочий стіл автозапуск",
     category: "Settings",
     action: { type: "open-settings", pane: "dock" },
   },
   {
     id: "spot-sys-ggshell-menubar",
-    title: "Menu Bar Settings",
-    subtitle: "Background, Spotlight, Control Center, Input & Clock",
-    keywords: "settings menubar clock battery wifi sound spotlight control center bluetooth input",
+    titleKey: "spotlight.sys.menubar.title",
+    subtitleKey: "spotlight.sys.menubar.sub",
+    keywords: "settings menubar clock battery wifi sound spotlight control center bluetooth input строка меню рядок меню",
     category: "Settings",
     action: { type: "open-settings", pane: "menubar" },
   },
   {
     id: "spot-sys-ggshell-customization",
-    title: "Кастомизация",
-    subtitle: "Фон верхней панели и стиль оформления",
-    keywords: "customization кастомизация фон верхней панели menubar background apple ggshell",
+    titleKey: "spotlight.sys.customization.title",
+    subtitleKey: "spotlight.sys.customization.sub",
+    keywords: "customization кастомизация кастомізація фон верхней панели фон верхньої панелі menubar background apple ggshell",
     category: "Settings",
     action: { type: "open-settings", pane: "customization" },
   },
   {
+    id: "spot-sys-ggshell-language",
+    titleKey: "spotlight.sys.language.title",
+    subtitleKey: "spotlight.sys.language.sub",
+    keywords: "language мова язык locale english ukrainian russian українська русский",
+    category: "Settings",
+    action: { type: "open-settings", pane: "language" },
+  },
+  {
     id: "spot-sys-win-settings",
-    title: "Windows Settings",
-    subtitle: "Open ms-settings",
-    keywords: "windows system preferences settings control panel",
+    titleKey: "spotlight.sys.winSettings.title",
+    subtitleKey: "spotlight.sys.winSettings.sub",
+    keywords: "windows system preferences settings control panel параметры windows параметри",
     category: "Settings",
     action: { type: "system-action", action: "system-settings" },
   },
   {
     id: "spot-sys-network",
-    title: "Network & Wi-Fi Settings",
-    subtitle: "Open Windows Network status",
-    keywords: "wifi ethernet network internet ip connection",
+    titleKey: "spotlight.sys.network.title",
+    subtitleKey: "spotlight.sys.network.sub",
+    keywords: "wifi ethernet network internet ip connection сеть мережа",
     category: "Settings",
     action: { type: "system-action", action: "network-settings" },
   },
   {
     id: "spot-sys-bluetooth",
-    title: "Bluetooth & Devices",
-    subtitle: "Manage paired Bluetooth devices",
-    keywords: "bluetooth devices audio wireless",
+    titleKey: "spotlight.sys.bluetooth.title",
+    subtitleKey: "spotlight.sys.bluetooth.sub",
+    keywords: "bluetooth devices audio wireless устройства пристрої",
     category: "Settings",
     action: { type: "system-action", action: "bluetooth-settings" },
   },
   {
     id: "spot-sys-display",
-    title: "Display Settings",
-    subtitle: "Resolution, scaling & brightness",
-    keywords: "display monitor screen resolution scaling brightness",
+    titleKey: "spotlight.sys.display.title",
+    subtitleKey: "spotlight.sys.display.sub",
+    keywords: "display monitor screen resolution scaling brightness дисплей экран яркость екран яскравість",
     category: "Settings",
     action: { type: "system-action", action: "display-settings" },
   },
   {
     id: "spot-sys-sound",
-    title: "Sound Settings",
-    subtitle: "Output & input audio devices",
-    keywords: "sound audio volume speaker headphones",
+    titleKey: "spotlight.sys.sound.title",
+    subtitleKey: "spotlight.sys.sound.sub",
+    keywords: "sound audio volume speaker headphones звук громкость гучність",
     category: "Settings",
     action: { type: "system-action", action: "sound-settings" },
   },
   {
     id: "spot-sys-power",
-    title: "Power & Battery Settings",
-    subtitle: "Sleep & battery usage",
-    keywords: "power battery energy sleep",
+    titleKey: "spotlight.sys.power.title",
+    subtitleKey: "spotlight.sys.power.sub",
+    keywords: "power battery energy sleep питание батарея живлення акумулятор",
     category: "Settings",
     action: { type: "system-action", action: "power-settings" },
   },
   {
     id: "spot-sys-keyboard",
-    title: "Keyboard & Input Settings",
-    subtitle: "Manage input languages and typing",
-    keywords: "keyboard input language layout typing",
+    titleKey: "spotlight.sys.keyboard.title",
+    subtitleKey: "spotlight.sys.keyboard.sub",
+    keywords: "keyboard input language layout typing клавиатура клавіатура раскладка",
     category: "Settings",
     action: { type: "system-action", action: "keyboard-settings" },
   },
   {
     id: "spot-sys-about",
-    title: "About This PC",
-    subtitle: "System specifications & Windows version",
-    keywords: "about pc system hardware specs",
+    titleKey: "spotlight.sys.about.title",
+    subtitleKey: "spotlight.sys.about.sub",
+    keywords: "about pc system hardware specs об этом пк про цей пк",
     category: "System",
     action: { type: "system-action", action: "about-pc" },
   },
   {
     id: "spot-sys-force-quit",
-    title: "Force Quit Applications",
-    subtitle: "Review or close unresponsive apps",
-    keywords: "force quit kill close task",
+    titleKey: "spotlight.sys.forceQuit.title",
+    subtitleKey: "spotlight.sys.forceQuit.sub",
+    keywords: "force quit kill close task завершить принудительно завершити",
     category: "System",
     action: { type: "open-force-quit" },
   },
   {
     id: "spot-sys-lock",
-    title: "Lock Screen",
-    subtitle: "Lock current Windows session",
-    keywords: "lock screen security",
+    titleKey: "spotlight.sys.lock.title",
+    subtitleKey: "spotlight.sys.lock.sub",
+    keywords: "lock screen security заблокировать заблокувати",
     category: "System",
     action: { type: "system-action", action: "lock" },
   },
   {
     id: "spot-sys-sleep",
-    title: "Sleep",
-    subtitle: "Put PC into sleep mode",
-    keywords: "sleep suspend power",
+    titleKey: "spotlight.sys.sleep.title",
+    subtitleKey: "spotlight.sys.sleep.sub",
+    keywords: "sleep suspend power сон режим сна режим сну",
     category: "System",
     action: { type: "system-action", action: "sleep" },
   },
   {
     id: "spot-sys-finder",
-    title: "Finder (File Explorer)",
-    subtitle: "Browse files and folders",
-    keywords: "finder explorer files folders",
+    titleKey: "spotlight.sys.finder.title",
+    subtitleKey: "spotlight.sys.finder.sub",
+    keywords: "finder explorer files folders проводник провідник",
     category: "App",
     action: { type: "launch-finder" },
   },
   {
     id: "spot-sys-trash",
-    title: "Recycle Bin",
-    subtitle: "Open deleted items",
-    keywords: "trash recycle bin deleted",
+    titleKey: "spotlight.sys.trash.title",
+    subtitleKey: "spotlight.sys.trash.sub",
+    keywords: "trash recycle bin deleted корзина кошик",
     category: "App",
     action: { type: "launch-trash" },
   },
@@ -296,6 +310,7 @@ export interface BuildSpotlightParams {
   menus: TopMenuDefinition[];
   filterTab?: SpotlightFilterTab;
   limit?: number;
+  language?: AppLanguage;
 }
 
 /**
@@ -311,7 +326,11 @@ export function buildSpotlightResults(params: BuildSpotlightParams): SpotlightRe
     menus,
     filterTab = "all",
     limit = 10,
+    language,
   } = params;
+  const lang = normalizeAppLanguage(language);
+  const t = (key: MessageKey, vars?: Record<string, string | number>) =>
+    translate(lang, key, vars);
   const needle = query.trim().toLowerCase();
   const results: SpotlightResultItem[] = [];
   const seenIds = new Set<string>();
@@ -329,7 +348,9 @@ export function buildSpotlightResults(params: BuildSpotlightParams): SpotlightRe
       pushUnique({
         id: `spot-win-${w.hwnd}`,
         title: w.title || appTitle,
-        subtitle: w.isForeground ? `${appTitle} • Active Window` : `${appTitle} • Switch Window`,
+        subtitle: w.isForeground
+          ? t("spotlight.dyn.activeWindow", { app: appTitle })
+          : t("spotlight.dyn.switchWindow", { app: appTitle }),
         category: "Window",
         score: w.isForeground ? 92 : 90,
         action: { type: "activate-window", hwnd: w.hwnd },
@@ -338,8 +359,8 @@ export function buildSpotlightResults(params: BuildSpotlightParams): SpotlightRe
 
     pushUnique({
       id: "spot-sys-finder",
-      title: "Finder (File Explorer)",
-      subtitle: "Browse files and folders",
+      title: t("spotlight.sys.finder.title"),
+      subtitle: t("spotlight.sys.finder.sub"),
       category: "App",
       score: 85,
       action: { type: "launch-finder" },
@@ -349,7 +370,7 @@ export function buildSpotlightResults(params: BuildSpotlightParams): SpotlightRe
       pushUnique({
         id: `spot-app-${app.id}`,
         title: app.label,
-        subtitle: "Pinned Dock Application",
+        subtitle: t("spotlight.dyn.pinnedApp"),
         category: "App",
         score: 82,
         action: { type: "launch-app", exePath: app.exePath, aumid: app.aumid },
@@ -359,8 +380,8 @@ export function buildSpotlightResults(params: BuildSpotlightParams): SpotlightRe
     for (const sys of STATIC_SYSTEM_ITEMS) {
       pushUnique({
         id: sys.id,
-        title: sys.title,
-        subtitle: sys.subtitle,
+        title: t(sys.titleKey),
+        subtitle: t(sys.subtitleKey),
         category: sys.category,
         score: 70,
         action: sys.action,
@@ -375,7 +396,7 @@ export function buildSpotlightResults(params: BuildSpotlightParams): SpotlightRe
     pushUnique({
       id: `spot-calc-${mathResult}`,
       title: `= ${mathResult}`,
-      subtitle: `${query.trim()} · Copy result`,
+      subtitle: t("spotlight.dyn.calcCopy", { query: query.trim() }),
       category: "Calculator",
       score: 200,
       action: { type: "copy-text", text: mathResult },
@@ -390,7 +411,7 @@ export function buildSpotlightResults(params: BuildSpotlightParams): SpotlightRe
       pushUnique({
         id: `spot-win-${w.hwnd}`,
         title,
-        subtitle: `${appTitle} • Open Window`,
+        subtitle: t("spotlight.dyn.openWindow", { app: appTitle }),
         category: "Window",
         score: base + 14,
         action: { type: "activate-window", hwnd: w.hwnd },
@@ -404,7 +425,7 @@ export function buildSpotlightResults(params: BuildSpotlightParams): SpotlightRe
       pushUnique({
         id: `spot-app-${app.id}`,
         title: app.label,
-        subtitle: "Application",
+        subtitle: t("spotlight.dyn.app"),
         category: "App",
         score: base + 10,
         action: { type: "launch-app", exePath: app.exePath, aumid: app.aumid },
@@ -413,12 +434,14 @@ export function buildSpotlightResults(params: BuildSpotlightParams): SpotlightRe
   }
 
   for (const sys of STATIC_SYSTEM_ITEMS) {
-    const base = scoreTextMatch(needle, sys.title, `${sys.subtitle} ${sys.keywords}`);
+    const sysTitle = t(sys.titleKey);
+    const sysSubtitle = t(sys.subtitleKey);
+    const base = scoreTextMatch(needle, sysTitle, `${sysSubtitle} ${sys.keywords}`);
     if (base > 0) {
       pushUnique({
         id: sys.id,
-        title: sys.title,
-        subtitle: sys.subtitle,
+        title: sysTitle,
+        subtitle: sysSubtitle,
         category: sys.category,
         score: base + (sys.category === "Settings" ? 8 : 6),
         action: sys.action,
@@ -432,7 +455,7 @@ export function buildSpotlightResults(params: BuildSpotlightParams): SpotlightRe
       pushUnique({
         id: `spot-recent-${rec.path}`,
         title: rec.label,
-        subtitle: rec.isApp ? "Recent App" : rec.path,
+        subtitle: rec.isApp ? t("spotlight.dyn.recentApp") : rec.path,
         category: "Recent",
         score: base + 4,
         action: { type: "system-action", action: "open-path", arg: rec.path },

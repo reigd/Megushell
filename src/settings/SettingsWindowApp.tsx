@@ -1,20 +1,24 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { AppWindow, LayoutPanelTop, SlidersHorizontal, Sparkles } from "lucide-react";
+import { AppWindow, Globe, LayoutPanelTop, SlidersHorizontal, Sparkles } from "lucide-react";
 import { resolveEffectiveTheme, useAppearanceStore } from "../design/appearanceStore";
+import { useI18n, type MessageKey } from "../shared/i18n";
 import { getNativeBridge } from "../shared/ipc/bridge";
 import type { DockPersistedConfig, SettingsPaneId } from "../shared/ipc/types";
 import AnimatedContent from "../shared/ui/AnimatedContent";
 import FadeContent from "../shared/ui/FadeContent";
+import { MacTrafficLights } from "../shared/ui/MacTrafficLights";
 import { AppearancePane } from "./AppearancePane";
 import { CustomizationPane } from "./CustomizationPane";
 import { DesktopDockPane } from "./DesktopDockPane";
+import { LanguagePane } from "./LanguagePane";
 import { MenuBarPane } from "./MenuBarPane";
 
-const NAV_ITEMS: Array<{ id: SettingsPaneId; label: string }> = [
-  { id: "appearance", label: "Appearance" },
-  { id: "dock", label: "Desktop & Dock" },
-  { id: "menubar", label: "Menu Bar" },
-  { id: "customization", label: "Кастомизация" },
+const NAV_ITEMS: Array<{ id: SettingsPaneId; labelKey: MessageKey }> = [
+  { id: "appearance", labelKey: "settings.nav.appearance" },
+  { id: "dock", labelKey: "settings.nav.dock" },
+  { id: "menubar", labelKey: "settings.nav.menubar" },
+  { id: "customization", labelKey: "settings.nav.customization" },
+  { id: "language", labelKey: "settings.nav.language" },
 ];
 
 export interface SettingsShellViewProps {
@@ -50,6 +54,13 @@ function SidebarSquircleIcon({ id }: { id: SettingsPaneId }) {
       </span>
     );
   }
+  if (id === "language") {
+    return (
+      <span className="gg-set-squircle is-language" aria-hidden="true">
+        <Globe size={14} strokeWidth={2.1} />
+      </span>
+    );
+  }
   return (
     <span className="gg-set-squircle is-customization" aria-hidden="true">
       <SlidersHorizontal size={14} strokeWidth={2.1} />
@@ -68,8 +79,10 @@ export function SettingsShellView({
   onDragHeader,
 }: SettingsShellViewProps) {
   const store = useAppearanceStore();
+  const { t } = useI18n();
   const effectiveTheme = resolveEffectiveTheme(store.themePreference, store.systemDarkMode);
-  const currentTitle = NAV_ITEMS.find((i) => i.id === pane)?.label ?? "Appearance";
+  const currentTitleKey = NAV_ITEMS.find((i) => i.id === pane)?.labelKey ?? "settings.nav.appearance";
+  const currentTitle = t(currentTitleKey);
 
   const paneContent =
     pane === "appearance" ? (
@@ -81,6 +94,8 @@ export function SettingsShellView({
       />
     ) : pane === "menubar" ? (
       <MenuBarPane />
+    ) : pane === "language" ? (
+      <LanguagePane />
     ) : (
       <CustomizationPane />
     );
@@ -89,31 +104,22 @@ export function SettingsShellView({
     <div
       className={`gg-settings-window ${effectiveTheme === "dark" ? "gg-theme-dark" : "gg-theme-light"}`}
     >
-      <aside className="gg-set-sidebar" aria-label="Settings navigation">
+      <aside className="gg-set-sidebar" aria-label={t("settings.aria.navigation")}>
         {showTrafficLights && (
           <div
             className="gg-set-sidebar-top"
             onMouseDown={(e) => {
-              if (e.button === 0 && !(e.target instanceof HTMLButtonElement)) {
+              if (e.button === 0 && !(e.target instanceof Element && e.target.closest("button"))) {
                 onDragHeader?.();
               }
             }}
           >
-            <div className="gg-mac-traffic">
-              <button
-                type="button"
-                className="gg-traffic-dot is-close"
-                aria-label="Close System Settings"
-                onClick={onClose}
-              />
-              <button
-                type="button"
-                className="gg-traffic-dot is-minimize"
-                aria-label="Minimize System Settings"
-                onClick={onMinimize}
-              />
-              <span className="gg-traffic-dot is-disabled" aria-hidden="true" />
-            </div>
+            <MacTrafficLights
+              closeLabel={t("settings.aria.close")}
+              onClose={onClose}
+              minimizeLabel={t("settings.aria.minimize")}
+              onMinimize={onMinimize}
+            />
           </div>
         )}
 
@@ -132,7 +138,7 @@ export function SettingsShellView({
                 whiteSpace: "nowrap",
               }}
             >
-              Windows Desktop Shell
+              {t("settings.brand.subtitle")}
             </div>
           </div>
         </div>
@@ -149,7 +155,7 @@ export function SettingsShellView({
                 onClick={() => onPaneChange(item.id)}
               >
                 <SidebarSquircleIcon id={item.id} />
-                <span>{item.label}</span>
+                <span>{t(item.labelKey)}</span>
               </button>
             );
           })}
@@ -191,7 +197,13 @@ export function SettingsShellView({
 function parseInitialPane(): SettingsPaneId {
   const params = new URLSearchParams(window.location.search);
   const raw = params.get("pane");
-  if (raw === "dock" || raw === "menubar" || raw === "customization" || raw === "appearance") {
+  if (
+    raw === "dock" ||
+    raw === "menubar" ||
+    raw === "customization" ||
+    raw === "language" ||
+    raw === "appearance"
+  ) {
     return raw;
   }
   return "appearance";

@@ -1,11 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { useAppearanceStore } from "../design/appearanceStore";
 import { getNativeBridge, resetNativeBridgeForTest } from "../shared/ipc/bridge";
 import { DesktopDockPane } from "./DesktopDockPane";
 
 describe("DesktopDockPane autostart switch", () => {
   beforeEach(() => {
     resetNativeBridgeForTest();
+    useAppearanceStore.setState({ language: "en" });
   });
 
   afterEach(() => {
@@ -13,12 +15,12 @@ describe("DesktopDockPane autostart switch", () => {
     vi.restoreAllMocks();
   });
 
-  it("renders 'Запуск вместе с виндовс' switch and toggles autostart on and off", async () => {
+  it("renders 'Launch with Windows' switch in English by default, toggles autostart, and translates to uk/ru", async () => {
     render(<DesktopDockPane />);
 
     const sw = await screen.findByTestId("shell-autostart-switch");
-    expect(sw.getAttribute("aria-label")).toBe("Запуск вместе с виндовс");
-    expect(screen.getByText("Запуск вместе с виндовс")).toBeTruthy();
+    expect(sw.getAttribute("aria-label")).toBe("Launch with Windows");
+    expect(screen.getByText("Launch with Windows")).toBeTruthy();
     expect(sw.getAttribute("aria-checked")).toBe("false");
 
     fireEvent.click(sw);
@@ -32,6 +34,12 @@ describe("DesktopDockPane autostart switch", () => {
       expect(sw.getAttribute("aria-checked")).toBe("false");
     });
     expect(await getNativeBridge().getShellAutostart()).toBe(false);
+
+    useAppearanceStore.setState({ language: "ru" });
+    expect(await screen.findByText("Запуск вместе с Windows")).toBeTruthy();
+
+    useAppearanceStore.setState({ language: "uk" });
+    expect(await screen.findByText("Запуск разом із Windows")).toBeTruthy();
   });
 
   it("shows an accessible alert if setShellAutostart fails", async () => {

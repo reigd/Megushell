@@ -334,8 +334,9 @@ export function MenuBarWindowApp() {
         status,
         themePreference: store.themePreference,
         isFullscreen,
+        language: store.language,
       }),
-    [frontWindow, isFullscreen, recentItems, status, store.themePreference, windows]
+    [frontWindow, isFullscreen, recentItems, status, store.language, store.themePreference, windows]
   );
 
   const autohideState = resolveMenuBarAutohideState({
@@ -569,6 +570,7 @@ export function MenuBarWindowApp() {
         status: freshStatus,
         themePreference: store.themePreference,
         isFullscreen,
+        language: store.language,
       });
 
       activeTriggerRef.current = key;

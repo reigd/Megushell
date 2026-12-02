@@ -1,19 +1,21 @@
 import { AppleLogoSlot, CustomMenuBarLogo, GgshellAppLogoIcon } from "../assets/slots/icons";
 import { useAppearanceStore } from "../design/appearanceStore";
+import { useI18n } from "../shared/i18n";
 import { PillSwitch } from "./AppearancePane";
 
 export function CustomizationPane() {
   const store = useAppearanceStore();
+  const { t } = useI18n();
 
   return (
     <div className="gg-set-pane-stack">
-      <div className="gg-set-section-label">Верхняя панель</div>
+      <div className="gg-set-section-label">{t("settings.customization.section.topBar")}</div>
       <div className="gg-set-group">
         <div className="gg-set-row">
           <div className="gg-set-row-copy">
-            <span className="gg-set-row-title">Фон верхней панели</span>
+            <span className="gg-set-row-title">{t("settings.customization.menubarBg.title")}</span>
             <span className="gg-set-row-desc">
-              Выкл. (Apple) — прозрачная панель как в macOS 27 Golden Gate; вкл. (GGShell) — фирменный фон Liquid Glass.
+              {t("settings.customization.menubarBg.desc")}
             </span>
           </div>
 
@@ -21,14 +23,14 @@ export function CustomizationPane() {
             <span
               className={`gg-branded-switch-side ${!store.showMenuBarBackground ? "is-active" : ""}`.trim()}
               data-testid="menubar-bg-apple-logo"
-              title="Стиль Apple (macOS 27 Golden Gate — без фона)"
+              title={t("settings.customization.menubarBg.appleTitle")}
               aria-hidden="true"
             >
               <AppleLogoSlot size={16} />
             </span>
 
             <PillSwitch
-              label="Фон верхней панели"
+              label={t("settings.customization.menubarBg.title")}
               testId="customization-menubar-bg-switch"
               checked={store.showMenuBarBackground}
               onChange={(next) => void store.persistShellPatch({ showMenuBarBackground: next })}
@@ -37,7 +39,7 @@ export function CustomizationPane() {
             <span
               className={`gg-branded-switch-side ${store.showMenuBarBackground ? "is-active" : ""}`.trim()}
               data-testid="menubar-bg-app-logo"
-              title="Стиль GGShell (с фоном верхней панели)"
+              title={t("settings.customization.menubarBg.ggshellTitle")}
               aria-hidden="true"
             >
               <GgshellAppLogoIcon size={18} />
@@ -47,9 +49,9 @@ export function CustomizationPane() {
 
         <div className="gg-set-row">
           <div className="gg-set-row-copy">
-            <span className="gg-set-row-title">Логотип верхней панели</span>
+            <span className="gg-set-row-title">{t("settings.customization.menubarLogo.title")}</span>
             <span className="gg-set-row-desc">
-              Выкл. (Apple) — классический логотип Apple; вкл. — минималистичный фирменный значок Golden Gate.
+              {t("settings.customization.menubarLogo.desc")}
             </span>
           </div>
 
@@ -57,14 +59,14 @@ export function CustomizationPane() {
             <span
               className={`gg-branded-switch-side ${!store.useCustomMenuBarLogo ? "is-active" : ""}`.trim()}
               data-testid="menubar-logo-apple"
-              title="Логотип Apple"
+              title={t("settings.customization.menubarLogo.appleTitle")}
               aria-hidden="true"
             >
               <AppleLogoSlot size={16} />
             </span>
 
             <PillSwitch
-              label="Логотип верхней панели"
+              label={t("settings.customization.menubarLogo.title")}
               testId="customization-menubar-logo-switch"
               checked={store.useCustomMenuBarLogo}
               onChange={(next) => void store.persistShellPatch({ useCustomMenuBarLogo: next })}
@@ -73,10 +75,46 @@ export function CustomizationPane() {
             <span
               className={`gg-branded-switch-side ${store.useCustomMenuBarLogo ? "is-active" : ""}`.trim()}
               data-testid="menubar-logo-custom"
-              title="Минималистичный значок Golden Gate"
+              title={t("settings.customization.menubarLogo.customTitle")}
               aria-hidden="true"
             >
               <CustomMenuBarLogo size={16} />
+            </span>
+          </div>
+        </div>
+
+        <div className="gg-set-row">
+          <div className="gg-set-row-copy">
+            <span className="gg-set-row-title">{t("settings.customization.menubarHoverPill.title")}</span>
+            <span className="gg-set-row-desc">
+              {t("settings.customization.menubarHoverPill.desc")}
+            </span>
+          </div>
+
+          <div className="gg-branded-switch-wrap">
+            <span
+              className={`gg-branded-switch-side ${!store.showMenuBarHoverPill ? "is-active" : ""}`.trim()}
+              data-testid="menubar-hover-pill-apple-logo"
+              title={t("settings.customization.menubarHoverPill.appleTitle")}
+              aria-hidden="true"
+            >
+              <AppleLogoSlot size={16} />
+            </span>
+
+            <PillSwitch
+              label={t("settings.customization.menubarHoverPill.title")}
+              testId="customization-menubar-hover-pill-switch"
+              checked={store.showMenuBarHoverPill}
+              onChange={(next) => void store.persistShellPatch({ showMenuBarHoverPill: next })}
+            />
+
+            <span
+              className={`gg-branded-switch-side ${store.showMenuBarHoverPill ? "is-active" : ""}`.trim()}
+              data-testid="menubar-hover-pill-app-logo"
+              title={t("settings.customization.menubarHoverPill.ggshellTitle")}
+              aria-hidden="true"
+            >
+              <GgshellAppLogoIcon size={18} />
             </span>
           </div>
         </div>

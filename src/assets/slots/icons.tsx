@@ -18,7 +18,7 @@ export function AppleLogoSlot({ size = 16, ...rest }: IconProps) {
       data-logo-variant="apple"
       {...rest}
     >
-      <g transform="translate(-1.2 0.3)">
+      <g transform="translate(-1.38 0.3)">
         <path
           d="M9.55 4.45C10.35 4.45 11.45 3.65 11.9 2.65C12.22 1.95 12.18 1.25 12.08 1C11.15 1.05 10.15 1.72 9.6 2.55C9.22 3.12 8.95 3.88 9.05 4.42C9.2 4.45 9.38 4.45 9.55 4.45Z"
           fill="currentColor"

@@ -102,15 +102,25 @@
   border-radius: 0 0 4px 0;
   z-index: -1;
   background: transparent;
-  transition: background 0.08s ease;
+  box-shadow: none;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  transition: background 0.1s ease, box-shadow 0.1s ease;
 }
 
-.gg-mb-desktop-corner:hover::before {
+.gg-mb-strip.has-hover-pill .gg-mb-desktop-corner:hover::before {
   background: var(--gg-mb-hover, rgba(255, 255, 255, 0.16));
+  box-shadow: var(--gg-mb-hover-shadow, none);
+  backdrop-filter: var(--gg-mb-pill-backdrop, none);
+  -webkit-backdrop-filter: var(--gg-mb-pill-backdrop, none);
 }
 
-.gg-mb-desktop-corner:active::before {
+.gg-mb-strip .gg-mb-desktop-corner:active::before,
+.gg-mb-strip.has-hover-pill .gg-mb-desktop-corner:active::before {
   background: var(--gg-mb-active, rgba(255, 255, 255, 0.25));
+  box-shadow: var(--gg-mb-active-shadow, none);
+  backdrop-filter: var(--gg-mb-pill-backdrop, none);
+  -webkit-backdrop-filter: var(--gg-mb-pill-backdrop, none);
 }
 
 .gg-mb-right {
@@ -140,6 +150,7 @@
   border-radius: 999px;
   display: inline-flex;
   align-items: center;
+  justify-content: center;
   gap: 4px;
   cursor: default;
   white-space: nowrap;
@@ -157,7 +168,10 @@
   border-radius: 999px;
   z-index: -1;
   background: transparent;
-  transition: background 0.08s ease;
+  box-shadow: none;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  transition: background 0.1s ease, box-shadow 0.1s ease;
 }
 
 .gg-mb-btn.is-reordering {
@@ -187,7 +201,7 @@
 }
 
 .gg-mb-btn.is-emblem {
-  padding: 0 10px 0 7px;
+  padding: 0 10px;
 }
 
 .gg-mb-btn.is-app-title {
@@ -218,12 +232,19 @@
   flex-shrink: 0;
 }
 
-.gg-mb-btn:hover::before {
+.gg-mb-strip.has-hover-pill .gg-mb-btn:hover::before {
   background: var(--gg-mb-hover, rgba(255, 255, 255, 0.16));
+  box-shadow: var(--gg-mb-hover-shadow, none);
+  backdrop-filter: var(--gg-mb-pill-backdrop, none);
+  -webkit-backdrop-filter: var(--gg-mb-pill-backdrop, none);
 }
 
-.gg-mb-btn.is-open::before {
+.gg-mb-strip .gg-mb-btn.is-open::before,
+.gg-mb-strip.has-hover-pill .gg-mb-btn.is-open::before {
   background: var(--gg-mb-active, rgba(255, 255, 255, 0.25));
+  box-shadow: var(--gg-mb-active-shadow, none);
+  backdrop-filter: var(--gg-mb-pill-backdrop, none);
+  -webkit-backdrop-filter: var(--gg-mb-pill-backdrop, none);
 }
 
 .gg-mb-battery-pct {
@@ -752,6 +773,7 @@
 }
 
 .gg-traffic-dot {
+  position: relative;
   width: 24px;
   height: 24px;
   border: none;
@@ -765,18 +787,60 @@
 
 .gg-traffic-dot::before {
   content: "";
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
   width: 12px;
   height: 12px;
   border-radius: 999px;
   border: 0.5px solid rgba(0, 0, 0, 0.16);
+  box-sizing: border-box;
+  transition: background 0.1s ease;
+}
+
+.gg-traffic-dot.is-close {
+  color: rgba(77, 0, 0, 0.78);
 }
 
 .gg-traffic-dot.is-close::before {
   background: #ff5f57;
 }
 
+.gg-traffic-dot.is-close:active {
+  color: rgba(45, 0, 0, 0.92);
+}
+
+.gg-traffic-dot.is-close:active::before {
+  background: #e0443e;
+}
+
+.gg-traffic-dot.is-minimize {
+  color: rgba(115, 62, 0, 0.84);
+}
+
 .gg-traffic-dot.is-minimize::before {
   background: #febc2e;
+}
+
+.gg-traffic-dot.is-minimize:active {
+  color: rgba(82, 40, 0, 0.94);
+}
+
+.gg-traffic-dot.is-minimize:active::before {
+  background: #dea123;
+}
+
+.gg-traffic-dot.is-zoom {
+  color: rgba(0, 77, 0, 0.82);
+}
+
+.gg-traffic-dot.is-zoom::before {
+  background: #28c840;
+}
+
+.gg-traffic-dot.is-zoom:active::before {
+  background: #1aab29;
 }
 
 .gg-traffic-dot.is-disabled {
@@ -785,6 +849,27 @@
 
 .gg-traffic-dot.is-disabled::before {
   background: rgba(128, 138, 158, 0.28);
+}
+
+.gg-traffic-glyph {
+  position: relative;
+  z-index: 1;
+  width: 8px;
+  height: 8px;
+  display: block;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.1s ease;
+}
+
+.gg-mac-traffic:hover .gg-traffic-dot:not(.is-disabled) .gg-traffic-glyph,
+.gg-mac-traffic:focus-within .gg-traffic-dot:not(.is-disabled) .gg-traffic-glyph {
+  opacity: 1;
+}
+
+.gg-reduced-motion .gg-traffic-dot::before,
+.gg-reduced-motion .gg-traffic-glyph {
+  transition: none;
 }
 
 .gg-mac-title {

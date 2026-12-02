@@ -5,6 +5,7 @@ import type { ResolvedTheme } from "../design/glass.tokens";
 import { formatShortcutGlyphs } from "../design/menubar.tokens";
 import { MOTION_TIMINGS } from "../design/motion.tokens";
 import { getNativeBridge } from "../shared/ipc/bridge";
+import { useI18n } from "../shared/i18n";
 import { LiquidGlassSurface, type LiquidGlassBackdropMode } from "../shared/ui/LiquidGlassSurface";
 import type { ScreenBackdropSnapshot } from "../shared/ipc/types";
 import {
@@ -57,6 +58,7 @@ export function MacMenuPanel({
   onPanelRectsChange,
 }: MacMenuPanelProps) {
   const bridge = useMemo(() => getNativeBridge(), []);
+  const { t } = useI18n();
   const primaryRef = useRef<HTMLDivElement | null>(null);
   const submenuRef = useRef<HTMLDivElement | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
@@ -502,7 +504,7 @@ export function MacMenuPanel({
               if (item.kind === "search-header") {
                 return (
                   <div key={item.id} className="gg-menu-search-header">
-                    <span className="gg-menu-search-label">Search</span>
+                    <span className="gg-menu-search-label">{t("menubar.search.label")}</span>
                     <div className="gg-menu-search-input-wrap">
                       <Search size={12} strokeWidth={2.2} style={{ opacity: 0.65, flexShrink: 0 }} />
                       <input
@@ -513,9 +515,9 @@ export function MacMenuPanel({
                           setHelpQuery(e.target.value);
                           setHelpCursor(0);
                         }}
-                        placeholder="Search menu commands..."
+                        placeholder={t("menubar.search.placeholder")}
                         className="gg-menu-search-input"
-                        aria-label="Search menu items"
+                        aria-label={t("menubar.search.aria")}
                       />
                     </div>
                   </div>
@@ -562,7 +564,7 @@ export function MacMenuPanel({
                 {helpMatches.length === 0 ? (
                   <div className="gg-menu-row is-disabled">
                     <span className="gg-menu-glyph-col" />
-                    <span className="gg-menu-label">No matching menu items</span>
+                    <span className="gg-menu-label">{t("menubar.search.empty")}</span>
                   </div>
                 ) : (
                   helpMatches.map((m, idx) => (

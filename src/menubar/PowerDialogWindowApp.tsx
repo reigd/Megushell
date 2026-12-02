@@ -21,6 +21,7 @@ export function PowerDialogWindowApp() {
 
     let alive = true;
     let unlisten: (() => void) | null = null;
+    let unlistenSettings: (() => void) | null = null;
     void bridge
       .getPendingPowerDialog()
       .then((p) => {
@@ -40,9 +41,19 @@ export function PowerDialogWindowApp() {
         else unlisten = fn;
       });
 
+    void bridge
+      .onShellSettingsChanged((next) => {
+        if (alive) useAppearanceStore.getState().applyShellSettings(next);
+      })
+      .then((fn) => {
+        if (!alive) fn();
+        else unlistenSettings = fn;
+      });
+
     return () => {
       alive = false;
       if (unlisten) unlisten();
+      if (unlistenSettings) unlistenSettings();
     };
   }, [bridge]);
 

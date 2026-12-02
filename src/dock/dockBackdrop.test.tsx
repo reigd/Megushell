@@ -14,7 +14,7 @@ vi.hoisted(() => {
 import type { DockSettingsState } from "../shared/ipc/types";
 import * as bridgeModule from "../shared/ipc/bridge";
 import { createMockNativeBridge } from "../shared/ipc/mockNative";
-import { DockBar } from "./DockBar";
+import { DockBar, syncAttentionBounceQueue } from "./DockBar";
 import { DockWindowApp } from "./DockWindowApp";
 import type { DockRenderEntry } from "./dockTypes";
 
@@ -958,14 +958,36 @@ describe("DockBar backdrop mode", () => {
     const expandedDuringExternal = backing.getBoundingClientRect().width;
     expect(expandedDuringExternal).toBeGreaterThan(restCapsules.four.width + 60);
 
-    // Leave cancels cleanly and shrinks back
+    // Live dragged icon preview is visible inside the Dock gap BEFORE LMB release (drop)
+    const previewBeforeRelease = container.querySelector(
+      '[data-testid="dock-external-drop-preview"]'
+    ) as HTMLElement | null;
+    expect(previewBeforeRelease).toBeTruthy();
+    expect(Number(previewBeforeRelease?.style.opacity ?? 0)).toBeGreaterThan(0.8);
+    const initialTransform = previewBeforeRelease?.style.transform ?? "";
+    expect(initialTransform).toContain("translate3d(");
+
+    // Moving cursor across pinned icons slides the preview icon smoothly while keeping it visible
+    await act(async () => {
+      nativeDropHandler?.({
+        phase: "over",
+        x: 360,
+        y: 840,
+        paths: [],
+      });
+      flushFrames(25);
+    });
+    expect(previewBeforeRelease?.style.transform).not.toBe(initialTransform);
+
+    // Leave cancels cleanly, unmounts preview, and shrinks capsule back
     await act(async () => {
       nativeDropHandler?.({ phase: "leave", x: 0, y: 0, paths: [] });
       flushFrames(30);
     });
+    expect(container.querySelector('[data-testid="dock-external-drop-preview"]')).toBeNull();
     expect(backing.getBoundingClientRect().width).toBeCloseTo(restCapsules.four.width, 0);
 
-    // Enter -> Over -> Drop pins app without launching or calling onDropFiles
+    // Enter -> Over -> Drop shows preview before drop, unmounts preview cleanly on drop, and pins app
     await act(async () => {
       nativeDropHandler?.({
         phase: "enter",
@@ -976,6 +998,10 @@ describe("DockBar backdrop mode", () => {
       await Promise.resolve();
       await Promise.resolve();
       flushFrames(20);
+    });
+    expect(container.querySelector('[data-testid="dock-external-drop-preview"]')).toBeTruthy();
+
+    await act(async () => {
       nativeDropHandler?.({
         phase: "drop",
         x: 240,
@@ -985,6 +1011,7 @@ describe("DockBar backdrop mode", () => {
       await Promise.resolve();
       await Promise.resolve();
     });
+    expect(container.querySelector('[data-testid="dock-external-drop-preview"]')).toBeNull();
     expect(onPinExternalApps).toHaveBeenCalledTimes(1);
     expect(onDropFiles).not.toHaveBeenCalled();
     expect(onClickSlot).not.toHaveBeenCalled();
@@ -1518,5 +1545,45 @@ describe("DockBar backdrop mode", () => {
 
     spyBridge.mockRestore();
     vi.useRealTimers();
+  });
+
+  it("queues a finite attention bounce burst per flash rising edge and clears immediately when dismissed", () => {
+    const state = {
+      wasFlashing: false,
+      flashHopsRemaining: 0,
+      hopping: false,
+      nextHopAt: 9999,
+    };
+
+    // 1. Idle -> flashing queues exactly `count` (2) hops and schedules the first immediately
+    syncAttentionBounceQueue(state, true, 1000, 2);
+    expect(state.wasFlashing).toBe(true);
+    expect(state.flashHopsRemaining).toBe(2);
+    expect(state.nextHopAt).toBe(1000);
+
+    // 2. Staying flashing while hops are consumed must NOT re-queue indefinitely
+    state.flashHopsRemaining = 1;
+    state.hopping = true;
+    state.nextHopAt = 1840;
+    syncAttentionBounceQueue(state, true, 1500, 2);
+    expect(state.flashHopsRemaining).toBe(1);
+    expect(state.nextHopAt).toBe(1840);
+
+    state.flashHopsRemaining = 0;
+    state.hopping = false;
+    syncAttentionBounceQueue(state, true, 2600, 2);
+    expect(state.flashHopsRemaining).toBe(0);
+
+    // 3. Clearing flash cancels any remaining hops and rearms for the next distinct flash
+    syncAttentionBounceQueue(state, true, 3000, 2);
+    state.flashHopsRemaining = 2;
+    syncAttentionBounceQueue(state, false, 3100, 2);
+    expect(state.wasFlashing).toBe(false);
+    expect(state.flashHopsRemaining).toBe(0);
+
+    syncAttentionBounceQueue(state, true, 4200, 2);
+    expect(state.wasFlashing).toBe(true);
+    expect(state.flashHopsRemaining).toBe(2);
+    expect(state.nextHopAt).toBe(4200);
   });
 });

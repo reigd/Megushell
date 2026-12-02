@@ -44,6 +44,7 @@ export const MOTION_TIMINGS = {
   dockAttentionBounce: {
     hopHeightPx: 14,
     hopDurationMs: 620,
+    pauseBetweenHopsMs: 220,
     count: 2,
   },
   dockRemovePoof: {

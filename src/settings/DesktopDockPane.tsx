@@ -1,12 +1,13 @@
 import { useEffect, useMemo, useState } from "react";
+import { useI18n, type MessageKey } from "../shared/i18n";
 import { getNativeBridge } from "../shared/ipc/bridge";
 import type { DockPersistedConfig, DockPosition, DockSettingsState } from "../shared/ipc/types";
 import { PillSwitch } from "./AppearancePane";
 
-const POSITIONS: Array<{ id: DockPosition; label: string }> = [
-  { id: "left", label: "Left" },
-  { id: "bottom", label: "Bottom" },
-  { id: "right", label: "Right" },
+const POSITIONS: Array<{ id: DockPosition; labelKey: MessageKey }> = [
+  { id: "left", labelKey: "settings.dock.position.left" },
+  { id: "bottom", labelKey: "settings.dock.position.bottom" },
+  { id: "right", labelKey: "settings.dock.position.right" },
 ];
 
 export function DesktopDockPane({
@@ -17,6 +18,7 @@ export function DesktopDockPane({
   onSaveExternalConfig?: (next: DockPersistedConfig) => void;
 }) {
   const bridge = useMemo(() => getNativeBridge(), []);
+  const { t } = useI18n();
   const [localConfig, setLocalConfig] = useState<DockPersistedConfig | null>(null);
   const [autostart, setAutostart] = useState(false);
   const [autostartBusy, setAutostartBusy] = useState(false);
@@ -68,7 +70,7 @@ export function DesktopDockPane({
       <div className="gg-set-pane-stack">
         <div className="gg-set-group">
           <div className="gg-set-row">
-            <span className="gg-set-row-desc">Loading Dock configuration...</span>
+            <span className="gg-set-row-desc">{t("settings.dock.loading")}</span>
           </div>
         </div>
       </div>
@@ -94,13 +96,13 @@ export function DesktopDockPane({
 
   return (
     <div className="gg-set-pane-stack">
-      <div className="gg-set-section-label">System Startup</div>
+      <div className="gg-set-section-label">{t("settings.dock.section.startup")}</div>
       <div className="gg-set-group">
         <div className="gg-set-row">
           <div className="gg-set-row-copy">
-            <span className="gg-set-row-title">Запуск вместе с виндовс</span>
+            <span className="gg-set-row-title">{t("settings.dock.autostart.title")}</span>
             <span className="gg-set-row-desc">
-              Автоматически запускать GGShell при входе в Windows.
+              {t("settings.dock.autostart.desc")}
             </span>
             {autostartError && (
               <span
@@ -113,7 +115,7 @@ export function DesktopDockPane({
             )}
           </div>
           <PillSwitch
-            label="Запуск вместе с виндовс"
+            label={t("settings.dock.autostart.title")}
             testId="shell-autostart-switch"
             checked={autostart}
             disabled={autostartBusy}
@@ -127,7 +129,7 @@ export function DesktopDockPane({
                   const msg =
                     typeof err === "object" && err !== null && "message" in err
                       ? String((err as { message: unknown }).message)
-                      : "Не удалось обновить автозапуск Windows.";
+                      : t("settings.dock.autostart.errorFallback");
                   setAutostartError(msg);
                 })
                 .finally(() => setAutostartBusy(false));
@@ -136,13 +138,13 @@ export function DesktopDockPane({
         </div>
       </div>
 
-      <div className="gg-set-section-label">Dock Size &amp; Magnification</div>
+      <div className="gg-set-section-label">{t("settings.dock.section.size")}</div>
       <div className="gg-set-group">
         <div className="gg-set-row-col">
           <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline" }}>
-            <span className="gg-set-row-title">Size</span>
+            <span className="gg-set-row-title">{t("settings.dock.size.title")}</span>
             <span className="gg-set-row-desc" style={{ fontWeight: 600 }}>
-              {Math.round(s.iconSize)} px
+              {t("settings.dock.size.unit", { px: Math.round(s.iconSize) })}
             </span>
           </div>
           <input
@@ -150,26 +152,26 @@ export function DesktopDockPane({
             min={32}
             max={128}
             value={Math.round(s.iconSize)}
-            aria-label="Dock icon size"
+            aria-label={t("settings.dock.size.aria")}
             className="gg-apple-range"
             onChange={(e) => updateDockSettings({ iconSize: Number(e.target.value) })}
           />
           <div className="gg-slider-notches">
-            <span>Smaller (32px)</span>
-            <span>Default (64px)</span>
-            <span>Larger (128px)</span>
+            <span>{t("settings.dock.size.smaller")}</span>
+            <span>{t("settings.dock.size.default")}</span>
+            <span>{t("settings.dock.size.larger")}</span>
           </div>
         </div>
 
         <div className="gg-set-row">
           <div className="gg-set-row-copy">
-            <span className="gg-set-row-title">Magnification</span>
+            <span className="gg-set-row-title">{t("settings.dock.magnification.title")}</span>
             <span className="gg-set-row-desc">
-              Smoothly enlarge Dock icons as the pointer sweeps across them.
+              {t("settings.dock.magnification.desc")}
             </span>
           </div>
           <PillSwitch
-            label="Dock magnification"
+            label={t("settings.dock.magnification.aria")}
             checked={s.magnificationEnabled}
             onChange={(next) => updateDockSettings({ magnificationEnabled: next })}
           />
@@ -177,9 +179,9 @@ export function DesktopDockPane({
 
         <div className="gg-set-row-col" style={{ opacity: s.magnificationEnabled ? 1 : 0.48 }}>
           <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline" }}>
-            <span className="gg-set-row-title">Magnified Size</span>
+            <span className="gg-set-row-title">{t("settings.dock.magnifiedSize.title")}</span>
             <span className="gg-set-row-desc" style={{ fontWeight: 600 }}>
-              {Math.round(s.magnifiedSize)} px
+              {t("settings.dock.size.unit", { px: Math.round(s.magnifiedSize) })}
             </span>
           </div>
           <input
@@ -188,23 +190,23 @@ export function DesktopDockPane({
             max={128}
             disabled={!s.magnificationEnabled}
             value={Math.round(s.magnifiedSize)}
-            aria-label="Dock magnified icon size"
+            aria-label={t("settings.dock.magnifiedSize.aria")}
             className="gg-apple-range"
             onChange={(e) => updateDockSettings({ magnifiedSize: Number(e.target.value) })}
           />
         </div>
       </div>
 
-      <div className="gg-set-section-label">Behavior &amp; Placement</div>
+      <div className="gg-set-section-label">{t("settings.dock.section.behavior")}</div>
       <div className="gg-set-group">
         <div className="gg-set-row">
           <div className="gg-set-row-copy">
-            <span className="gg-set-row-title">Position on screen</span>
+            <span className="gg-set-row-title">{t("settings.dock.position.title")}</span>
             <span className="gg-set-row-desc">
-              Reserve screen edge and anchor the Dock capsule.
+              {t("settings.dock.position.desc")}
             </span>
           </div>
-          <div className="gg-segmented" role="radiogroup" aria-label="Dock position on screen">
+          <div className="gg-segmented" role="radiogroup" aria-label={t("settings.dock.position.aria")}>
             {POSITIONS.map((pos) => (
               <button
                 key={pos.id}
@@ -214,7 +216,7 @@ export function DesktopDockPane({
                 className={`gg-seg-btn ${s.position === pos.id ? "is-active" : ""}`.trim()}
                 onClick={() => updateDockSettings({ position: pos.id })}
               >
-                {pos.label}
+                {t(pos.labelKey)}
               </button>
             ))}
           </div>
@@ -222,23 +224,23 @@ export function DesktopDockPane({
 
         <div className="gg-set-row">
           <div className="gg-set-row-copy">
-            <span className="gg-set-row-title">Minimize windows using</span>
+            <span className="gg-set-row-title">{t("settings.dock.minimize.title")}</span>
             <span className="gg-set-row-desc">
-              Direct hardware scale animation without window distortion.
+              {t("settings.dock.minimize.desc")}
             </span>
           </div>
-          <span className="gg-status-pill is-muted">Scale effect</span>
+          <span className="gg-status-pill is-muted">{t("settings.dock.minimize.pill")}</span>
         </div>
 
         <div className="gg-set-row">
           <div className="gg-set-row-copy">
-            <span className="gg-set-row-title">Animate opening applications</span>
+            <span className="gg-set-row-title">{t("settings.dock.animateOpening.title")}</span>
             <span className="gg-set-row-desc">
-              Play spring bounce until a newly launched application window opens.
+              {t("settings.dock.animateOpening.desc")}
             </span>
           </div>
           <PillSwitch
-            label="Animate opening applications"
+            label={t("settings.dock.animateOpening.title")}
             checked={s.animateOpeningApplications}
             onChange={(next) => updateDockSettings({ animateOpeningApplications: next })}
           />
@@ -246,13 +248,13 @@ export function DesktopDockPane({
 
         <div className="gg-set-row">
           <div className="gg-set-row-copy">
-            <span className="gg-set-row-title">Automatically hide and show the Dock</span>
+            <span className="gg-set-row-title">{t("settings.dock.autoHide.title")}</span>
             <span className="gg-set-row-desc">
-              Free maximized window work area and slide in when reaching the screen edge.
+              {t("settings.dock.autoHide.desc")}
             </span>
           </div>
           <PillSwitch
-            label="Automatically hide and show the Dock"
+            label={t("settings.dock.autoHide.title")}
             checked={s.autoHide}
             onChange={(next) => updateDockSettings({ autoHide: next })}
           />
@@ -260,13 +262,13 @@ export function DesktopDockPane({
 
         <div className="gg-set-row">
           <div className="gg-set-row-copy">
-            <span className="gg-set-row-title">Show indicators for open applications</span>
+            <span className="gg-set-row-title">{t("settings.dock.indicators.title")}</span>
             <span className="gg-set-row-desc">
-              Display luminous running dots below active or minimized apps.
+              {t("settings.dock.indicators.desc")}
             </span>
           </div>
           <PillSwitch
-            label="Show indicators for open applications"
+            label={t("settings.dock.indicators.title")}
             checked={s.showIndicators}
             onChange={(next) => updateDockSettings({ showIndicators: next })}
           />
@@ -274,13 +276,13 @@ export function DesktopDockPane({
 
         <div className="gg-set-row">
           <div className="gg-set-row-copy">
-            <span className="gg-set-row-title">Show suggested and recent apps in Dock</span>
+            <span className="gg-set-row-title">{t("settings.dock.recent.title")}</span>
             <span className="gg-set-row-desc">
-              Keep recently closed unpinned apps between the two Dock dividers.
+              {t("settings.dock.recent.desc")}
             </span>
           </div>
           <PillSwitch
-            label="Show suggested and recent apps in Dock"
+            label={t("settings.dock.recent.title")}
             checked={s.showSuggestedAndRecentApps}
             onChange={(next) => updateDockSettings({ showSuggestedAndRecentApps: next })}
           />

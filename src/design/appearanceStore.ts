@@ -1,12 +1,19 @@
 import { create } from "zustand";
 import { getNativeBridge } from "../shared/ipc/bridge";
 import {
+  DEFAULT_APP_LANGUAGE,
   DEFAULT_STATUS_ITEM_ORDER,
+  type AppLanguage,
   type MovableStatusItemId,
   type ShellSettings,
 } from "../shared/ipc/types";
 import { clampUnit, type ResolvedTheme, type ThemePreference } from "./glass.tokens";
 import type { MenuBarAutohideMode } from "./menubar.tokens";
+
+export function normalizeAppLanguage(raw?: unknown): AppLanguage {
+  if (raw === "uk" || raw === "ru" || raw === "en") return raw;
+  return DEFAULT_APP_LANGUAGE;
+}
 
 const VALID_STATUS_SET = new Set<MovableStatusItemId>(DEFAULT_STATUS_ITEM_ORDER);
 
@@ -35,6 +42,7 @@ export interface AppearanceState {
   reduceMotion: boolean;
   showMenuBarBackground: boolean;
   useCustomMenuBarLogo: boolean;
+  showMenuBarHoverPill: boolean;
   menuBarAutohide: MenuBarAutohideMode;
   showClockSeconds: boolean;
   clockUse24h: boolean;
@@ -53,6 +61,7 @@ export interface AppearanceState {
   showControlCenter: boolean;
   statusItemOrder: MovableStatusItemId[];
   wallpaperId: string;
+  language: AppLanguage;
   dockIconSize: number;
   dockMagnification: boolean;
   accentHex: string;
@@ -65,6 +74,7 @@ export interface AppearanceState {
   setReduceMotion: (enabled: boolean) => void;
   setShowMenuBarBackground: (enabled: boolean) => void;
   setUseCustomMenuBarLogo: (enabled: boolean) => void;
+  setShowMenuBarHoverPill: (enabled: boolean) => void;
   setMenuBarAutohide: (mode: MenuBarAutohideMode) => void;
   setShowClockSeconds: (enabled: boolean) => void;
   setClockUse24h: (enabled: boolean) => void;
@@ -83,6 +93,7 @@ export interface AppearanceState {
   setShowControlCenter: (enabled: boolean) => void;
   setStatusItemOrder: (order: MovableStatusItemId[]) => void;
   setWallpaperId: (id: string) => void;
+  setLanguage: (language: AppLanguage) => void;
   setDockIconSize: (px: number) => void;
   setDockMagnification: (enabled: boolean) => void;
   toShellSettingsDto: () => ShellSettings;
@@ -107,6 +118,7 @@ function extractShellSettings(s: AppearanceState): ShellSettings {
     reduceMotion: s.reduceMotion,
     showMenuBarBackground: s.showMenuBarBackground,
     useCustomMenuBarLogo: s.useCustomMenuBarLogo,
+    showMenuBarHoverPill: s.showMenuBarHoverPill,
     menuBarAutohide: s.menuBarAutohide,
     showClockSeconds: s.showClockSeconds,
     clockUse24h: s.clockUse24h,
@@ -125,6 +137,7 @@ function extractShellSettings(s: AppearanceState): ShellSettings {
     showControlCenter: s.showControlCenter,
     statusItemOrder: normalizeStatusOrder(s.statusItemOrder),
     wallpaperId: s.wallpaperId,
+    language: normalizeAppLanguage(s.language),
   };
 }
 
@@ -138,6 +151,7 @@ export const useAppearanceStore = create<AppearanceState>((set, get) => ({
   reduceMotion: false,
   showMenuBarBackground: false,
   useCustomMenuBarLogo: false,
+  showMenuBarHoverPill: false,
   menuBarAutohide: "fullscreen",
   showClockSeconds: false,
   clockUse24h: false,
@@ -156,6 +170,7 @@ export const useAppearanceStore = create<AppearanceState>((set, get) => ({
   showControlCenter: true,
   statusItemOrder: [...DEFAULT_STATUS_ITEM_ORDER],
   wallpaperId: "golden-gate-sunlit",
+  language: DEFAULT_APP_LANGUAGE,
   dockIconSize: 56,
   dockMagnification: false,
   accentHex: "#0a84ff",
@@ -168,6 +183,7 @@ export const useAppearanceStore = create<AppearanceState>((set, get) => ({
   setReduceMotion: (reduceMotion) => set({ reduceMotion }),
   setShowMenuBarBackground: (showMenuBarBackground) => set({ showMenuBarBackground }),
   setUseCustomMenuBarLogo: (useCustomMenuBarLogo) => set({ useCustomMenuBarLogo }),
+  setShowMenuBarHoverPill: (showMenuBarHoverPill) => set({ showMenuBarHoverPill }),
   setMenuBarAutohide: (menuBarAutohide) => set({ menuBarAutohide }),
   setShowClockSeconds: (showClockSeconds) => set({ showClockSeconds }),
   setClockUse24h: (clockUse24h) => set({ clockUse24h }),
@@ -186,6 +202,7 @@ export const useAppearanceStore = create<AppearanceState>((set, get) => ({
   setShowControlCenter: (showControlCenter) => set({ showControlCenter }),
   setStatusItemOrder: (statusItemOrder) => set({ statusItemOrder: normalizeStatusOrder(statusItemOrder) }),
   setWallpaperId: (wallpaperId) => set({ wallpaperId }),
+  setLanguage: (language) => set({ language: normalizeAppLanguage(language) }),
   setDockIconSize: (px) => set({ dockIconSize: Math.max(16, Math.min(128, Math.round(px))) }),
   setDockMagnification: (dockMagnification) => set({ dockMagnification }),
 
@@ -199,6 +216,7 @@ export const useAppearanceStore = create<AppearanceState>((set, get) => ({
       reduceMotion: prev.systemReduceMotion || settings.reduceMotion,
       showMenuBarBackground: settings.showMenuBarBackground,
       useCustomMenuBarLogo: settings.useCustomMenuBarLogo ?? false,
+      showMenuBarHoverPill: settings.showMenuBarHoverPill ?? false,
       menuBarAutohide: settings.menuBarAutohide,
       showClockSeconds: settings.showClockSeconds,
       clockUse24h: settings.clockUse24h,
@@ -217,6 +235,7 @@ export const useAppearanceStore = create<AppearanceState>((set, get) => ({
       showControlCenter: settings.showControlCenter ?? true,
       statusItemOrder: normalizeStatusOrder(settings.statusItemOrder),
       wallpaperId: settings.wallpaperId || prev.wallpaperId,
+      language: normalizeAppLanguage(settings.language ?? prev.language),
     })),
 
   persistShellPatch: async (patch) => {
@@ -225,6 +244,7 @@ export const useAppearanceStore = create<AppearanceState>((set, get) => ({
       ...extractShellSettings(prev),
       ...patch,
       statusItemOrder: normalizeStatusOrder(patch.statusItemOrder ?? prev.statusItemOrder),
+      language: normalizeAppLanguage(patch.language ?? prev.language),
     };
     set({
       liquidGlass: clampUnit(nextDto.liquidGlass),
@@ -233,6 +253,7 @@ export const useAppearanceStore = create<AppearanceState>((set, get) => ({
       reduceMotion: nextDto.reduceMotion,
       showMenuBarBackground: nextDto.showMenuBarBackground,
       useCustomMenuBarLogo: nextDto.useCustomMenuBarLogo ?? false,
+      showMenuBarHoverPill: nextDto.showMenuBarHoverPill ?? false,
       menuBarAutohide: nextDto.menuBarAutohide,
       showClockSeconds: nextDto.showClockSeconds,
       clockUse24h: nextDto.clockUse24h,
@@ -251,6 +272,7 @@ export const useAppearanceStore = create<AppearanceState>((set, get) => ({
       showControlCenter: nextDto.showControlCenter ?? true,
       statusItemOrder: nextDto.statusItemOrder,
       wallpaperId: nextDto.wallpaperId,
+      language: nextDto.language,
     });
     try {
       const bridge = getNativeBridge();
@@ -282,6 +304,7 @@ export const useAppearanceStore = create<AppearanceState>((set, get) => ({
         reduceMotion: sys.reduceMotion || shell.reduceMotion,
         showMenuBarBackground: shell.showMenuBarBackground,
         useCustomMenuBarLogo: shell.useCustomMenuBarLogo ?? false,
+        showMenuBarHoverPill: shell.showMenuBarHoverPill ?? false,
         menuBarAutohide: shell.menuBarAutohide,
         showClockSeconds: shell.showClockSeconds,
         clockUse24h: shell.clockUse24h,
@@ -300,6 +323,7 @@ export const useAppearanceStore = create<AppearanceState>((set, get) => ({
         showControlCenter: shell.showControlCenter ?? true,
         statusItemOrder: normalizeStatusOrder(shell.statusItemOrder),
         wallpaperId: shell.wallpaperId || "golden-gate-sunlit",
+        language: normalizeAppLanguage(shell.language),
         syncedFromNative: true,
       });
     } catch {
@@ -335,6 +359,7 @@ if (typeof document !== "undefined") {
     const root = document.documentElement;
     root.classList.toggle("gg-reduced-motion", Boolean(s.reduceMotion));
     root.style.setProperty("--gg-text-scale", String(s.textScale));
+    root.lang = normalizeAppLanguage(s.language);
   };
   applyRootPrefs(useAppearanceStore.getState());
   useAppearanceStore.subscribe(applyRootPrefs);

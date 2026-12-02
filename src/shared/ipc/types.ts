@@ -254,7 +254,9 @@ export interface ResolvedDropApp {
   iconKey?: string;
 }
 
-export type SettingsPaneId = "appearance" | "dock" | "menubar" | "customization";
+export type SettingsPaneId = "appearance" | "dock" | "menubar" | "customization" | "language";
+export type AppLanguage = "en" | "uk" | "ru";
+export const DEFAULT_APP_LANGUAGE: AppLanguage = "en";
 export type PowerDialogKind = "restart" | "shutdown" | "logoff";
 export type WindowCommandKind =
   | "minimize"
@@ -327,6 +329,7 @@ export interface ShellSettings {
   reduceMotion: boolean;
   showMenuBarBackground: boolean;
   useCustomMenuBarLogo: boolean;
+  showMenuBarHoverPill: boolean;
   menuBarAutohide: MenuBarAutohideMode;
   showClockSeconds: boolean;
   clockUse24h: boolean;
@@ -345,6 +348,7 @@ export interface ShellSettings {
   showControlCenter: boolean;
   statusItemOrder: MovableStatusItemId[];
   wallpaperId: string;
+  language: AppLanguage;
 }
 
 export interface AudioDevice {

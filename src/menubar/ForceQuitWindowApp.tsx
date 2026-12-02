@@ -25,8 +25,24 @@ export function ForceQuitWindowApp() {
     void store.syncFromSystem();
     void refreshWindows();
     const timer = window.setInterval(() => void refreshWindows(), 1600);
-    return () => window.clearInterval(timer);
-  }, [refreshWindows]);
+
+    let alive = true;
+    let unlistenSettings: (() => void) | null = null;
+    void bridge
+      .onShellSettingsChanged((next) => {
+        if (alive) useAppearanceStore.getState().applyShellSettings(next);
+      })
+      .then((fn) => {
+        if (!alive) fn();
+        else unlistenSettings = fn;
+      });
+
+    return () => {
+      alive = false;
+      window.clearInterval(timer);
+      if (unlistenSettings) unlistenSettings();
+    };
+  }, [bridge, refreshWindows]);
 
   const handleClose = useCallback(() => {
     void bridge.closeAuxWindow("force-quit");

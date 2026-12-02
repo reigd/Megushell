@@ -38,7 +38,15 @@ import {
   WifiStatusIcon,
 } from "../assets/slots/icons";
 import { getNativeBridge } from "../shared/ipc/bridge";
+import {
+  getCalendarWeekdays,
+  getIntlLocale,
+  normalizeAppLanguage,
+  translate,
+  type MessageKey,
+} from "../shared/i18n";
 import type {
+  AppLanguage,
   DockLaunchTarget,
   DockPinRecord,
   MovableStatusItemId,
@@ -108,7 +116,6 @@ export interface MenuBarStatusPopoverProps {
   onDismiss?: () => void;
 }
 
-const WEEKDAYS = ["Su", "Mo", "Tu", "We", "Th", "Fr", "Sa"] as const;
 const SEGMENT_COUNT = 16;
 
 interface MacGlassSliderProps {
@@ -305,12 +312,12 @@ function buildCalendarCells(viewYear: number, viewMonth: number, today: Date) {
   return cells;
 }
 
-function formatRemainingDuration(seconds: number | null): string | null {
+function formatRemainingDuration(seconds: number | null, lang: AppLanguage): string | null {
   if (seconds === null || seconds <= 0) return null;
   const hrs = Math.floor(seconds / 3600);
   const mins = Math.floor((seconds % 3600) / 60);
-  if (hrs > 0) return `${hrs}h ${mins}m remaining`;
-  return `${mins}m remaining`;
+  if (hrs > 0) return translate(lang, "popover.battery.remainingHours", { hours: hrs, mins });
+  return translate(lang, "popover.battery.remainingMins", { mins });
 }
 
 function getUntransformedViewportRect(el: HTMLElement): {
@@ -405,6 +412,10 @@ export function MenuBarStatusPopover({
   onDismiss,
 }: MenuBarStatusPopoverProps) {
   const bridge = useMemo(() => getNativeBridge(), []);
+  const lang = normalizeAppLanguage(settings.language);
+  const intlLocale = getIntlLocale(lang);
+  const t = (key: MessageKey, params?: Record<string, string | number>) =>
+    translate(lang, key, params);
   const [now, setNow] = useState(() => new Date());
   const [calMonthOffset, setCalMonthOffset] = useState(0);
   const [spotQuery, setSpotQuery] = useState("");
@@ -469,8 +480,9 @@ export function MenuBarStatusPopover({
       menus,
       filterTab: "all",
       limit: 9,
+      language: lang,
     });
-  }, [hasSpotQuery, kind, menus, pinnedApps, recentItems, spotQuery, trackedWindows]);
+  }, [hasSpotQuery, kind, lang, menus, pinnedApps, recentItems, spotQuery, trackedWindows]);
 
   const executeSpotlightItem = (item: SpotlightResultItem) => {
     if (item.action.type === "copy-text") {
@@ -578,10 +590,15 @@ export function MenuBarStatusPopover({
 
   const effectiveVolPct = status.volumeMuted ? 0 : Math.round(status.volumeLevel * 100);
   const brightnessPct = Math.max(0, Math.min(100, status.brightnessPercent ?? 80));
-  const remainingText = formatRemainingDuration(status.batterySecondsRemaining);
+  const remainingText = formatRemainingDuration(status.batterySecondsRemaining, lang);
   const connectedBt = status.bluetoothDevices?.filter((d) => d.connected) ?? [];
   const nearbyMode = status.nearbyShareMode ?? 0;
-  const nearbySub = nearbyMode === 2 ? "Everyone" : nearbyMode === 1 ? "My Devices" : "Off";
+  const nearbySub =
+    nearbyMode === 2
+      ? t("popover.cc.nearbyEveryone")
+      : nearbyMode === 1
+        ? t("popover.cc.nearbyMyDevices")
+        : t("popover.cc.off");
   const inputSources =
     status.inputSources && status.inputSources.length > 0
       ? status.inputSources
@@ -738,12 +755,14 @@ export function MenuBarStatusPopover({
                 </span>
                 <span className="gg-cc-pill-copy">
                   <span className="gg-cc-pill-title">
-                    {status.networkKind === "ethernet" ? "Ethernet" : "Wi-Fi"}
+                    {status.networkKind === "ethernet"
+                      ? t("popover.cc.ethernet")
+                      : t("popover.cc.wifi")}
                   </span>
                   <span className="gg-cc-pill-sub">
                     {status.networkKind === "offline"
-                      ? "Offline"
-                      : status.networkName || "Connected"}
+                      ? t("popover.cc.offline")
+                      : status.networkName || t("popover.cc.connected")}
                   </span>
                 </span>
               </button>
@@ -764,7 +783,7 @@ export function MenuBarStatusPopover({
                 </div>
                 <div className="gg-cc-np-copy">
                   <span className="gg-cc-np-title">
-                    {status.media?.active ? status.media.title : "Not Playing"}
+                    {status.media?.active ? status.media.title : t("popover.cc.notPlaying")}
                   </span>
                   {status.media?.active && (status.media.artist || status.media.app) && (
                     <span className="gg-cc-np-sub">
@@ -776,7 +795,7 @@ export function MenuBarStatusPopover({
                   <button
                     type="button"
                     className="gg-cc-np-btn"
-                    aria-label="Previous track"
+                    aria-label={t("popover.cc.prevTrack")}
                     disabled={!status.media?.active}
                     onClick={() => onMediaControl?.("previous")}
                   >
@@ -785,7 +804,9 @@ export function MenuBarStatusPopover({
                   <button
                     type="button"
                     className="gg-cc-np-btn"
-                    aria-label={status.media?.playing ? "Pause" : "Play"}
+                    aria-label={
+                      status.media?.playing ? t("popover.cc.pause") : t("popover.cc.play")
+                    }
                     disabled={!status.media?.active}
                     onClick={() => onMediaControl?.("toggle")}
                   >
@@ -794,7 +815,7 @@ export function MenuBarStatusPopover({
                   <button
                     type="button"
                     className="gg-cc-np-btn"
-                    aria-label="Next track"
+                    aria-label={t("popover.cc.nextTrack")}
                     disabled={!status.media?.active}
                     onClick={() => onMediaControl?.("next")}
                   >
@@ -828,15 +849,15 @@ export function MenuBarStatusPopover({
                   <Bluetooth size={17} strokeWidth={2.2} />
                 </span>
                 <span className="gg-cc-pill-copy">
-                  <span className="gg-cc-pill-title">Bluetooth</span>
+                  <span className="gg-cc-pill-title">{t("popover.cc.bluetooth")}</span>
                   <span className="gg-cc-pill-sub">
                     {!(status.bluetoothAvailable ?? false)
-                      ? "Unavailable"
+                      ? t("popover.cc.unavailable")
                       : connectedBt.length > 0
                         ? connectedBt[0]?.name
                         : status.bluetoothEnabled
-                          ? "On"
-                          : "Off"}
+                          ? t("popover.cc.on")
+                          : t("popover.cc.off")}
                   </span>
                 </span>
               </button>
@@ -860,7 +881,7 @@ export function MenuBarStatusPopover({
                   <NearbyShareIcon size={18} />
                 </span>
                 <span className="gg-cc-pill-copy">
-                  <span className="gg-cc-pill-title">Nearby Share</span>
+                  <span className="gg-cc-pill-title">{t("popover.cc.nearbyShare")}</span>
                   <span className="gg-cc-pill-sub">{nearbySub}</span>
                 </span>
               </button>
@@ -878,8 +899,8 @@ export function MenuBarStatusPopover({
               <button
                 type="button"
                 className="gg-cc-circle-btn"
-                aria-label="Task View"
-                title="Task View"
+                aria-label={t("popover.cc.taskView")}
+                title={t("popover.cc.taskView")}
                 onClick={() => onOpenSystemAction("task-view")}
               >
                 <StageManagerIcon size={23} />
@@ -898,8 +919,8 @@ export function MenuBarStatusPopover({
               <button
                 type="button"
                 className="gg-cc-circle-btn"
-                aria-label="Screen Mirroring"
-                title="Screen Mirroring & Project"
+                aria-label={t("popover.cc.screenMirroring")}
+                title={t("popover.cc.screenMirroringTitle")}
                 onClick={() => onOpenSystemAction("screen-mirroring")}
               >
                 <ScreenMirroringIcon size={23} />
@@ -918,9 +939,11 @@ export function MenuBarStatusPopover({
               <button
                 type="button"
                 className={`gg-cc-circle-btn ${theme === "dark" ? "is-active" : ""}`.trim()}
-                aria-label="Dark Mode"
+                aria-label={t("popover.cc.darkMode")}
                 aria-pressed={theme === "dark"}
-                title={theme === "dark" ? "Dark Mode: On" : "Dark Mode: Off"}
+                title={
+                  theme === "dark" ? t("popover.cc.darkModeOn") : t("popover.cc.darkModeOff")
+                }
                 onClick={() =>
                   onUpdateShellSettings({
                     themePreference: theme === "dark" ? "light" : "dark",
@@ -943,8 +966,8 @@ export function MenuBarStatusPopover({
               <button
                 type="button"
                 className="gg-cc-circle-btn"
-                aria-label="Show Desktop"
-                title="Show Desktop"
+                aria-label={t("popover.cc.showDesktop")}
+                title={t("popover.cc.showDesktop")}
                 onClick={() => onOpenSystemAction("show-desktop")}
               >
                 <DesktopToggleIcon size={23} />
@@ -969,7 +992,7 @@ export function MenuBarStatusPopover({
                   <Moon size={16} fill="currentColor" strokeWidth={1.6} />
                 </span>
                 <span className="gg-cc-pill-copy">
-                  <span className="gg-cc-pill-title">Focus</span>
+                  <span className="gg-cc-pill-title">{t("popover.cc.focus")}</span>
                 </span>
               </button>
             </ControlCenterGlassTile>
@@ -985,14 +1008,14 @@ export function MenuBarStatusPopover({
             >
               <div className="gg-cc-slider-capsule">
                 <div className="gg-cc-slider-head">
-                  <span className="gg-cc-slider-title">Display</span>
+                  <span className="gg-cc-slider-title">{t("popover.cc.display")}</span>
                   {!status.brightnessSupported && (
                     <button
                       type="button"
                       className="gg-cc-slider-link"
                       onClick={() => onOpenSystemAction("display-settings")}
                     >
-                      Display Settings ›
+                      {t("popover.cc.displaySettingsArrow")}
                     </button>
                   )}
                 </div>
@@ -1000,7 +1023,7 @@ export function MenuBarStatusPopover({
                   <MacGlassSlider
                     variant="thin"
                     value={brightnessPct}
-                    ariaLabel="Display brightness"
+                    ariaLabel={t("popover.cc.displayBrightness")}
                     leftIcon={<Sun size={13} />}
                     rightIcon={<Sun size={17} />}
                     onChange={(pct) => onBrightnessChange?.(pct)}
@@ -1009,7 +1032,7 @@ export function MenuBarStatusPopover({
                   <button
                     type="button"
                     className="gg-cc-slider-fallback-hit"
-                    aria-label="Open Display Settings"
+                    aria-label={t("popover.cc.openDisplaySettings")}
                     onClick={() => onOpenSystemAction("display-settings")}
                   >
                     <Sun size={13} />
@@ -1033,13 +1056,13 @@ export function MenuBarStatusPopover({
             >
               <div className="gg-cc-slider-capsule">
                 <div className="gg-cc-slider-head">
-                  <span className="gg-cc-slider-title">Sound</span>
+                  <span className="gg-cc-slider-title">{t("popover.cc.sound")}</span>
                 </div>
                 <div className="gg-cc-sound-controls-row">
                   <MacGlassSlider
                     variant="thin"
                     value={effectiveVolPct}
-                    ariaLabel="Master output volume"
+                    ariaLabel={t("popover.cc.masterVolume")}
                     leftIcon={
                       status.volumeMuted || effectiveVolPct === 0 ? (
                         <VolumeX size={14} />
@@ -1047,7 +1070,9 @@ export function MenuBarStatusPopover({
                         <Volume1 size={14} />
                       )
                     }
-                    leftIconLabel={status.volumeMuted ? "Unmute audio" : "Mute audio"}
+                    leftIconLabel={
+                      status.volumeMuted ? t("popover.cc.unmuteAudio") : t("popover.cc.muteAudio")
+                    }
                     onLeftIconClick={() => onVolumeChange(status.volumeLevel, !status.volumeMuted)}
                     rightIcon={<Volume2 size={16} />}
                     onChange={(pct) => {
@@ -1058,7 +1083,7 @@ export function MenuBarStatusPopover({
                   <button
                     type="button"
                     className={`gg-cc-output-btn ${ccSoundExpanded ? "is-active" : ""}`.trim()}
-                    aria-label="Audio output devices"
+                    aria-label={t("popover.cc.audioOutputDevices")}
                     aria-expanded={ccSoundExpanded}
                     onClick={() => setCcSoundExpanded((v) => !v)}
                   >
@@ -1080,7 +1105,7 @@ export function MenuBarStatusPopover({
             >
               <div className="gg-cc-output-drawer">
                 <div className="gg-cc-slider-title" style={{ padding: "2px 4px 4px" }}>
-                  Output
+                  {t("popover.cc.output")}
                 </div>
                 {status.audioDevices.length > 0 ? (
                   <div className="gg-cc-device-list">
@@ -1101,7 +1126,7 @@ export function MenuBarStatusPopover({
                   </div>
                 ) : (
                   <div className="gg-status-sub" style={{ padding: "2px 4px" }}>
-                    Default System Audio Output
+                    {t("popover.cc.defaultAudioOutput")}
                   </div>
                 )}
                 <div className="gg-popover-divider" style={{ margin: "6px 0" }} />
@@ -1110,7 +1135,7 @@ export function MenuBarStatusPopover({
                   className="gg-status-action-btn"
                   onClick={() => onOpenSystemAction("sound-settings")}
                 >
-                  <span>Sound Settings...</span>
+                  <span>{t("popover.cc.soundSettings")}</span>
                 </button>
               </div>
             </ControlCenterGlassTile>
@@ -1126,7 +1151,7 @@ export function MenuBarStatusPopover({
             slotClassName="gg-cc-edit-slot"
           >
             <button type="button" className="gg-cc-edit-btn" onClick={onOpenMenuBarSettings}>
-              Edit Controls
+              {t("popover.cc.editControls")}
             </button>
           </ControlCenterGlassTile>
         </div>
@@ -1135,14 +1160,15 @@ export function MenuBarStatusPopover({
   }
 
   if (kind === "calendar") {
-    const timeParts = new Intl.DateTimeFormat("en-US", {
+    const weekdays = getCalendarWeekdays(lang);
+    const timeParts = new Intl.DateTimeFormat(intlLocale, {
       hour: settings.clockUse24h ? "2-digit" : "numeric",
       minute: "2-digit",
       second: "2-digit",
       hour12: !settings.clockUse24h,
     }).formatToParts(now);
-    const partValue = (t: Intl.DateTimeFormatPartTypes) =>
-      timeParts.find((p) => p.type === t)?.value ?? "";
+    const partValue = (tName: Intl.DateTimeFormatPartTypes) =>
+      timeParts.find((p) => p.type === tName)?.value ?? "";
     const clockMain = `${partValue("hour")}:${partValue("minute")}`;
     const clockSec = partValue("second");
     const clockPeriod = !settings.clockUse24h ? partValue("dayPeriod") : "";
@@ -1170,7 +1196,7 @@ export function MenuBarStatusPopover({
                   {clockPeriod && <span className="gg-cal-clock-period">{clockPeriod}</span>}
                 </div>
                 <div className="gg-cal-clock-date">
-                  {now.toLocaleDateString("en-US", {
+                  {now.toLocaleDateString(intlLocale, {
                     weekday: "long",
                     month: "long",
                     day: "numeric",
@@ -1192,13 +1218,13 @@ export function MenuBarStatusPopover({
             <div className="gg-cal-card-inner">
               <div className="gg-cal-header">
                 <div className="gg-cal-month-title">
-                  {viewDate.toLocaleDateString("en-US", { month: "long", year: "numeric" })}
+                  {viewDate.toLocaleDateString(intlLocale, { month: "long", year: "numeric" })}
                 </div>
                 <div className="gg-cal-nav">
                   <button
                     type="button"
                     className="gg-cal-nav-btn"
-                    aria-label="Previous month"
+                    aria-label={t("popover.cal.previousMonth")}
                     onClick={() => setCalMonthOffset((o) => o - 1)}
                   >
                     <ChevronLeft size={14} strokeWidth={2.2} />
@@ -1209,13 +1235,13 @@ export function MenuBarStatusPopover({
                       className="gg-cal-nav-btn gg-cal-nav-btn--today"
                       onClick={() => setCalMonthOffset(0)}
                     >
-                      Today
+                      {t("popover.cal.today")}
                     </button>
                   )}
                   <button
                     type="button"
                     className="gg-cal-nav-btn"
-                    aria-label="Next month"
+                    aria-label={t("popover.cal.nextMonth")}
                     onClick={() => setCalMonthOffset((o) => o + 1)}
                   >
                     <ChevronRight size={14} strokeWidth={2.2} />
@@ -1223,8 +1249,8 @@ export function MenuBarStatusPopover({
                 </div>
               </div>
 
-              <div className="gg-cal-grid" role="grid" aria-label="Calendar month view">
-                {WEEKDAYS.map((d) => (
+              <div className="gg-cal-grid" role="grid" aria-label={t("popover.cal.gridAria")}>
+                {weekdays.map((d) => (
                   <div key={d} className="gg-cal-dow">
                     {d}
                   </div>
@@ -1265,11 +1291,11 @@ export function MenuBarStatusPopover({
                 <Search size={17} strokeWidth={2.3} />
               </span>
               {bridge.isNative ? (
-                <div className="gg-spot-native-display" aria-label="Spotlight Search">
+                <div className="gg-spot-native-display" aria-label={t("popover.spot.aria")}>
                   {spotQuery ? (
                     <span>{spotQuery}</span>
                   ) : (
-                    <span className="gg-spot-placeholder">Spotlight Search</span>
+                    <span className="gg-spot-placeholder">{t("popover.spot.placeholder")}</span>
                   )}
                   <span className="gg-spot-caret" aria-hidden="true" />
                 </div>
@@ -1278,8 +1304,8 @@ export function MenuBarStatusPopover({
                   ref={spotInputRef}
                   type="text"
                   className="gg-spot-input"
-                  placeholder="Spotlight Search · Math, apps, windows, commands..."
-                  aria-label="Spotlight Search"
+                  placeholder={t("popover.spot.placeholderLong")}
+                  aria-label={t("popover.spot.aria")}
                   value={spotQuery}
                   onChange={(e) => {
                     setSpotQuery(e.target.value);
@@ -1317,9 +1343,9 @@ export function MenuBarStatusPopover({
               borderRadius={26}
               slotClassName="gg-spot-results-slot"
             >
-              <div className="gg-spot-list" role="listbox" aria-label="Spotlight search results">
+              <div className="gg-spot-list" role="listbox" aria-label={t("popover.spot.resultsAria")}>
                 {spotResults.length === 0 ? (
-                  <div className="gg-spot-empty">No results for “{spotQuery}”</div>
+                  <div className="gg-spot-empty">{t("popover.spot.empty", { query: spotQuery })}</div>
                 ) : (
                   spotResults.map((item, idx) => (
                     <button
@@ -1335,11 +1361,13 @@ export function MenuBarStatusPopover({
                         <span className="gg-spot-title">{item.title}</span>
                         <span className="gg-spot-sub">
                           {item.category === "Calculator" && copiedCalcText === item.title.replace(/^=\s*/, "")
-                            ? "Copied to clipboard"
+                            ? t("popover.spot.copied")
                             : item.subtitle}
                         </span>
                       </div>
-                      <span className="gg-spot-cat">{item.category}</span>
+                      <span className="gg-spot-cat">
+                        {t(`popover.spot.cat.${item.category}` as MessageKey)}
+                      </span>
                     </button>
                   ))
                 )}
@@ -1354,19 +1382,22 @@ export function MenuBarStatusPopover({
   if (kind === "network") {
     const netTitle =
       status.networkKind === "ethernet"
-        ? "Ethernet"
+        ? t("popover.cc.ethernet")
         : status.networkKind === "wifi"
-          ? "Wi-Fi"
-          : "Network";
+          ? t("popover.cc.wifi")
+          : t("popover.net.title");
     const netConnected = status.networkKind !== "offline";
     const netName =
-      status.networkName || (status.networkKind === "ethernet" ? "Wired Ethernet" : "No Active Network");
+      status.networkName ||
+      (status.networkKind === "ethernet"
+        ? t("popover.net.wiredFallback")
+        : t("popover.net.noneFallback"));
     const netDetail =
       status.networkKind === "wifi"
-        ? `Signal ${status.wifiSignal}%`
+        ? t("popover.net.signal", { signal: status.wifiSignal })
         : status.networkKind === "ethernet"
-          ? "Full-duplex wired link"
-          : "Check network cable or Wi-Fi radio";
+          ? t("popover.net.wiredDetail")
+          : t("popover.net.offlineDetail");
 
     return (
       <motion.div className="gg-popover-shell gg-popover-shell--cc" {...floatingMotionProps}>
@@ -1384,7 +1415,7 @@ export function MenuBarStatusPopover({
               <div className="gg-net-header">
                 <span className="gg-net-title">{netTitle}</span>
                 <span className={`gg-net-status-pill ${netConnected ? "" : "is-offline"}`.trim()}>
-                  {netConnected ? "Connected" : "Offline"}
+                  {netConnected ? t("popover.cc.connected") : t("popover.cc.offline")}
                 </span>
               </div>
 
@@ -1423,15 +1454,17 @@ export function MenuBarStatusPopover({
           >
             <div className="gg-cc-slider-capsule">
               <div className="gg-cc-slider-head">
-                <span className="gg-cc-slider-title">Sound</span>
+                <span className="gg-cc-slider-title">{t("popover.cc.sound")}</span>
                 <span className="gg-sound-pct">
-                  {status.volumeMuted || effectiveVolPct === 0 ? "Muted" : `${effectiveVolPct}%`}
+                  {status.volumeMuted || effectiveVolPct === 0
+                    ? t("popover.sound.muted")
+                    : `${effectiveVolPct}%`}
                 </span>
               </div>
               <MacGlassSlider
                 variant="thin"
                 value={effectiveVolPct}
-                ariaLabel="Master output volume"
+                ariaLabel={t("popover.cc.masterVolume")}
                 leftIcon={
                   status.volumeMuted || effectiveVolPct === 0 ? (
                     <VolumeX size={14} />
@@ -1439,7 +1472,9 @@ export function MenuBarStatusPopover({
                     <Volume1 size={14} />
                   )
                 }
-                leftIconLabel={status.volumeMuted ? "Unmute audio" : "Mute audio"}
+                leftIconLabel={
+                  status.volumeMuted ? t("popover.cc.unmuteAudio") : t("popover.cc.muteAudio")
+                }
                 onLeftIconClick={() => onVolumeChange(status.volumeLevel, !status.volumeMuted)}
                 rightIcon={<Volume2 size={16} />}
                 onChange={(pct) => {
@@ -1460,7 +1495,7 @@ export function MenuBarStatusPopover({
             slotClassName="gg-sound-devices-slot"
           >
             <div className="gg-sound-devices-inner">
-              <div className="gg-sound-section-title">Output</div>
+              <div className="gg-sound-section-title">{t("popover.cc.output")}</div>
               {status.audioDevices.length > 0 ? (
                 <div className="gg-sound-device-list">
                   {status.audioDevices.map((dev) => (
@@ -1480,7 +1515,7 @@ export function MenuBarStatusPopover({
                 </div>
               ) : (
                 <div className="gg-status-sub" style={{ padding: "2px 4px" }}>
-                  Default System Audio Output
+                  {t("popover.cc.defaultAudioOutput")}
                 </div>
               )}
             </div>
@@ -1515,7 +1550,7 @@ export function MenuBarStatusPopover({
           >
             <div className="gg-input-card-inner">
               <div className="gg-input-header">
-                <span className="gg-input-title">Input Sources</span>
+                <span className="gg-input-title">{t("popover.input.title")}</span>
                 <span className="gg-input-active-pill">{activeCode}</span>
               </div>
 
@@ -1571,9 +1606,9 @@ export function MenuBarStatusPopover({
           {kind === "battery" && (
             <>
               <div className="gg-popover-header">
-                <span className="gg-popover-title">Battery</span>
+                <span className="gg-popover-title">{t("popover.battery.title")}</span>
                 <span className="gg-popover-meta" style={{ fontWeight: 600 }}>
-                  {status.hasBattery ? `${status.batteryPercent}%` : "AC Power"}
+                  {status.hasBattery ? `${status.batteryPercent}%` : t("popover.battery.acPower")}
                 </span>
               </div>
 
@@ -1591,14 +1626,16 @@ export function MenuBarStatusPopover({
                   )}
                   <div>
                     <div style={{ fontSize: "12.5px", fontWeight: 550 }}>
-                      {status.onAcPower ? "Power Source: Power Adapter" : "Power Source: Battery"}
+                      {status.onAcPower
+                        ? t("popover.battery.sourceAdapter")
+                        : t("popover.battery.sourceBattery")}
                     </div>
                     <div className="gg-status-sub">
                       {status.isCharging
-                        ? "Charging"
+                        ? t("popover.battery.charging")
                         : status.onAcPower && status.batteryPercent >= 99
-                          ? "Fully Charged"
-                          : remainingText ?? "Running cleanly"}
+                          ? t("popover.battery.fullyCharged")
+                          : remainingText ?? t("popover.battery.runningCleanly")}
                     </div>
                   </div>
                 </div>
@@ -1623,9 +1660,9 @@ export function MenuBarStatusPopover({
                   onUpdateShellSettings({ showBatteryPercent: !settings.showBatteryPercent })
                 }
               >
-                <span>Show Percentage</span>
+                <span>{t("popover.battery.showPercent")}</span>
                 <span className="gg-status-pill">
-                  {settings.showBatteryPercent ? "On" : "Off"}
+                  {settings.showBatteryPercent ? t("popover.cc.on") : t("popover.cc.off")}
                 </span>
               </button>
               <button
@@ -1633,7 +1670,7 @@ export function MenuBarStatusPopover({
                 className="gg-status-action-btn"
                 onClick={() => onOpenSystemAction("power-settings")}
               >
-                <span>Battery &amp; Power Settings...</span>
+                <span>{t("popover.battery.settings")}</span>
               </button>
             </>
           )}
@@ -1641,9 +1678,9 @@ export function MenuBarStatusPopover({
           {kind === "display" && (
             <>
               <div className="gg-popover-header">
-                <span className="gg-popover-title">Display</span>
+                <span className="gg-popover-title">{t("popover.cc.display")}</span>
                 <span className="gg-popover-meta">
-                  {status.brightnessSupported ? `${brightnessPct}%` : "External"}
+                  {status.brightnessSupported ? `${brightnessPct}%` : t("popover.display.external")}
                 </span>
               </div>
 
@@ -1651,13 +1688,13 @@ export function MenuBarStatusPopover({
                 <MacGlassSlider
                   segmented
                   value={brightnessPct}
-                  ariaLabel="Display brightness"
+                  ariaLabel={t("popover.cc.displayBrightness")}
                   leftIcon={<Sun size={16} />}
                   onChange={(pct) => onBrightnessChange?.(pct)}
                 />
               ) : (
                 <div className="gg-status-sub">
-                  Hardware brightness slider is unavailable for this monitor.
+                  {t("popover.display.unavailable")}
                 </div>
               )}
 
@@ -1671,9 +1708,9 @@ export function MenuBarStatusPopover({
                   })
                 }
               >
-                <span>Dark Mode</span>
+                <span>{t("popover.cc.darkMode")}</span>
                 <span className={`gg-status-pill ${theme === "dark" ? "" : "is-muted"}`.trim()}>
-                  {theme === "dark" ? "On" : "Off"}
+                  {theme === "dark" ? t("popover.cc.on") : t("popover.cc.off")}
                 </span>
               </button>
               <button
@@ -1681,7 +1718,7 @@ export function MenuBarStatusPopover({
                 className="gg-status-action-btn"
                 onClick={() => onOpenSystemAction("display-settings")}
               >
-                <span>Display Settings...</span>
+                <span>{t("popover.display.settings")}</span>
               </button>
             </>
           )}
@@ -1689,17 +1726,17 @@ export function MenuBarStatusPopover({
           {kind === "bluetooth" && (
             <>
               <div className="gg-popover-header">
-                <span className="gg-popover-title">Bluetooth</span>
+                <span className="gg-popover-title">{t("popover.cc.bluetooth")}</span>
                 <span
                   className={`gg-status-pill ${
                     status.bluetoothAvailable && status.bluetoothEnabled ? "" : "is-muted"
                   }`.trim()}
                 >
                   {!status.bluetoothAvailable
-                    ? "No Radio"
+                    ? t("popover.bt.noRadio")
                     : status.bluetoothEnabled
-                      ? "On"
-                      : "Off"}
+                      ? t("popover.cc.on")
+                      : t("popover.cc.off")}
                 </span>
               </div>
 
@@ -1716,7 +1753,7 @@ export function MenuBarStatusPopover({
                       <div style={{ flex: 1, minWidth: 0 }}>
                         <div className="gg-popover-device-name">{dev.name}</div>
                         <div className="gg-status-sub">
-                          {dev.connected ? "Connected" : "Paired"}
+                          {dev.connected ? t("popover.cc.connected") : t("popover.bt.paired")}
                         </div>
                       </div>
                     </div>
@@ -1725,8 +1762,8 @@ export function MenuBarStatusPopover({
               ) : (
                 <div className="gg-status-sub">
                   {status.bluetoothAvailable
-                    ? "No paired Bluetooth devices found."
-                    : "No Bluetooth adapter detected on this PC."}
+                    ? t("popover.bt.nonePaired")
+                    : t("popover.bt.noAdapter")}
                 </div>
               )}
 
@@ -1736,15 +1773,15 @@ export function MenuBarStatusPopover({
                 className="gg-status-action-btn"
                 onClick={() => onOpenSystemAction("bluetooth-settings")}
               >
-                <span>Bluetooth Settings...</span>
+                <span>{t("popover.bt.settings")}</span>
               </button>
             </>
           )}
 
           {kind === "overflow" && (
-            <div className="gg-overflow-bar" role="toolbar" aria-label="Hidden menu bar items">
+            <div className="gg-overflow-bar" role="toolbar" aria-label={t("popover.overflow.aria")}>
               {overflowItems.length === 0 ? (
-                <div className="gg-status-sub">No hidden menu bar items</div>
+                <div className="gg-status-sub">{t("popover.overflow.empty")}</div>
               ) : (
                 overflowItems.map((id) => (
                   <button

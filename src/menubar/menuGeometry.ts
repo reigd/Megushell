@@ -1,6 +1,12 @@
 import type { ThemePreference } from "../design/glass.tokens";
 import type { MenuBarAutohideMode, ShortcutSpec } from "../design/menubar.tokens";
-import type { RecentItemEntry, SystemStatusSnapshot, TrackedWindow } from "../shared/ipc/types";
+import { getIntlLocale, normalizeAppLanguage, translate } from "../shared/i18n";
+import type {
+  AppLanguage,
+  RecentItemEntry,
+  SystemStatusSnapshot,
+  TrackedWindow,
+} from "../shared/ipc/types";
 import type { HelpSearchMatch, MenuItemNode, TopMenuDefinition } from "./menuTypes";
 
 export interface Point2D {
@@ -357,23 +363,28 @@ export function formatMenuBarClockParts(
     clockUse24h: boolean;
     showClockSeconds: boolean;
     showClockAmPm?: boolean;
+    language?: AppLanguage;
   }
 ): FormattedClockParts {
+  const lang = normalizeAppLanguage(opts.language);
+  const locale = getIntlLocale(lang);
   const parts: string[] = [];
   if (opts.showDayOfWeek) {
-    parts.push(now.toLocaleDateString("en-US", { weekday: "short" }));
+    parts.push(
+      now.toLocaleDateString(locale, { weekday: "short" }).replace(/\.$/, "")
+    );
   }
   if (opts.showClockDate) {
-    parts.push(now.toLocaleDateString("en-US", { month: "short", day: "numeric" }));
+    parts.push(now.toLocaleDateString(locale, { month: "short", day: "numeric" }));
   }
-  let timePart = now.toLocaleTimeString("en-US", {
+  let timePart = now.toLocaleTimeString(locale, {
     hour: "numeric",
     minute: "2-digit",
     second: opts.showClockSeconds ? "2-digit" : undefined,
     hour12: !opts.clockUse24h,
   });
   if (!opts.clockUse24h && opts.showClockAmPm === false) {
-    timePart = timePart.replace(/\s*(AM|PM)$/i, "");
+    timePart = timePart.replace(/\s*(AM|PM|дп|пп)$/i, "");
   }
 
   return {
@@ -390,6 +401,7 @@ export function formatMenuBarClock(
     clockUse24h: boolean;
     showClockSeconds: boolean;
     showClockAmPm?: boolean;
+    language?: AppLanguage;
   }
 ): string {
   const { datePart, timePart } = formatMenuBarClockParts(now, opts);
@@ -432,6 +444,7 @@ export interface BuildMenuBarParams {
   status: SystemStatusSnapshot;
   themePreference: ThemePreference;
   isFullscreen?: boolean;
+  language?: AppLanguage;
 }
 
 export function buildMenuBarMenus(params: BuildMenuBarParams): TopMenuDefinition[] {
@@ -442,7 +455,11 @@ export function buildMenuBarMenus(params: BuildMenuBarParams): TopMenuDefinition
     status,
     themePreference,
     isFullscreen = false,
+    language,
   } = params;
+  const lang = normalizeAppLanguage(language);
+  const t = (key: Parameters<typeof translate>[1], vars?: Record<string, string | number>) =>
+    translate(lang, key, vars);
   const targetHwnd = frontWindow?.hwnd ?? 0;
   const targetPid = frontWindow?.pid ?? 0;
   const appName = resolveFrontmostAppDisplayName(frontWindow);
@@ -456,7 +473,7 @@ export function buildMenuBarMenus(params: BuildMenuBarParams): TopMenuDefinition
       ? [
           ...(recentApps.length > 0
             ? [
-                { id: "recent-hdr-apps", kind: "section-header" as const, label: "Applications" },
+                { id: "recent-hdr-apps", kind: "section-header" as const, label: t("menubar.apple.recentApps") },
                 ...recentApps.map((item, idx) => ({
                   id: `recent-app-${idx}`,
                   kind: "item" as const,
@@ -470,7 +487,7 @@ export function buildMenuBarMenus(params: BuildMenuBarParams): TopMenuDefinition
             : []),
           ...(recentDocs.length > 0
             ? [
-                { id: "recent-hdr-docs", kind: "section-header" as const, label: "Documents" },
+                { id: "recent-hdr-docs", kind: "section-header" as const, label: t("menubar.apple.recentDocs") },
                 ...recentDocs.map((item, idx) => ({
                   id: `recent-doc-${idx}`,
                   kind: "item" as const,
@@ -484,7 +501,7 @@ export function buildMenuBarMenus(params: BuildMenuBarParams): TopMenuDefinition
           {
             id: "recent-empty",
             kind: "item",
-            label: "No Recent Items",
+            label: t("menubar.apple.recentEmpty"),
             disabled: true,
           },
         ];
@@ -498,8 +515,8 @@ export function buildMenuBarMenus(params: BuildMenuBarParams): TopMenuDefinition
       {
         id: "apple-about",
         kind: "item",
-        label: "About This PC",
-        altLabel: "System Information...",
+        label: t("menubar.apple.aboutPc"),
+        altLabel: t("menubar.apple.systemInfo"),
         action: { type: "system-action", action: "about-pc" },
         altAction: { type: "system-action", action: "system-info" },
       },
@@ -507,28 +524,30 @@ export function buildMenuBarMenus(params: BuildMenuBarParams): TopMenuDefinition
       {
         id: "apple-sys-settings",
         kind: "item",
-        label: "System Settings...",
+        label: t("menubar.apple.systemSettings"),
         action: { type: "system-action", action: "system-settings" },
       },
       {
         id: "apple-gg-settings",
         kind: "item",
-        label: "GGShell Settings...",
+        label: t("menubar.apple.ggSettings"),
         action: { type: "open-settings", pane: "appearance" },
       },
       { id: "apple-sep-2", kind: "separator" },
       {
         id: "apple-recent",
         kind: "item",
-        label: "Recent Items",
+        label: t("menubar.apple.recentItems"),
         submenu: recentSubmenu,
       },
       { id: "apple-sep-3", kind: "separator" },
       {
         id: "apple-force-quit",
         kind: "item",
-        label: "Force Quit...",
-        altLabel: canSendShortcuts ? `Force Quit ${appName}...` : "Force Quit...",
+        label: t("menubar.apple.forceQuit"),
+        altLabel: canSendShortcuts
+          ? t("menubar.apple.forceQuitApp", { app: appName })
+          : t("menubar.apple.forceQuit"),
         shortcut: { alt: true, win: true, key: "⎋" },
         action: { type: "open-force-quit" },
       },
@@ -536,36 +555,36 @@ export function buildMenuBarMenus(params: BuildMenuBarParams): TopMenuDefinition
       {
         id: "apple-sleep",
         kind: "item",
-        label: "Sleep",
+        label: t("menubar.apple.sleep"),
         action: { type: "system-action", action: "sleep" },
       },
       {
         id: "apple-restart",
         kind: "item",
-        label: "Restart...",
-        altLabel: "Restart",
+        label: t("menubar.apple.restartEllipsis"),
+        altLabel: t("menubar.apple.restart"),
         action: { type: "power-dialog", kind: "restart" },
       },
       {
         id: "apple-shutdown",
         kind: "item",
-        label: "Shut Down...",
-        altLabel: "Shut Down",
+        label: t("menubar.apple.shutDownEllipsis"),
+        altLabel: t("menubar.apple.shutDown"),
         action: { type: "power-dialog", kind: "shutdown" },
       },
       { id: "apple-sep-5", kind: "separator" },
       {
         id: "apple-lock",
         kind: "item",
-        label: "Lock Screen",
+        label: t("menubar.apple.lockScreen"),
         shortcut: { ctrl: true, win: true, key: "Q" },
         action: { type: "system-action", action: "lock" },
       },
       {
         id: "apple-logout",
         kind: "item",
-        label: `Log Out ${userDisplayName}...`,
-        altLabel: `Log Out ${userDisplayName}`,
+        label: t("menubar.apple.logOutEllipsis", { user: userDisplayName }),
+        altLabel: t("menubar.apple.logOut", { user: userDisplayName }),
         shortcut: { shift: true, win: true, key: "Q" },
         action: { type: "power-dialog", kind: "logoff" },
       },
@@ -573,7 +592,7 @@ export function buildMenuBarMenus(params: BuildMenuBarParams): TopMenuDefinition
       {
         id: "apple-quit-ggshell",
         kind: "item",
-        label: "Quit GGShell",
+        label: t("menubar.apple.quitGgshell"),
         action: { type: "quit-shell" },
       },
     ],
@@ -590,14 +609,14 @@ export function buildMenuBarMenus(params: BuildMenuBarParams): TopMenuDefinition
           {
             id: "app-about",
             kind: "item",
-            label: "About Finder",
+            label: t("menubar.app.aboutFinder"),
             action: { type: "system-action", action: "about-pc" },
           },
           { id: "app-sep-1", kind: "separator" },
           {
             id: "app-settings",
             kind: "item",
-            label: "Settings...",
+            label: t("menubar.app.settings"),
             shortcut: { win: true, key: "," },
             action: { type: "open-settings", pane: "dock" },
           },
@@ -605,7 +624,7 @@ export function buildMenuBarMenus(params: BuildMenuBarParams): TopMenuDefinition
           {
             id: "app-empty-trash",
             kind: "item",
-            label: "Empty Trash...",
+            label: t("menubar.app.emptyTrash"),
             shortcut: { shift: true, win: true, key: "⌫" },
             action: { type: "system-action", action: "empty-trash" },
           },
@@ -613,7 +632,7 @@ export function buildMenuBarMenus(params: BuildMenuBarParams): TopMenuDefinition
           {
             id: "app-hide",
             kind: "item",
-            label: "Hide Finder",
+            label: t("menubar.app.hideFinder"),
             shortcut: { win: true, key: "H" },
             disabled: targetPid === 0,
             action: { type: "hide-app", pid: targetPid },
@@ -621,7 +640,7 @@ export function buildMenuBarMenus(params: BuildMenuBarParams): TopMenuDefinition
           {
             id: "app-hide-others",
             kind: "item",
-            label: "Hide Others",
+            label: t("menubar.app.hideOthers"),
             shortcut: { alt: true, win: true, key: "H" },
             disabled: allWindows.length <= 1,
             action: { type: "hide-others", keepPid: targetPid },
@@ -629,7 +648,7 @@ export function buildMenuBarMenus(params: BuildMenuBarParams): TopMenuDefinition
           {
             id: "app-show-all",
             kind: "item",
-            label: "Show All",
+            label: t("menubar.app.showAll"),
             disabled: !allWindows.some((w) => w.isMinimized),
             action: { type: "window-cmd", command: "show-all" },
           },
@@ -643,14 +662,14 @@ export function buildMenuBarMenus(params: BuildMenuBarParams): TopMenuDefinition
           {
             id: "app-properties",
             kind: "item",
-            label: "App Properties...",
+            label: t("menubar.app.properties"),
             disabled: !appExePath,
             action: { type: "system-action", action: "app-properties", arg: appExePath },
           },
           {
             id: "app-reveal-explorer",
             kind: "item",
-            label: "Show in Explorer",
+            label: t("menubar.app.showInExplorer"),
             disabled: !appExePath,
             action: { type: "system-action", action: "reveal-in-explorer", arg: appExePath },
           },
@@ -658,7 +677,7 @@ export function buildMenuBarMenus(params: BuildMenuBarParams): TopMenuDefinition
           {
             id: "app-hide",
             kind: "item",
-            label: `Hide ${appName}`,
+            label: t("menubar.app.hideApp", { app: appName }),
             shortcut: { win: true, key: "H" },
             disabled: targetPid === 0,
             action: { type: "hide-app", pid: targetPid },
@@ -666,7 +685,7 @@ export function buildMenuBarMenus(params: BuildMenuBarParams): TopMenuDefinition
           {
             id: "app-hide-others",
             kind: "item",
-            label: "Hide Others",
+            label: t("menubar.app.hideOthers"),
             shortcut: { alt: true, win: true, key: "H" },
             disabled: allWindows.length <= 1,
             action: { type: "hide-others", keepPid: targetPid },
@@ -674,7 +693,7 @@ export function buildMenuBarMenus(params: BuildMenuBarParams): TopMenuDefinition
           {
             id: "app-show-all",
             kind: "item",
-            label: "Show All",
+            label: t("menubar.app.showAll"),
             disabled: !allWindows.some((w) => w.isMinimized),
             action: { type: "window-cmd", command: "show-all" },
           },
@@ -682,8 +701,8 @@ export function buildMenuBarMenus(params: BuildMenuBarParams): TopMenuDefinition
           {
             id: "app-quit",
             kind: "item",
-            label: `Quit ${appName}`,
-            altLabel: `Force Quit ${appName}...`,
+            label: t("menubar.app.quitApp", { app: appName }),
+            altLabel: t("menubar.app.forceQuitApp", { app: appName }),
             shortcut: { win: true, key: "Q" },
             altShortcut: { alt: true, win: true, key: "Q" },
             disabled: targetPid === 0,
@@ -697,33 +716,33 @@ export function buildMenuBarMenus(params: BuildMenuBarParams): TopMenuDefinition
   const fileMenu: TopMenuDefinition = isFinder
     ? {
         key: "file",
-        title: "File",
+        title: t("menubar.file.title"),
         items: [
           {
             id: "file-new-finder",
             kind: "item",
-            label: "New Finder Window",
+            label: t("menubar.file.newFinderWindow"),
             shortcut: { win: true, key: "N" },
             action: { type: "system-action", action: "open-folder", arg: "home" },
           },
           {
             id: "file-open-desktop",
             kind: "item",
-            label: "Open Desktop",
+            label: t("menubar.file.openDesktop"),
             shortcut: { shift: true, win: true, key: "D" },
             action: { type: "system-action", action: "open-folder", arg: "desktop" },
           },
           {
             id: "file-open-downloads",
             kind: "item",
-            label: "Open Downloads",
+            label: t("menubar.file.openDownloads"),
             shortcut: { alt: true, win: true, key: "L" },
             action: { type: "system-action", action: "open-folder", arg: "downloads" },
           },
           {
             id: "file-open-documents",
             kind: "item",
-            label: "Open Documents",
+            label: t("menubar.file.openDocuments"),
             shortcut: { shift: true, win: true, key: "O" },
             action: { type: "system-action", action: "open-folder", arg: "documents" },
           },
@@ -731,7 +750,7 @@ export function buildMenuBarMenus(params: BuildMenuBarParams): TopMenuDefinition
           {
             id: "file-empty-trash",
             kind: "item",
-            label: "Empty Trash...",
+            label: t("menubar.app.emptyTrash"),
             shortcut: { shift: true, win: true, key: "⌫" },
             action: { type: "system-action", action: "empty-trash" },
           },
@@ -739,70 +758,70 @@ export function buildMenuBarMenus(params: BuildMenuBarParams): TopMenuDefinition
       }
     : {
         key: "file",
-        title: "File",
+        title: t("menubar.file.title"),
         items: [
-          mappedShortcutItem("file-new-window", "New Window", targetHwnd, { win: true, key: "N" }, { ctrl: true, vkCode: 0x4e }),
-          mappedShortcutItem("file-new-tab", "New Tab", targetHwnd, { win: true, key: "T" }, { ctrl: true, vkCode: 0x54 }),
-          mappedShortcutItem("file-open", "Open...", targetHwnd, { win: true, key: "O" }, { ctrl: true, vkCode: 0x4f }),
+          mappedShortcutItem("file-new-window", t("menubar.file.newWindow"), targetHwnd, { win: true, key: "N" }, { ctrl: true, vkCode: 0x4e }),
+          mappedShortcutItem("file-new-tab", t("menubar.file.newTab"), targetHwnd, { win: true, key: "T" }, { ctrl: true, vkCode: 0x54 }),
+          mappedShortcutItem("file-open", t("menubar.file.open"), targetHwnd, { win: true, key: "O" }, { ctrl: true, vkCode: 0x4f }),
           { id: "file-sep-1", kind: "separator" },
-          mappedShortcutItem("file-close-window", "Close Window", targetHwnd, { win: true, key: "W" }, { ctrl: true, vkCode: 0x57 }),
-          mappedShortcutItem("file-save", "Save", targetHwnd, { win: true, key: "S" }, { ctrl: true, vkCode: 0x53 }),
-          mappedShortcutItem("file-save-as", "Save As...", targetHwnd, { shift: true, win: true, key: "S" }, { ctrl: true, shift: true, vkCode: 0x53 }),
+          mappedShortcutItem("file-close-window", t("menubar.file.closeWindow"), targetHwnd, { win: true, key: "W" }, { ctrl: true, vkCode: 0x57 }),
+          mappedShortcutItem("file-save", t("menubar.file.save"), targetHwnd, { win: true, key: "S" }, { ctrl: true, vkCode: 0x53 }),
+          mappedShortcutItem("file-save-as", t("menubar.file.saveAs"), targetHwnd, { shift: true, win: true, key: "S" }, { ctrl: true, shift: true, vkCode: 0x53 }),
           { id: "file-sep-2", kind: "separator" },
-          mappedShortcutItem("file-print", "Print...", targetHwnd, { win: true, key: "P" }, { ctrl: true, vkCode: 0x50 }),
+          mappedShortcutItem("file-print", t("menubar.file.print"), targetHwnd, { win: true, key: "P" }, { ctrl: true, vkCode: 0x50 }),
         ],
       };
 
   const editMenu: TopMenuDefinition = {
     key: "edit",
-    title: "Edit",
+    title: t("menubar.edit.title"),
     items: [
-      mappedShortcutItem("edit-undo", "Undo", targetHwnd, { win: true, key: "Z" }, { ctrl: true, vkCode: 0x5a }),
-      mappedShortcutItem("edit-redo", "Redo", targetHwnd, { shift: true, win: true, key: "Z" }, { ctrl: true, vkCode: 0x59 }),
+      mappedShortcutItem("edit-undo", t("menubar.edit.undo"), targetHwnd, { win: true, key: "Z" }, { ctrl: true, vkCode: 0x5a }),
+      mappedShortcutItem("edit-redo", t("menubar.edit.redo"), targetHwnd, { shift: true, win: true, key: "Z" }, { ctrl: true, vkCode: 0x59 }),
       { id: "edit-sep-1", kind: "separator" },
-      mappedShortcutItem("edit-cut", "Cut", targetHwnd, { win: true, key: "X" }, { ctrl: true, vkCode: 0x58 }),
-      mappedShortcutItem("edit-copy", "Copy", targetHwnd, { win: true, key: "C" }, { ctrl: true, vkCode: 0x43 }),
-      mappedShortcutItem("edit-paste", "Paste", targetHwnd, { win: true, key: "V" }, { ctrl: true, vkCode: 0x56 }),
-      mappedShortcutItem("edit-select-all", "Select All", targetHwnd, { win: true, key: "A" }, { ctrl: true, vkCode: 0x41 }),
+      mappedShortcutItem("edit-cut", t("menubar.edit.cut"), targetHwnd, { win: true, key: "X" }, { ctrl: true, vkCode: 0x58 }),
+      mappedShortcutItem("edit-copy", t("menubar.edit.copy"), targetHwnd, { win: true, key: "C" }, { ctrl: true, vkCode: 0x43 }),
+      mappedShortcutItem("edit-paste", t("menubar.edit.paste"), targetHwnd, { win: true, key: "V" }, { ctrl: true, vkCode: 0x56 }),
+      mappedShortcutItem("edit-select-all", t("menubar.edit.selectAll"), targetHwnd, { win: true, key: "A" }, { ctrl: true, vkCode: 0x41 }),
       { id: "edit-sep-2", kind: "separator" },
-      mappedShortcutItem("edit-find", "Find...", targetHwnd, { win: true, key: "F" }, { ctrl: true, vkCode: 0x46 }),
-      mappedShortcutItem("edit-replace", "Find and Replace...", targetHwnd, { alt: true, win: true, key: "F" }, { ctrl: true, vkCode: 0x48 }),
+      mappedShortcutItem("edit-find", t("menubar.edit.find"), targetHwnd, { win: true, key: "F" }, { ctrl: true, vkCode: 0x46 }),
+      mappedShortcutItem("edit-replace", t("menubar.edit.replace"), targetHwnd, { alt: true, win: true, key: "F" }, { ctrl: true, vkCode: 0x48 }),
     ],
   };
 
   const viewMenu: TopMenuDefinition = {
     key: "view",
-    title: "View",
+    title: t("menubar.view.title"),
     items: [
-      mappedShortcutItem("view-reload", "Reload", targetHwnd, { win: true, key: "R" }, { vkCode: 0x74 }),
+      mappedShortcutItem("view-reload", t("menubar.view.reload"), targetHwnd, { win: true, key: "R" }, { vkCode: 0x74 }),
       { id: "view-sep-1", kind: "separator" },
-      mappedShortcutItem("view-zoom-in", "Zoom In", targetHwnd, { win: true, key: "+" }, { ctrl: true, vkCode: 0xbb }),
-      mappedShortcutItem("view-zoom-out", "Zoom Out", targetHwnd, { win: true, key: "-" }, { ctrl: true, vkCode: 0xbd }),
-      mappedShortcutItem("view-actual-size", "Actual Size", targetHwnd, { win: true, key: "0" }, { ctrl: true, vkCode: 0x30 }),
+      mappedShortcutItem("view-zoom-in", t("menubar.view.zoomIn"), targetHwnd, { win: true, key: "+" }, { ctrl: true, vkCode: 0xbb }),
+      mappedShortcutItem("view-zoom-out", t("menubar.view.zoomOut"), targetHwnd, { win: true, key: "-" }, { ctrl: true, vkCode: 0xbd }),
+      mappedShortcutItem("view-actual-size", t("menubar.view.actualSize"), targetHwnd, { win: true, key: "0" }, { ctrl: true, vkCode: 0x30 }),
       { id: "view-sep-2", kind: "separator" },
       {
         id: "view-appearance-submenu",
         kind: "item",
-        label: "Appearance",
+        label: t("menubar.view.appearance"),
         submenu: [
           {
             id: "view-theme-auto",
             kind: "item",
-            label: "Auto (Follow Windows)",
+            label: t("menubar.view.themeAuto"),
             checked: themePreference === "auto",
             action: { type: "set-theme", theme: "auto" },
           },
           {
             id: "view-theme-light",
             kind: "item",
-            label: "Light",
+            label: t("menubar.view.themeLight"),
             checked: themePreference === "light",
             action: { type: "set-theme", theme: "light" },
           },
           {
             id: "view-theme-dark",
             kind: "item",
-            label: "Dark",
+            label: t("menubar.view.themeDark"),
             checked: themePreference === "dark",
             action: { type: "set-theme", theme: "dark" },
           },
@@ -810,14 +829,16 @@ export function buildMenuBarMenus(params: BuildMenuBarParams): TopMenuDefinition
           {
             id: "view-theme-settings",
             kind: "item",
-            label: "Appearance Settings...",
+            label: t("menubar.view.appearanceSettings"),
             action: { type: "open-settings", pane: "appearance" },
           },
         ],
       },
       mappedShortcutItem(
         "view-fullscreen",
-        isFullscreen && targetHwnd !== 0 ? "Exit Full Screen" : "Enter Full Screen",
+        isFullscreen && targetHwnd !== 0
+          ? t("menubar.view.exitFullscreen")
+          : t("menubar.view.enterFullscreen"),
         targetHwnd,
         { ctrl: true, win: true, key: "F" },
         { vkCode: 0x7a }
@@ -832,26 +853,26 @@ export function buildMenuBarMenus(params: BuildMenuBarParams): TopMenuDefinition
           kind: "item" as const,
           label: w.title || resolveFrontmostAppDisplayName(w),
           checked: w.hwnd === targetHwnd,
-          badge: w.isMinimized ? "Min" : undefined,
+          badge: w.isMinimized ? t("menubar.window.minBadge") : undefined,
           action: { type: "activate-window" as const, hwnd: w.hwnd },
         }))
       : [
           {
             id: "win-none",
             kind: "item",
-            label: "No Open Windows",
+            label: t("menubar.window.noOpenWindows"),
             disabled: true,
           },
         ];
 
   const windowMenu: TopMenuDefinition = {
     key: "window",
-    title: "Window",
+    title: t("menubar.window.title"),
     items: [
       {
         id: "win-minimize",
         kind: "item",
-        label: "Minimize",
+        label: t("menubar.window.minimize"),
         shortcut: { win: true, key: "M" },
         disabled: !targetHwnd,
         action: { type: "window-cmd", command: "minimize", hwnd: targetHwnd },
@@ -859,21 +880,21 @@ export function buildMenuBarMenus(params: BuildMenuBarParams): TopMenuDefinition
       {
         id: "win-zoom",
         kind: "item",
-        label: "Zoom",
+        label: t("menubar.window.zoom"),
         disabled: !targetHwnd,
         action: { type: "window-cmd", command: "zoom", hwnd: targetHwnd },
       },
       {
         id: "win-fill",
         kind: "item",
-        label: "Fill",
+        label: t("menubar.window.fill"),
         disabled: !targetHwnd,
         action: { type: "window-cmd", command: "tile-fill", hwnd: targetHwnd },
       },
       {
         id: "win-center",
         kind: "item",
-        label: "Center",
+        label: t("menubar.window.center"),
         disabled: !targetHwnd,
         action: { type: "window-cmd", command: "tile-center", hwnd: targetHwnd },
       },
@@ -881,75 +902,75 @@ export function buildMenuBarMenus(params: BuildMenuBarParams): TopMenuDefinition
       {
         id: "win-move-resize",
         kind: "item",
-        label: "Move & Resize",
+        label: t("menubar.window.moveResize"),
         disabled: !targetHwnd,
         submenu: [
-          { id: "tile-hdr-halves", kind: "section-header", label: "Halves" },
+          { id: "tile-hdr-halves", kind: "section-header", label: t("menubar.window.halves") },
           {
             id: "tile-left",
             kind: "item",
-            label: "Left",
+            label: t("menubar.window.left"),
             shortcut: { ctrl: true, win: true, key: "←" },
             action: { type: "window-cmd", command: "tile-left", hwnd: targetHwnd },
           },
           {
             id: "tile-right",
             kind: "item",
-            label: "Right",
+            label: t("menubar.window.right"),
             shortcut: { ctrl: true, win: true, key: "→" },
             action: { type: "window-cmd", command: "tile-right", hwnd: targetHwnd },
           },
           {
             id: "tile-top",
             kind: "item",
-            label: "Top",
+            label: t("menubar.window.top"),
             shortcut: { ctrl: true, win: true, key: "↑" },
             action: { type: "window-cmd", command: "tile-top", hwnd: targetHwnd },
           },
           {
             id: "tile-bottom",
             kind: "item",
-            label: "Bottom",
+            label: t("menubar.window.bottom"),
             shortcut: { ctrl: true, win: true, key: "↓" },
             action: { type: "window-cmd", command: "tile-bottom", hwnd: targetHwnd },
           },
           { id: "tile-sep-quarters", kind: "separator" },
-          { id: "tile-hdr-quarters", kind: "section-header", label: "Quarters" },
+          { id: "tile-hdr-quarters", kind: "section-header", label: t("menubar.window.quarters") },
           {
             id: "tile-top-left",
             kind: "item",
-            label: "Top Left",
+            label: t("menubar.window.topLeft"),
             action: { type: "window-cmd", command: "tile-top-left", hwnd: targetHwnd },
           },
           {
             id: "tile-top-right",
             kind: "item",
-            label: "Top Right",
+            label: t("menubar.window.topRight"),
             action: { type: "window-cmd", command: "tile-top-right", hwnd: targetHwnd },
           },
           {
             id: "tile-bottom-left",
             kind: "item",
-            label: "Bottom Left",
+            label: t("menubar.window.bottomLeft"),
             action: { type: "window-cmd", command: "tile-bottom-left", hwnd: targetHwnd },
           },
           {
             id: "tile-bottom-right",
             kind: "item",
-            label: "Bottom Right",
+            label: t("menubar.window.bottomRight"),
             action: { type: "window-cmd", command: "tile-bottom-right", hwnd: targetHwnd },
           },
           { id: "tile-sep-full", kind: "separator" },
           {
             id: "tile-sub-fill",
             kind: "item",
-            label: "Fill",
+            label: t("menubar.window.fill"),
             action: { type: "window-cmd", command: "tile-fill", hwnd: targetHwnd },
           },
           {
             id: "tile-sub-center",
             kind: "item",
-            label: "Center",
+            label: t("menubar.window.center"),
             action: { type: "window-cmd", command: "tile-center", hwnd: targetHwnd },
           },
         ],
@@ -958,7 +979,7 @@ export function buildMenuBarMenus(params: BuildMenuBarParams): TopMenuDefinition
       {
         id: "win-bring-all",
         kind: "item",
-        label: "Bring All to Front",
+        label: t("menubar.window.bringAll"),
         disabled: !targetHwnd,
         action: { type: "window-cmd", command: "bring-all", hwnd: targetHwnd },
       },
@@ -996,20 +1017,20 @@ export function buildMenuBarMenus(params: BuildMenuBarParams): TopMenuDefinition
           {
             id: "go-recent-folders-empty",
             kind: "item",
-            label: "No Recent Folders",
+            label: t("menubar.go.noRecentFolders"),
             disabled: true,
           },
         ];
 
   const goMenu: TopMenuDefinition = {
     key: "go",
-    title: "Go",
+    title: t("menubar.go.title"),
     items: [
-      mappedShortcutItem("go-back", "Back", targetHwnd, { win: true, key: "[" }, { alt: true, vkCode: 0x25 }),
-      mappedShortcutItem("go-forward", "Forward", targetHwnd, { win: true, key: "]" }, { alt: true, vkCode: 0x27 }),
+      mappedShortcutItem("go-back", t("menubar.go.back"), targetHwnd, { win: true, key: "[" }, { alt: true, vkCode: 0x25 }),
+      mappedShortcutItem("go-forward", t("menubar.go.forward"), targetHwnd, { win: true, key: "]" }, { alt: true, vkCode: 0x27 }),
       mappedShortcutItem(
         "go-enclosing",
-        "Enclosing Folder",
+        t("menubar.go.enclosing"),
         targetHwnd,
         { win: true, key: "↑" },
         { alt: true, vkCode: 0x26 }
@@ -1018,70 +1039,70 @@ export function buildMenuBarMenus(params: BuildMenuBarParams): TopMenuDefinition
       {
         id: "go-recents",
         kind: "item",
-        label: "Recents",
+        label: t("menubar.go.recents"),
         shortcut: { shift: true, win: true, key: "F" },
         action: { type: "system-action", action: "open-folder", arg: "recents" },
       },
       {
         id: "go-documents",
         kind: "item",
-        label: "Documents",
+        label: t("menubar.go.documents"),
         shortcut: { shift: true, win: true, key: "O" },
         action: { type: "system-action", action: "open-folder", arg: "documents" },
       },
       {
         id: "go-desktop",
         kind: "item",
-        label: "Desktop",
+        label: t("menubar.go.desktop"),
         shortcut: { shift: true, win: true, key: "D" },
         action: { type: "system-action", action: "open-folder", arg: "desktop" },
       },
       {
         id: "go-downloads",
         kind: "item",
-        label: "Downloads",
+        label: t("menubar.go.downloads"),
         shortcut: { alt: true, win: true, key: "L" },
         action: { type: "system-action", action: "open-folder", arg: "downloads" },
       },
       {
         id: "go-home",
         kind: "item",
-        label: "Home",
+        label: t("menubar.go.home"),
         shortcut: { shift: true, win: true, key: "H" },
         action: { type: "system-action", action: "open-folder", arg: "home" },
       },
       {
         id: "go-computer",
         kind: "item",
-        label: "Computer",
+        label: t("menubar.go.computer"),
         shortcut: { shift: true, win: true, key: "C" },
         action: { type: "system-action", action: "open-folder", arg: "computer" },
       },
       {
         id: "go-nearby-share",
         kind: "item",
-        label: "Nearby Share",
+        label: t("menubar.go.nearbyShare"),
         shortcut: { shift: true, win: true, key: "R" },
         action: { type: "system-action", action: "nearby-share" },
       },
       {
         id: "go-network",
         kind: "item",
-        label: "Network",
+        label: t("menubar.go.network"),
         shortcut: { shift: true, win: true, key: "K" },
         action: { type: "system-action", action: "open-folder", arg: "network" },
       },
       {
         id: "go-applications",
         kind: "item",
-        label: "Applications",
+        label: t("menubar.go.applications"),
         shortcut: { shift: true, win: true, key: "A" },
         action: { type: "system-action", action: "open-folder", arg: "applications" },
       },
       {
         id: "go-utilities",
         kind: "item",
-        label: "Utilities",
+        label: t("menubar.go.utilities"),
         shortcut: { shift: true, win: true, key: "U" },
         action: { type: "system-action", action: "open-folder", arg: "utilities" },
       },
@@ -1089,14 +1110,14 @@ export function buildMenuBarMenus(params: BuildMenuBarParams): TopMenuDefinition
       {
         id: "go-recent-folders",
         kind: "item",
-        label: "Recent Folders",
+        label: t("menubar.go.recentFolders"),
         submenu: recentFolderItems,
       },
       { id: "go-sep-trash", kind: "separator" },
       {
         id: "go-trash",
         kind: "item",
-        label: "Recycle Bin",
+        label: t("menubar.go.recycleBin"),
         action: { type: "system-action", action: "open-folder", arg: "trash" },
       },
     ],

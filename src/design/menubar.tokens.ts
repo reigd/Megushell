@@ -39,6 +39,9 @@ export interface MenuBarAdaptiveTone {
   iconDropShadow: string;
   hoverPillBg: string;
   activePillBg: string;
+  hoverPillShadow: string;
+  activePillShadow: string;
+  pillBackdropFilter: string;
   emblemCutoutColor: string;
 }
 
@@ -75,7 +78,59 @@ function piecewiseAlpha(slider: number, clear: number, medium: number, opaque: n
   return Math.round(raw * 1000) / 1000;
 }
 
-function buildMenuBarTone(useDarkInk: boolean, suppressShadow: boolean): MenuBarAdaptiveTone {
+function buildMenuBarTone(
+  useDarkInk: boolean,
+  suppressShadow: boolean,
+  options: { slider: number; reduceTransparency: boolean }
+): MenuBarAdaptiveTone {
+  const { slider, reduceTransparency } = options;
+
+  let hoverPillBg: string;
+  let activePillBg: string;
+  let hoverPillShadow: string;
+  let activePillShadow: string;
+  let pillBackdropFilter: string;
+
+  if (reduceTransparency) {
+    if (useDarkInk) {
+      hoverPillBg = "rgba(15, 23, 42, 0.09)";
+      activePillBg = "rgba(15, 23, 42, 0.16)";
+    } else {
+      hoverPillBg = "rgba(255, 255, 255, 0.14)";
+      activePillBg = "rgba(255, 255, 255, 0.22)";
+    }
+    hoverPillShadow = "none";
+    activePillShadow = "none";
+    pillBackdropFilter = "none";
+  } else {
+    const pillBlur = Math.round(8 + slider * 4);
+    if (useDarkInk) {
+      const hoverTop = piecewiseAlpha(slider, 0.34, 0.44, 0.56);
+      const hoverBot = piecewiseAlpha(slider, 0.18, 0.26, 0.38);
+      const activeTop = piecewiseAlpha(slider, 0.48, 0.58, 0.70);
+      const activeBot = piecewiseAlpha(slider, 0.28, 0.38, 0.52);
+      hoverPillBg = `linear-gradient(180deg, rgba(255, 255, 255, ${hoverTop}) 0%, rgba(255, 255, 255, ${hoverBot}) 100%)`;
+      activePillBg = `linear-gradient(180deg, rgba(255, 255, 255, ${activeTop}) 0%, rgba(255, 255, 255, ${activeBot}) 100%)`;
+      hoverPillShadow =
+        "inset 0 0.5px 0 rgba(255, 255, 255, 0.75), inset 0 0 0 0.5px rgba(255, 255, 255, 0.42), 0 0 0 0.5px rgba(15, 23, 42, 0.06), 0 1px 3px rgba(15, 23, 42, 0.07)";
+      activePillShadow =
+        "inset 0 0.5px 0 rgba(255, 255, 255, 0.88), inset 0 0 0 0.5px rgba(255, 255, 255, 0.56), 0 0 0 0.5px rgba(15, 23, 42, 0.09), 0 1px 4px rgba(15, 23, 42, 0.11)";
+      pillBackdropFilter = `blur(${pillBlur}px) saturate(145%) brightness(1.04)`;
+    } else {
+      const hoverTop = piecewiseAlpha(slider, 0.16, 0.21, 0.28);
+      const hoverBot = piecewiseAlpha(slider, 0.09, 0.13, 0.19);
+      const activeTop = piecewiseAlpha(slider, 0.25, 0.32, 0.40);
+      const activeBot = piecewiseAlpha(slider, 0.15, 0.21, 0.28);
+      hoverPillBg = `linear-gradient(180deg, rgba(255, 255, 255, ${hoverTop}) 0%, rgba(255, 255, 255, ${hoverBot}) 100%)`;
+      activePillBg = `linear-gradient(180deg, rgba(255, 255, 255, ${activeTop}) 0%, rgba(255, 255, 255, ${activeBot}) 100%)`;
+      hoverPillShadow =
+        "inset 0 0.5px 0 rgba(255, 255, 255, 0.38), inset 0 0 0 0.5px rgba(255, 255, 255, 0.16), 0 1px 3px rgba(0, 0, 0, 0.14)";
+      activePillShadow =
+        "inset 0 0.5px 0 rgba(255, 255, 255, 0.52), inset 0 0 0 0.5px rgba(255, 255, 255, 0.24), 0 1px 4px rgba(0, 0, 0, 0.18)";
+      pillBackdropFilter = `blur(${pillBlur}px) saturate(145%) brightness(1.08)`;
+    }
+  }
+
   if (useDarkInk) {
     return {
       inkMode: "dark-ink",
@@ -84,8 +139,11 @@ function buildMenuBarTone(useDarkInk: boolean, suppressShadow: boolean): MenuBar
       iconColor: "rgba(15, 19, 28, 0.92)",
       textShadow: suppressShadow ? "none" : "0 0.5px 1px rgba(255, 255, 255, 0.35)",
       iconDropShadow: suppressShadow ? "none" : "drop-shadow(0 0.5px 1px rgba(255, 255, 255, 0.35))",
-      hoverPillBg: "rgba(15, 23, 42, 0.09)",
-      activePillBg: "rgba(15, 23, 42, 0.16)",
+      hoverPillBg,
+      activePillBg,
+      hoverPillShadow,
+      activePillShadow,
+      pillBackdropFilter,
       emblemCutoutColor: "rgba(255, 255, 255, 0.65)",
     };
   }
@@ -97,8 +155,11 @@ function buildMenuBarTone(useDarkInk: boolean, suppressShadow: boolean): MenuBar
     iconColor: "rgba(255, 255, 255, 0.96)",
     textShadow: suppressShadow ? "none" : "0 1px 2px rgba(0, 0, 0, 0.36)",
     iconDropShadow: suppressShadow ? "none" : "drop-shadow(0 1px 1.5px rgba(0, 0, 0, 0.38))",
-    hoverPillBg: "rgba(255, 255, 255, 0.16)",
-    activePillBg: "rgba(255, 255, 255, 0.24)",
+    hoverPillBg,
+    activePillBg,
+    hoverPillShadow,
+    activePillShadow,
+    pillBackdropFilter,
     emblemCutoutColor: "rgba(0, 0, 0, 0.42)",
   };
 }
@@ -126,7 +187,7 @@ export function resolveMenuBarAppearance(input: MenuBarAppearanceInput): MenuBar
         : "1px solid rgba(255, 255, 255, 0.14)",
       boxShadow: "none",
       backdropFilter: "none",
-      tone: buildMenuBarTone(isLight, true),
+      tone: buildMenuBarTone(isLight, true, { slider, reduceTransparency }),
     };
   }
 
@@ -152,7 +213,7 @@ export function resolveMenuBarAppearance(input: MenuBarAppearanceInput): MenuBar
         ? "inset 0 1px 0 rgba(255, 255, 255, 0.48)"
         : "inset 0 1px 0 rgba(255, 255, 255, 0.14)",
       backdropFilter: `blur(${blurSigmaPx}px) saturate(${satPct}%)`,
-      tone: buildMenuBarTone(isLight, true),
+      tone: buildMenuBarTone(isLight, true, { slider, reduceTransparency }),
     };
   }
 
@@ -168,7 +229,7 @@ export function resolveMenuBarAppearance(input: MenuBarAppearanceInput): MenuBar
     borderBottom: "none",
     boxShadow: "none",
     backdropFilter: "none",
-    tone: buildMenuBarTone(useDarkInk, false),
+    tone: buildMenuBarTone(useDarkInk, false, { slider, reduceTransparency }),
   };
 }
 

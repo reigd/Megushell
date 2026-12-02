@@ -4,6 +4,7 @@ import { motion } from "motion/react";
 import type { ResolvedTheme } from "../design/glass.tokens";
 import { MENUBAR_METRICS } from "../design/menubar.tokens";
 import { MOTION_TIMINGS } from "../design/motion.tokens";
+import { translate, useI18n } from "../shared/i18n";
 import { getNativeBridge } from "../shared/ipc/bridge";
 import type {
   DockContextMenuPayload,
@@ -59,6 +60,7 @@ export function DockContextMenu({
   onDismiss,
 }: DockContextMenuProps) {
   const bridge = useMemo(() => getNativeBridge(), []);
+  const { language, t } = useI18n();
   const [altPressed, setAltPressed] = useState(false);
   const [highlightedId, setHighlightedId] = useState<string | null>(null);
   const [submenuOpen, setSubmenuOpen] = useState(false);
@@ -122,57 +124,61 @@ export function DockContextMenu({
     }
 
     if (payload.kind === "trash") {
-      out.push({ id: "open-trash", label: "Open", action: "open-trash" });
+      out.push({ id: "open-trash", label: translate(language, "dock.menu.open"), action: "open-trash" });
       return out;
     }
 
     if (payload.kind === "app") {
       out.push({
         id: "options",
-        label: "Options",
+        label: translate(language, "dock.menu.options"),
         hasSubmenu: true,
       });
       out.push({ type: "separator", id: "sep-opts" });
     }
 
     if (payload.isBackgroundOnly) {
-      out.push({ id: "open", label: "Open", action: "open" });
+      out.push({ id: "open", label: translate(language, "dock.menu.open"), action: "open" });
       out.push({
         id: "stop-bg",
-        label: "Stop Running in Background",
+        label: translate(language, "dock.menu.stopBackground"),
         action: "stop-background",
       });
       return out;
     }
 
     if (payload.kind === "finder") {
-      out.push({ id: "open-finder", label: "New Finder Window", action: "open" });
+      out.push({
+        id: "open-finder",
+        label: translate(language, "dock.menu.newFinderWindow"),
+        action: "open",
+      });
       if (payload.isRunning) {
-        out.push({ id: "hide-finder", label: "Hide", action: "hide" });
+        out.push({ id: "hide-finder", label: translate(language, "dock.menu.hide"), action: "hide" });
       }
       return out;
     }
 
     if (!payload.isRunning) {
-      out.push({ id: "open", label: "Open", action: "open" });
+      out.push({ id: "open", label: translate(language, "dock.menu.open"), action: "open" });
       return out;
     }
 
-    out.push({ id: "hide", label: "Hide", action: "hide" });
+    out.push({ id: "hide", label: translate(language, "dock.menu.hide"), action: "hide" });
     out.push({
       id: "quit",
-      label: altPressed ? "Force Quit" : "Quit",
+      label: altPressed ? translate(language, "dock.menu.forceQuit") : translate(language, "dock.menu.quit"),
       action: altPressed ? "force-quit" : "quit",
       danger: altPressed,
     });
     return out;
-  }, [altPressed, payload]);
+  }, [altPressed, language, payload]);
 
   const optionSubRows: MenuRowDef[] = useMemo(
     () => [
       {
         id: "opt-pin",
-        label: "Keep in Dock",
+        label: translate(language, "dock.menu.keepInDock"),
         action: "toggle-pin",
         checked: payload.isPinned,
       },
@@ -180,25 +186,25 @@ export function DockContextMenu({
         ? [
             {
               id: "opt-remove-recent",
-              label: "Remove from Dock",
+              label: translate(language, "dock.menu.removeFromDock"),
               action: "remove-recent" as const,
             },
           ]
         : []),
       {
         id: "opt-login",
-        label: "Open at Login",
+        label: translate(language, "dock.menu.openAtLogin"),
         action: "toggle-open-at-login",
         checked: payload.openAtLogin,
       },
       {
         id: "opt-explorer",
-        label: "Show in Explorer",
+        label: translate(language, "dock.menu.showInExplorer"),
         action: "show-in-explorer",
         disabled: !payload.exePath || payload.exePath.startsWith("shell:"),
       },
     ],
-    [payload.exePath, payload.isPinned, payload.openAtLogin]
+    [language, payload.exePath, payload.isPinned, payload.openAtLogin, payload.isRunning]
   );
 
   const actionableRows = useMemo(
@@ -455,7 +461,9 @@ export function DockContextMenu({
             <div
               className="gg-menu-list"
               role="menu"
-              aria-label={`${payload.appLabel} Dock Options`}
+              aria-label={t("dock.menu.aria", {
+                label: payload.kind === "trash" ? t("dock.trash") : payload.appLabel,
+              })}
             >
               {rows.map((entry) => {
                 if (!("label" in entry)) {
@@ -536,7 +544,7 @@ export function DockContextMenu({
                   borderRadius={MENUBAR_METRICS.menuRadius}
                   padding={MENUBAR_METRICS.menuPadding}
                 >
-                <div className="gg-menu-list" role="menu" aria-label="Options">
+                <div className="gg-menu-list" role="menu" aria-label={t("dock.menu.options")}>
                   {optionSubRows.map((sub) => {
                     const active = !sub.disabled && submenuHighlightId === sub.id;
                     const blinking = blinkingId === sub.id;

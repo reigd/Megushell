@@ -19,6 +19,7 @@ import {
   type ShellSettings,
   type SystemStatusSnapshot,
 } from "../shared/ipc/types";
+import { normalizeAppLanguage, translate } from "../shared/i18n";
 import { formatMenuBarClockParts } from "./menuGeometry";
 import type { TopMenuDefinition, TopMenuKey } from "./menuTypes";
 
@@ -248,6 +249,9 @@ export function MenuBarStrip({
     WebkitBackdropFilter: hasStaticWallpaper ? "none" : appearance.backdropFilter,
     "--gg-mb-hover": tone.hoverPillBg,
     "--gg-mb-active": tone.activePillBg,
+    "--gg-mb-hover-shadow": tone.hoverPillShadow,
+    "--gg-mb-active-shadow": tone.activePillShadow,
+    "--gg-mb-pill-backdrop": tone.pillBackdropFilter,
     "--gg-mb-bg-alpha": String(appearance.tintAlpha),
     "--gg-mb-icon-shadow": tone.iconDropShadow,
     "--gg-emblem-cutout": tone.emblemCutoutColor,
@@ -265,12 +269,17 @@ export function MenuBarStrip({
         : "is-transparent-bar";
   const themeClass = theme === "light" ? "gg-theme-light" : "gg-theme-dark";
 
+  const lang = normalizeAppLanguage(settings.language);
+  const t = (key: Parameters<typeof translate>[1], params?: Record<string, string | number>) =>
+    translate(lang, key, params);
+
   const clockParts = formatMenuBarClockParts(now, {
     showDayOfWeek: settings.showDayOfWeek,
     showClockDate: settings.showClockDate,
     clockUse24h: settings.clockUse24h,
     showClockSeconds: settings.showClockSeconds,
     showClockAmPm: settings.showClockAmPm ?? true,
+    language: lang,
   });
   const oddSecond = now.getSeconds() % 2 === 1;
 
@@ -343,7 +352,7 @@ export function MenuBarStrip({
           className={`gg-mb-btn is-status ${activeTrigger === "bluetooth" ? "is-open" : ""} ${
             isReordering ? "is-reordering" : ""
           }`.trim()}
-          aria-label="Bluetooth"
+          aria-label={t("menubar.aria.bluetooth")}
           aria-expanded={activeTrigger === "bluetooth"}
           onPointerDown={(e) => startAltReorderDrag("bluetooth", e)}
           onMouseDown={(e) => {
@@ -372,7 +381,7 @@ export function MenuBarStrip({
           className={`gg-mb-btn is-status ${activeTrigger === "display" ? "is-open" : ""} ${
             isReordering ? "is-reordering" : ""
           }`.trim()}
-          aria-label="Display Brightness"
+          aria-label={t("menubar.aria.display")}
           aria-expanded={activeTrigger === "display"}
           onPointerDown={(e) => startAltReorderDrag("display", e)}
           onMouseDown={(e) => {
@@ -402,7 +411,7 @@ export function MenuBarStrip({
           className={`gg-mb-btn is-status ${activeTrigger === "input-source" ? "is-open" : ""} ${
             isReordering ? "is-reordering" : ""
           }`.trim()}
-          aria-label={`Input Source ${status.inputSourceCode || "EN"}`}
+          aria-label={t("menubar.aria.inputSource", { code: status.inputSourceCode || "EN" })}
           aria-expanded={activeTrigger === "input-source"}
           onPointerDown={(e) => startAltReorderDrag("input-source", e)}
           onMouseDown={(e) => {
@@ -427,7 +436,7 @@ export function MenuBarStrip({
           className={`gg-mb-btn is-status ${activeTrigger === "sound" ? "is-open" : ""} ${
             isReordering ? "is-reordering" : ""
           }`.trim()}
-          aria-label="Sound"
+          aria-label={t("menubar.aria.sound")}
           aria-expanded={activeTrigger === "sound"}
           onPointerDown={(e) => startAltReorderDrag("sound", e)}
           onMouseDown={(e) => {
@@ -457,7 +466,7 @@ export function MenuBarStrip({
           className={`gg-mb-btn is-status ${activeTrigger === "battery" ? "is-open" : ""} ${
             isReordering ? "is-reordering" : ""
           }`.trim()}
-          aria-label="Battery"
+          aria-label={t("menubar.aria.battery")}
           aria-expanded={activeTrigger === "battery"}
           onPointerDown={(e) => startAltReorderDrag("battery", e)}
           onMouseDown={(e) => {
@@ -490,7 +499,11 @@ export function MenuBarStrip({
           className={`gg-mb-btn is-status ${activeTrigger === "network" ? "is-open" : ""} ${
             isReordering ? "is-reordering" : ""
           }`.trim()}
-          aria-label={status.networkKind === "ethernet" ? "Ethernet" : "Wi-Fi"}
+          aria-label={
+            status.networkKind === "ethernet"
+              ? t("menubar.aria.ethernet")
+              : t("menubar.aria.wifi")
+          }
           aria-expanded={activeTrigger === "network"}
           onPointerDown={(e) => startAltReorderDrag("network", e)}
           onMouseDown={(e) => {
@@ -518,7 +531,7 @@ export function MenuBarStrip({
         className={`gg-mb-btn is-status ${activeTrigger === "spotlight" ? "is-open" : ""} ${
           isReordering ? "is-reordering" : ""
         }`.trim()}
-        aria-label="Spotlight"
+        aria-label={t("menubar.aria.spotlight")}
         aria-expanded={activeTrigger === "spotlight"}
         onPointerDown={(e) => startAltReorderDrag("spotlight", e)}
         onMouseDown={(e) => {
@@ -537,10 +550,10 @@ export function MenuBarStrip({
       ref={stripRef}
       className={`gg-mb-strip ${themeClass} ${surfaceClass} ${hiddenByAutohide ? "is-autohidden" : ""} ${
         hasStaticWallpaper ? "has-static-wallpaper" : ""
-      }`.trim()}
+      } ${settings.showMenuBarHoverPill ? "has-hover-pill" : ""}`.trim()}
       style={stripStyle}
       role="menubar"
-      aria-label="GGShell menu bar"
+      aria-label={t("menubar.aria.bar")}
     >
       {hasStaticWallpaper && staticWallpaperUrl && (
         <>
@@ -568,7 +581,7 @@ export function MenuBarStrip({
         <button
           type="button"
           data-action="show-desktop"
-          aria-label="Show Desktop"
+          aria-label={t("menubar.aria.showDesktop")}
           className="gg-mb-desktop-corner"
           onMouseDown={(e) => {
             if (e.button !== 0) return;
@@ -582,7 +595,7 @@ export function MenuBarStrip({
             type="button"
             role="menuitem"
             data-trigger-key={m.key}
-            aria-label={m.isEmblem ? "GGShell menu" : m.title}
+            aria-label={m.isEmblem ? t("menubar.aria.shellMenu") : m.title}
             aria-expanded={activeTrigger === m.key}
             className={`gg-mb-btn ${m.isEmblem ? "is-emblem" : ""} ${m.isBold ? "is-app-title" : ""} ${
               activeTrigger === m.key ? "is-open" : ""
@@ -608,7 +621,7 @@ export function MenuBarStrip({
             type="button"
             data-trigger-key="overflow"
             className={`gg-mb-btn is-status is-overflow ${activeTrigger === "overflow" ? "is-open" : ""}`.trim()}
-            aria-label="More Menu Bar Items"
+            aria-label={t("menubar.aria.overflow")}
             aria-expanded={activeTrigger === "overflow"}
             onMouseDown={(e) => {
               if (e.button !== 0) return;
@@ -628,7 +641,7 @@ export function MenuBarStrip({
               type="button"
               data-trigger-key="control-center"
               className={`gg-mb-btn is-status ${activeTrigger === "control-center" ? "is-open" : ""}`.trim()}
-              aria-label="Control Center"
+              aria-label={t("menubar.aria.controlCenter")}
               aria-expanded={activeTrigger === "control-center"}
               onMouseDown={(e) => {
                 if (e.button !== 0) return;
@@ -644,7 +657,7 @@ export function MenuBarStrip({
             type="button"
             data-trigger-key="calendar"
             className={`gg-mb-btn is-status is-clock ${activeTrigger === "calendar" ? "is-open" : ""}`.trim()}
-            aria-label="Clock and Calendar"
+            aria-label={t("menubar.aria.clockCalendar")}
             aria-expanded={activeTrigger === "calendar"}
             onMouseDown={(e) => {
               if (e.button !== 0) return;
