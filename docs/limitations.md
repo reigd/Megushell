@@ -1,6 +1,6 @@
 # GGShell Known Limitations (1.0.0)
 
-1. **No third-party tray icons (menu extras) in 1.0.0:** Windows `Shell_NotifyIcon` tray icons from third-party applications are not mirrored into the GGShell menu bar in 1.0.0.
+1. **Third-party tray icons (`Shell_NotifyIcon`) mirroring:** Active Windows notification area icons are mirrored into the GGShell Menu Bar (to the left of the input-source badge) by intercepting `Shell_NotifyIcon` `WM_COPYDATA` packets via a hidden shadow `Shell_TrayWnd` and broadcasting `TaskbarCreated` on startup. Applications that ignore `TaskbarCreated` after launch or run elevated (UAC Admin) while GGShell runs un-elevated (UIPI) cannot update or receive forwarded tray clicks until refreshed or run at matching privilege.
 2. **Foreign application menus:** Windows applications do not expose a single uniform macOS-style menu bar model to external shells in 1.0.0. App menus (`File`, `Edit`, `View`, `Window`, `Help`) map to standard Windows shortcuts (`Ctrl+Z`, `Ctrl+C`, `F11`, `WM_CLOSE`, etc.) documented in `docs/mappings.md`. Live UI Automation menu mirroring is deferred post-1.0.
 3. **Elevated (Administrator) foreground windows & UIPI:** Windows User Interface Privilege Isolation (UIPI) blocks a standard-privilege `WH_KEYBOARD_LL` / `SendInput` hook from intercepting or forwarding synthetic keystrokes when an elevated (UAC Admin) window is in the foreground.
 4. **HDR rendering & Genie effect:** Out of scope for 1.0.0 (specular highlights are SDR-simulated; minimize uses Scale effect).

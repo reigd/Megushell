@@ -142,7 +142,7 @@ pub fn hwnd_from_webview<R: tauri::Runtime>(win: &WebviewWindow<R>) -> AppResult
     }
 }
 
-fn encode_base64(bytes: &[u8]) -> String {
+pub(crate) fn encode_base64(bytes: &[u8]) -> String {
     const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
     for chunk in bytes.chunks(3) {
@@ -1542,79 +1542,6 @@ pub(crate) fn compute_popover_window_rect(
     )
 }
 
-/// Captures desktop pixels directly behind a transparent popover window before it is shown.
-/// When the popover HWND is already visible (for instance when hovering across menu bar items
-/// or switching Dock icons), hides it and flushes one DWM composition frame first so the old
-/// menu panel is never baked into the new panel's glass backdrop.
-pub(crate) fn capture_popover_backdrop_json(
-    popover_win: &WebviewWindow,
-    left: i32,
-    top: i32,
-    width: i32,
-    height: i32,
-) -> Option<serde_json::Value> {
-    if width <= 0 || height <= 0 {
-        return None;
-    }
-
-    if let Ok(hwnd) = hwnd_from_webview(popover_win) {
-        let was_visible = popover_win.is_visible().unwrap_or(false);
-        // SAFETY: Clear any prior companion blur before sampling and hide visible popover without focus loss.
-        unsafe {
-            let _ = ffi::gg_sync_window_backdrop_blur(hwnd, 0, 0, 0, 0, 0, 0, 0.0, 1.0);
-            if was_visible {
-                let _ =
-                    ffi::gg_position_window(hwnd, left, top, width.max(64), height.max(64), 0, 0);
-                ffi::gg_dwm_flush_frame();
-            }
-        }
-    }
-
-    let mut png_ptr: *mut u8 = std::ptr::null_mut();
-    let mut len: u32 = 0;
-    let mut cap_w: i32 = 0;
-    let mut cap_h: i32 = 0;
-    let mut sampled_luminance: f64 = 0.5;
-    let mut elapsed_ms: f64 = 0.0;
-
-    // SAFETY: All out-pointers reference valid stack locals; `png_ptr` is freed via `gg_free_buffer`.
-    let res = unsafe {
-        ffi::gg_capture_blurred_screen_rect_png(
-            left,
-            top,
-            width,
-            height,
-            0.0,
-            &mut png_ptr,
-            &mut len,
-            &mut cap_w,
-            &mut cap_h,
-            &mut sampled_luminance,
-            &mut elapsed_ms,
-        )
-    };
-    if res.code != 0 || png_ptr.is_null() || len == 0 {
-        if !png_ptr.is_null() {
-            // SAFETY: Allocated by `shellcore`.
-            unsafe { ffi::gg_free_buffer(png_ptr.cast()) };
-        }
-        return None;
-    }
-
-    // SAFETY: `png_ptr` points to `len` valid bytes allocated by `gg_capture_blurred_screen_rect_png`.
-    let slice = unsafe { std::slice::from_raw_parts(png_ptr, len as usize) };
-    let b64 = encode_base64(slice);
-    // SAFETY: Buffer ownership returns to C++ allocator via `gg_free_buffer`.
-    unsafe { ffi::gg_free_buffer(png_ptr.cast()) };
-
-    Some(serde_json::json!({
-        "dataUrl": format!("data:image/png;base64,{b64}"),
-        "sampledLuminance": sampled_luminance.clamp(0.0, 1.0),
-        "width": cap_w,
-        "height": cap_h,
-    }))
-}
-
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PopoverOpenAnimDto {
@@ -1734,7 +1661,7 @@ fn should_reveal_popover_for_seq(state: &AppState, seq: u64) -> bool {
 
 pub(crate) fn spawn_popover_reveal_fallback(app: AppHandle, seq: u64) {
     drop(tauri::async_runtime::spawn_blocking(move || {
-        std::thread::sleep(std::time::Duration::from_millis(180));
+        std::thread::sleep(std::time::Duration::from_millis(650));
         if let Some(st) = app.try_state::<AppState>() {
             let _ = try_reveal_popover_for_seq(&app, &st, seq, None);
         }
@@ -1844,7 +1771,6 @@ pub async fn open_dock_context_menu_popover(
     let win = get_or_create_popover_window(&app)?;
     let hwnd = hwnd_from_webview(&win)?;
     let reveal_seq = begin_cloaked_popover_transition(&state, hwnd);
-    let backdrop = capture_popover_backdrop_json(&win, left, top, width, height);
 
     if let Some(obj) = payload.as_object_mut() {
         obj.insert(
@@ -1858,11 +1784,7 @@ pub async fn open_dock_context_menu_popover(
             }),
         );
         obj.insert("_revealSeq".to_string(), serde_json::json!(reveal_seq));
-        if let Some(snap) = backdrop {
-            obj.insert("_backdrop".to_string(), snap);
-        } else {
-            obj.remove("_backdrop");
-        }
+        obj.remove("_backdrop");
     }
 
     if let Ok(mut guard) = state.pending_dock_menu.lock() {

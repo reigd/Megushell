@@ -157,12 +157,39 @@ pub struct GgSystemStatus {
 
 #[repr(C)]
 #[derive(Debug, Copy, Clone)]
+pub struct GgTopLuminanceZones {
+    pub overall: f64,
+    pub left: f64,
+    pub right: f64,
+}
+
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
 pub struct GgRecentItem {
     pub label: [c_char; 260],
     pub path: [c_char; 520],
     pub is_app: u8,
     pub modified_ms: i64,
 }
+
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct GgTrayIconInfo {
+    pub id: [c_char; 96],
+    pub owner_hwnd: isize,
+    pub uid: u32,
+    pub pid: u32,
+    pub callback_message: u32,
+    pub version: u32,
+    pub tooltip: [c_char; 260],
+    pub app_name: [c_char; 128],
+    pub exe_path: [c_char; 520],
+    pub icon_png: *mut u8,
+    pub icon_png_len: u32,
+}
+
+pub type GgTrayChangedCallback =
+    Option<unsafe extern "C" fn(generation: u64, user_data: *mut c_void)>;
 
 pub type GgMenuOutsideClickCallback =
     Option<unsafe extern "C" fn(screen_x: i32, screen_y: i32, user_data: *mut c_void)>;
@@ -207,6 +234,7 @@ extern "C" {
         out_height: *mut i32,
         out_elapsed_ms: *mut f64,
     ) -> GgResult;
+    #[allow(dead_code)]
     pub fn gg_capture_blurred_screen_rect_png(
         left: i32,
         top: i32,
@@ -220,6 +248,7 @@ extern "C" {
         out_luminance: *mut f64,
         out_elapsed_ms: *mut f64,
     ) -> GgResult;
+    #[allow(dead_code)]
     pub fn gg_dwm_flush_frame();
     pub fn gg_apply_dwm_backdrop_fallback(hwnd: isize, backdrop_type: i32) -> GgResult;
     pub fn gg_release_glass_gpu() -> GgResult;
@@ -431,6 +460,13 @@ extern "C" {
         strip_height_px: i32,
         out_luminance: *mut f64,
     ) -> GgResult;
+    pub fn gg_sample_monitor_top_luminance_zones(
+        monitor_index: u32,
+        strip_height_px: i32,
+        left_width_px: i32,
+        right_width_px: i32,
+        out_zones: *mut GgTopLuminanceZones,
+    ) -> GgResult;
     pub fn gg_set_menu_outside_click_watch(
         enabled: u8,
         exclude_hwnds: *const isize,
@@ -464,6 +500,25 @@ extern "C" {
     ) -> GgResult;
     pub fn gg_free_recent_items(ptr: *mut GgRecentItem);
     pub fn gg_open_system_action(action_utf8: *const c_char, arg_utf8: *const c_char) -> GgResult;
+
+    pub fn gg_start_tray_monitor(cb: GgTrayChangedCallback, user_data: *mut c_void) -> GgResult;
+    pub fn gg_stop_tray_monitor();
+    pub fn gg_enumerate_tray_icons(
+        out_icons: *mut *mut GgTrayIconInfo,
+        out_count: *mut u32,
+    ) -> GgResult;
+    pub fn gg_free_tray_icons(icons: *mut GgTrayIconInfo, count: u32);
+    pub fn gg_tray_icon_interact(
+        id_utf8: *const c_char,
+        action: u32,
+        screen_x: i32,
+        screen_y: i32,
+        rect_left: i32,
+        rect_top: i32,
+        rect_right: i32,
+        rect_bottom: i32,
+    ) -> GgResult;
+    pub fn gg_tray_refresh_icons() -> GgResult;
 }
 
 pub fn cstr_array_to_string(buf: &[c_char]) -> String {

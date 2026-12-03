@@ -43,6 +43,7 @@ export interface MenuBarAdaptiveTone {
   activePillShadow: string;
   pillBackdropFilter: string;
   emblemCutoutColor: string;
+  batteryPlugColor: string;
 }
 
 export interface MenuBarAppearanceInput {
@@ -51,6 +52,7 @@ export interface MenuBarAppearanceInput {
   theme: ResolvedTheme;
   liquidGlass?: number;
   reduceTransparency?: boolean;
+  previousInkMode?: "light-ink" | "dark-ink";
 }
 
 export interface MenuBarAppearance {
@@ -145,6 +147,7 @@ function buildMenuBarTone(
       activePillShadow,
       pillBackdropFilter,
       emblemCutoutColor: "rgba(255, 255, 255, 0.65)",
+      batteryPlugColor: "#ffffff",
     };
   }
 
@@ -161,6 +164,7 @@ function buildMenuBarTone(
     activePillShadow,
     pillBackdropFilter,
     emblemCutoutColor: "rgba(0, 0, 0, 0.42)",
+    batteryPlugColor: "rgba(15, 19, 28, 0.88)",
   };
 }
 
@@ -217,7 +221,12 @@ export function resolveMenuBarAppearance(input: MenuBarAppearanceInput): MenuBar
     };
   }
 
-  const useDarkInk = lum >= 0.55;
+  const useDarkInk =
+    input.previousInkMode === "dark-ink"
+      ? lum > 0.46
+      : input.previousInkMode === "light-ink"
+        ? lum >= 0.56
+        : lum >= 0.55;
   return {
     mode: "transparent",
     theme: input.theme,
@@ -230,6 +239,87 @@ export function resolveMenuBarAppearance(input: MenuBarAppearanceInput): MenuBar
     boxShadow: "none",
     backdropFilter: "none",
     tone: buildMenuBarTone(useDarkInk, false, { slider, reduceTransparency }),
+  };
+}
+
+export interface MenuBarZoneTonesInput {
+  overallLuminance: number;
+  leftLuminance?: number;
+  rightLuminance?: number;
+  showBackground: boolean;
+  theme: ResolvedTheme;
+  liquidGlass?: number;
+  reduceTransparency?: boolean;
+  previousLeftInk?: "light-ink" | "dark-ink";
+  previousRightInk?: "light-ink" | "dark-ink";
+}
+
+export interface MenuBarZoneTonesResult {
+  appearance: MenuBarAppearance;
+  leftTone: MenuBarAdaptiveTone;
+  rightTone: MenuBarAdaptiveTone;
+}
+
+/**
+ * Resolves unified or split left/right ink tones for the transparent Menu Bar,
+ * preserving cohesive ink on uniform/gradient scenes and independent left/right
+ * contrast when opposite sides sit over high-contrast light vs dark windows.
+ */
+export function resolveMenuBarZoneTones(input: MenuBarZoneTonesInput): MenuBarZoneTonesResult {
+  const previousUnified =
+    input.previousLeftInk && input.previousLeftInk === input.previousRightInk
+      ? input.previousLeftInk
+      : undefined;
+  const appearance = resolveMenuBarAppearance({
+    wallpaperTopLuminance: input.overallLuminance,
+    showBackground: input.showBackground,
+    theme: input.theme,
+    liquidGlass: input.liquidGlass,
+    reduceTransparency: input.reduceTransparency,
+    previousInkMode: previousUnified,
+  });
+
+  if (input.reduceTransparency || input.showBackground) {
+    return {
+      appearance,
+      leftTone: appearance.tone,
+      rightTone: appearance.tone,
+    };
+  }
+
+  const overallLum = clampUnitBar(input.overallLuminance, input.theme === "light" ? 0.7 : 0.2);
+  const rawLeft = clampUnitBar(input.leftLuminance, overallLum);
+  const rawRight = clampUnitBar(input.rightLuminance, overallLum);
+  if (Math.abs(rawLeft - rawRight) < 0.14) {
+    return {
+      appearance,
+      leftTone: appearance.tone,
+      rightTone: appearance.tone,
+    };
+  }
+
+  const leftTone = resolveMenuBarAppearance({
+    wallpaperTopLuminance: rawLeft,
+    showBackground: false,
+    theme: input.theme,
+    liquidGlass: input.liquidGlass,
+    reduceTransparency: false,
+    previousInkMode: input.previousLeftInk,
+  }).tone;
+
+  const rightTone = resolveMenuBarAppearance({
+    wallpaperTopLuminance: rawRight,
+    showBackground: false,
+    theme: input.theme,
+    liquidGlass: input.liquidGlass,
+    reduceTransparency: false,
+    previousInkMode: input.previousRightInk,
+  }).tone;
+
+  return {
+    appearance,
+    leftTone,
+    rightTone,
   };
 }
 

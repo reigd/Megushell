@@ -68,6 +68,7 @@ fn main() {
         "../native/src/dock_shell.cpp",
         "../native/src/menubar_shell.cpp",
         "../native/src/media_smtc.cpp",
+        "../native/src/tray_icons.cpp",
         "../native/guardian/main.cpp",
         "installer-hooks.nsh",
         "../scripts/restore-explorer.ps1",

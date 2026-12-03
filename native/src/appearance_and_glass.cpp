@@ -526,11 +526,13 @@ struct TopLumCache {
   std::mutex mtx;
   uint32_t monitor_index = UINT32_MAX;
   int32_t strip_px = 0;
+  int32_t left_w = 0;
+  int32_t right_w = 0;
   std::wstring wallpaper_path;
   uint64_t wallpaper_mtime = 0;
   COLORREF bg_color = 0;
   DESKTOP_WALLPAPER_POSITION pos = DWPOS_FILL;
-  double luminance = 0.5;
+  gg::StripLuminanceSample sample{};
 };
 
 TopLumCache& top_lum_cache() {
@@ -596,69 +598,6 @@ void shutdown_glass_cache() {
 void shutdown_menu_keyboard_hook();
 void shutdown_appbar_runtime();
 void shutdown_taskbar_watcher();
-struct TopLumCache {
-  std::mutex mtx;
-  uint32_t monitor_index = UINT32_MAX;
-  int32_t strip_px = 0;
-  std::wstring wallpaper_path;
-  uint64_t wallpaper_mtime = 0;
-  COLORREF bg_color = 0;
-  DESKTOP_WALLPAPER_POSITION pos = DWPOS_FILL;
-  double luminance = 0.5;
-};
-
-TopLumCache& top_lum_cache() {
-  static TopLumCache cache;
-  return cache;
-}
-
-HRESULT resolve_monitor_wallpaper_spec(
-    uint32_t monitor_index,
-    int& out_mon_w,
-    int& out_mon_h,
-    std::wstring& out_path,
-    COLORREF& out_bg,
-    DESKTOP_WALLPAPER_POSITION& out_pos) {
-  MonitorEnumCtx mon_ctx;
-  EnumDisplayMonitors(nullptr, nullptr, monitor_enum_proc, reinterpret_cast<LPARAM>(&mon_ctx));
-  if (mon_ctx.list.empty()) {
-    return HRESULT_FROM_WIN32(ERROR_NOT_FOUND);
-  }
-  const uint32_t idx = monitor_index < mon_ctx.list.size() ? monitor_index : 0;
-  const auto& mon = mon_ctx.list[idx];
-  out_mon_w = (std::max)(1, mon.right - mon.left);
-  out_mon_h = (std::max)(1, mon.bottom - mon.top);
-
-  out_path.clear();
-  out_bg = RGB(27, 58, 92);
-  out_pos = DWPOS_FILL;
-
-  ComPtr<IDesktopWallpaper> desk;
-  HRESULT hr = CoCreateInstance(CLSID_DesktopWallpaper, nullptr, CLSCTX_LOCAL_SERVER, IID_PPV_ARGS(&desk));
-  if (SUCCEEDED(hr)) {
-    desk->GetBackgroundColor(&out_bg);
-    desk->GetPosition(&out_pos);
-
-    UINT count = 0;
-    if (SUCCEEDED(desk->GetMonitorDevicePathCount(&count)) && count > 0) {
-      const UINT id_idx = idx < count ? idx : 0;
-      CoTaskStr mon_id;
-      if (SUCCEEDED(desk->GetMonitorDevicePathAt(id_idx, &mon_id.ptr)) && mon_id.ptr) {
-        CoTaskStr wp_str;
-        if (SUCCEEDED(desk->GetWallpaper(mon_id.ptr, &wp_str.ptr)) && wp_str.ptr) {
-          out_path = wp_str.ptr;
-        }
-      }
-    }
-    if (out_path.empty()) {
-      CoTaskStr wp_str;
-      if (SUCCEEDED(desk->GetWallpaper(nullptr, &wp_str.ptr)) && wp_str.ptr) {
-        out_path = wp_str.ptr;
-      }
-    }
-  }
-  return S_OK;
-}
 
 }  // namespace gg
 
@@ -675,6 +614,7 @@ void gg_core_shutdown(void) {
   gg_stop_window_tracker();
   gg::shutdown_menu_keyboard_hook();
   gg::shutdown_appbar_runtime();
+  gg::shutdown_tray_monitor();
   gg::shutdown_taskbar_watcher();
   gg::shutdown_backdrop_blur_runtime();
   gg::shutdown_glass_cache();
@@ -965,37 +905,74 @@ GgResult gg_release_glass_gpu(void) {
   }
 }
 
-GgResult gg_sample_monitor_top_luminance(
+GgResult gg_sample_monitor_top_luminance_zones(
     uint32_t monitor_index,
     int32_t strip_height_px,
-    double* out_luminance) {
-  if (!out_luminance) {
-    return gg::err_result(ERROR_INVALID_PARAMETER, "out_luminance is null");
+    int32_t left_width_px,
+    int32_t right_width_px,
+    GgTopLuminanceZones* out_zones) {
+  if (!out_zones) {
+    return gg::err_result(ERROR_INVALID_PARAMETER, "out_zones is null");
   }
-  *out_luminance = 0.5;
+  out_zones->overall = 0.5;
+  out_zones->left = 0.5;
+  out_zones->right = 0.5;
+
   try {
     gg::ScopedComInit com;
-    int mon_w = 0;
-    int mon_h = 0;
+    MonitorEnumCtx mon_ctx;
+    EnumDisplayMonitors(nullptr, nullptr, monitor_enum_proc, reinterpret_cast<LPARAM>(&mon_ctx));
+    if (mon_ctx.list.empty()) {
+      return gg::err_result(ERROR_NOT_FOUND, "no monitors found");
+    }
+    const uint32_t idx = monitor_index < mon_ctx.list.size() ? monitor_index : 0;
+    const auto& mon = mon_ctx.list[idx];
+    const int32_t mon_w = (std::max)(int32_t{1}, mon.right - mon.left);
+    const int32_t mon_h = (std::max)(int32_t{1}, mon.bottom - mon.top);
+    const int32_t clamped_strip = (std::max)(int32_t{8}, (std::min)(int32_t{128}, strip_height_px));
+    const int32_t clamped_left = (std::max)(int32_t{0}, (std::min)(mon_w, left_width_px));
+    const int32_t clamped_right = (std::max)(int32_t{0}, (std::min)(mon_w, right_width_px));
+
+    gg::StripLuminanceSample live_sample{};
+    if (gg::sample_live_strip_luminance(
+            idx,
+            mon.left,
+            mon.top,
+            mon_w,
+            clamped_strip,
+            clamped_left,
+            clamped_right,
+            live_sample)) {
+      out_zones->overall = live_sample.overall;
+      out_zones->left = live_sample.left;
+      out_zones->right = live_sample.right;
+      return gg::ok_result();
+    }
+
+    int spec_w = mon_w;
+    int spec_h = mon_h;
     std::wstring wallpaper_path;
     COLORREF bg_color = RGB(27, 58, 92);
     DESKTOP_WALLPAPER_POSITION pos = DWPOS_FILL;
-    if (FAILED(resolve_monitor_wallpaper_spec(monitor_index, mon_w, mon_h, wallpaper_path, bg_color, pos))) {
+    if (FAILED(resolve_monitor_wallpaper_spec(monitor_index, spec_w, spec_h, wallpaper_path, bg_color, pos))) {
       return gg::err_result(ERROR_NOT_FOUND, "no monitors found");
     }
 
-    const int clamped_strip = (std::max)(8, (std::min)(128, strip_height_px));
     const uint64_t wall_mtime = query_file_mtime(wallpaper_path);
     auto& cache = top_lum_cache();
     {
       std::lock_guard<std::mutex> lk(cache.mtx);
       if (cache.monitor_index == monitor_index &&
           cache.strip_px == clamped_strip &&
+          cache.left_w == clamped_left &&
+          cache.right_w == clamped_right &&
           cache.wallpaper_path == wallpaper_path &&
           cache.wallpaper_mtime == wall_mtime &&
           cache.bg_color == bg_color &&
           cache.pos == pos) {
-        *out_luminance = cache.luminance;
+        out_zones->overall = cache.sample.overall;
+        out_zones->left = cache.sample.left;
+        out_zones->right = cache.sample.right;
         return gg::ok_result();
       }
     }
@@ -1004,16 +981,21 @@ GgResult gg_sample_monitor_top_luminance(
       const double r = static_cast<double>(GetRValue(bg_color)) / 255.0;
       const double g = static_cast<double>(GetGValue(bg_color)) / 255.0;
       const double b = static_cast<double>(GetBValue(bg_color)) / 255.0;
-      const double lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+      const double lum = std::clamp(0.2126 * r + 0.7152 * g + 0.0722 * b, 0.0, 1.0);
+      const gg::StripLuminanceSample sample{lum, lum, lum};
       std::lock_guard<std::mutex> lk(cache.mtx);
       cache.monitor_index = monitor_index;
       cache.strip_px = clamped_strip;
+      cache.left_w = clamped_left;
+      cache.right_w = clamped_right;
       cache.wallpaper_path = wallpaper_path;
       cache.wallpaper_mtime = wall_mtime;
       cache.bg_color = bg_color;
       cache.pos = pos;
-      cache.luminance = lum;
-      *out_luminance = lum;
+      cache.sample = sample;
+      out_zones->overall = sample.overall;
+      out_zones->left = sample.left;
+      out_zones->right = sample.right;
       return gg::ok_result();
     }
 
@@ -1022,44 +1004,66 @@ GgResult gg_sample_monitor_top_luminance(
     if (FAILED(hr)) return gg::hr_err(hr, "IWICImagingFactory failed");
 
     const int sample_w = 160;
-    const int sample_h = (std::max)(12, static_cast<int>(std::lround(160.0 * static_cast<double>(mon_h) / static_cast<double>(mon_w))));
+    const int sample_h =
+        (std::max)(12, static_cast<int>(std::lround(160.0 * static_cast<double>(spec_h) / static_cast<double>(spec_w))));
     std::vector<uint8_t> pbgra;
     hr = load_wallpaper_bgra(wic.Get(), wallpaper_path, bg_color, pos, sample_w, sample_h, pbgra);
     if (FAILED(hr)) return gg::hr_err(hr, "load_wallpaper_bgra failed");
 
-    const double row_scale = static_cast<double>(sample_h) / static_cast<double>(mon_h);
+    const double row_scale = static_cast<double>(sample_h) / static_cast<double>(spec_h);
     const int rows = (std::min)(sample_h, (std::max)(2, static_cast<int>(std::ceil(clamped_strip * row_scale))));
-    double sum = 0.0;
-    size_t count = 0;
-    for (int y = 0; y < rows; ++y) {
-      const size_t row_off = static_cast<size_t>(y) * static_cast<size_t>(sample_w) * 4u;
-      for (int x = 0; x < sample_w; ++x) {
-        const size_t px = row_off + static_cast<size_t>(x) * 4u;
-        const double b = static_cast<double>(pbgra[px + 0]) / 255.0;
-        const double g = static_cast<double>(pbgra[px + 1]) / 255.0;
-        const double r = static_cast<double>(pbgra[px + 2]) / 255.0;
-        sum += 0.2126 * r + 0.7152 * g + 0.0722 * b;
-        ++count;
-      }
-    }
-    const double lum = count > 0 ? (std::max)(0.0, (std::min)(1.0, sum / static_cast<double>(count))) : 0.5;
+    const double col_scale = static_cast<double>(sample_w) / static_cast<double>(spec_w);
+    const int32_t scaled_left =
+        clamped_left > 0 ? (std::max)(1, static_cast<int32_t>(std::lround(clamped_left * col_scale))) : 0;
+    const int32_t scaled_right =
+        clamped_right > 0 ? (std::max)(1, static_cast<int32_t>(std::lround(clamped_right * col_scale))) : 0;
+
+    gg::StripLuminanceSample sample{};
+    gg::compute_bgra_strip_zone_luminance(
+        pbgra.data(),
+        sample_w,
+        rows,
+        static_cast<uint32_t>(sample_w * 4),
+        scaled_left,
+        scaled_right,
+        sample);
     {
       std::lock_guard<std::mutex> lk(cache.mtx);
       cache.monitor_index = monitor_index;
       cache.strip_px = clamped_strip;
+      cache.left_w = clamped_left;
+      cache.right_w = clamped_right;
       cache.wallpaper_path = wallpaper_path;
       cache.wallpaper_mtime = wall_mtime;
       cache.bg_color = bg_color;
       cache.pos = pos;
-      cache.luminance = lum;
+      cache.sample = sample;
     }
-    *out_luminance = lum;
+    out_zones->overall = sample.overall;
+    out_zones->left = sample.left;
+    out_zones->right = sample.right;
     return gg::ok_result();
   } catch (const std::exception& ex) {
     return gg::err_result(-1, ex.what());
   } catch (...) {
-    return gg::err_result(-1, "unknown error in gg_sample_monitor_top_luminance");
+    return gg::err_result(-1, "unknown error in gg_sample_monitor_top_luminance_zones");
   }
+}
+
+GgResult gg_sample_monitor_top_luminance(
+    uint32_t monitor_index,
+    int32_t strip_height_px,
+    double* out_luminance) {
+  if (!out_luminance) {
+    return gg::err_result(ERROR_INVALID_PARAMETER, "out_luminance is null");
+  }
+  *out_luminance = 0.5;
+  GgTopLuminanceZones zones{0.5, 0.5, 0.5};
+  GgResult res = gg_sample_monitor_top_luminance_zones(monitor_index, strip_height_px, 0, 0, &zones);
+  if (res.code == 0) {
+    *out_luminance = zones.overall;
+  }
+  return res;
 }
 
 GgResult gg_apply_dwm_backdrop_fallback(intptr_t hwnd_raw, int32_t backdrop_type) {

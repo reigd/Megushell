@@ -152,6 +152,10 @@
   background: linear-gradient(145deg, #ff6b4a, #e11d48);
 }
 
+.gg-set-squircle.is-tray {
+  background: linear-gradient(145deg, #34d399, #059669);
+}
+
 .gg-set-squircle.is-customization {
   background: linear-gradient(145deg, #f59e0b, #ea580c);
 }
@@ -645,4 +649,88 @@
 .gg-lang-preview-value {
   font-size: 13px;
   font-weight: 600;
+}
+
+/* Tray Visibility Pane */
+.gg-tray-set-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.gg-tray-set-actions .gg-mac-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.gg-tray-set-notice {
+  padding: 10px 14px;
+  border-radius: 10px;
+  font-size: calc(12px * var(--gg-ui-scale, 1));
+  line-height: 1.4;
+  color: var(--gg-text-secondary);
+  background: rgba(128, 138, 158, 0.12);
+  border: 1px solid rgba(128, 138, 158, 0.18);
+}
+
+.gg-theme-dark .gg-tray-set-notice {
+  background: rgba(255, 255, 255, 0.06);
+  border-color: rgba(255, 255, 255, 0.1);
+}
+
+.gg-tray-set-row .gg-set-row-copy {
+  min-width: 0;
+}
+
+.gg-tray-set-row .gg-set-row-title,
+.gg-tray-set-row .gg-set-row-desc {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.gg-tray-set-left {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+  flex: 1;
+}
+
+.gg-tray-set-icon-box {
+  width: 28px;
+  height: 28px;
+  border-radius: 7px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  background: rgba(128, 138, 158, 0.14);
+  border: 1px solid rgba(15, 23, 42, 0.08);
+  transition: opacity 0.16s ease, filter 0.16s ease;
+}
+
+.gg-theme-dark .gg-tray-set-icon-box {
+  background: rgba(255, 255, 255, 0.08);
+  border-color: rgba(255, 255, 255, 0.1);
+}
+
+.gg-tray-set-row.is-hidden .gg-tray-set-icon-box {
+  opacity: 0.45;
+  filter: grayscale(0.35);
+}
+
+.gg-tray-set-img {
+  width: 16px;
+  height: 16px;
+  object-fit: contain;
+  display: block;
+}
+
+.gg-tray-set-fallback {
+  font-size: 12px;
+  font-weight: 700;
+  color: inherit;
 }

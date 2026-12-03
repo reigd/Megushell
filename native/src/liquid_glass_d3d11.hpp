@@ -9,11 +9,11 @@
 namespace gg {
 
 struct LiquidGlassTileRect {
-  int32_t screen_x = 0;
-  int32_t screen_y = 0;
-  int32_t width = 0;
-  int32_t height = 0;
-  int32_t radius_px = 0;
+  float screen_x = 0.0f;
+  float screen_y = 0.0f;
+  float width = 0.0f;
+  float height = 0.0f;
+  float radius_px = 0.0f;
 };
 
 struct LiquidGlassRenderParams {
@@ -85,6 +85,15 @@ void eval_cubic_bezier(
     float& out_y,
     float& out_dy_dt) noexcept;
 
+void compute_scaled_liquid_glass_rects(
+    const std::vector<LiquidGlassTileRect>& base_rects,
+    float anchor_x,
+    float anchor_y,
+    float scale_x,
+    float scale_y,
+    float offset_y_px,
+    std::vector<LiquidGlassTileRect>& out_rects) noexcept;
+
 class LiquidGlassD3D11Runtime {
  public:
   LiquidGlassD3D11Runtime() noexcept;
@@ -132,6 +141,28 @@ class LiquidGlassD3D11Runtime {
   void play_jelly_close_animation(
       LiquidGlassSurfaceTarget& target,
       const LiquidGlassCloseAnimParams& params) noexcept;
+
+  bool poll_monitor_dirty_rects(
+      int32_t screen_x,
+      int32_t screen_y,
+      uint64_t poll_tick,
+      std::vector<RECT>& out_dirty_rects,
+      bool& out_full_dirty,
+      bool& out_has_update) noexcept;
+
+  bool render_roi_pixels_to_target(
+      LiquidGlassSurfaceTarget& target,
+      const uint8_t* src_bgra,
+      int32_t src_w,
+      int32_t src_h,
+      uint32_t src_stride,
+      int32_t roi_l,
+      int32_t roi_t,
+      const LiquidGlassRenderParams& params) noexcept;
+
+  bool rerender_cached_roi_to_target(
+      LiquidGlassSurfaceTarget& target,
+      const LiquidGlassRenderParams& params) noexcept;
 
   bool render_to_target(
       LiquidGlassSurfaceTarget& target,

@@ -7,6 +7,7 @@ export const EN_MESSAGES = {
   "settings.nav.appearance": "Appearance",
   "settings.nav.dock": "Desktop & Dock",
   "settings.nav.menubar": "Menu Bar",
+  "settings.nav.tray": "Tray",
   "settings.nav.customization": "Customization",
   "settings.nav.language": "Language",
 
@@ -131,6 +132,10 @@ export const EN_MESSAGES = {
   "settings.menubar.inputSource.aria": "Show Input Source in menu bar",
   "settings.menubar.inputSource.desc":
     "Show active keyboard language badge (e.g. EN / RU) and switch layouts from the menu bar.",
+  "settings.menubar.trayIcons.title": "System Tray Icons",
+  "settings.menubar.trayIcons.aria": "Show Windows System Tray Icons in menu bar",
+  "settings.menubar.trayIcons.desc":
+    "Mirror active Windows notification area icons directly to the left of the input source.",
   "settings.menubar.spotlight.title": "Spotlight",
   "settings.menubar.spotlight.aria": "Show Spotlight in menu bar",
   "settings.menubar.spotlight.desc":
@@ -174,6 +179,30 @@ export const EN_MESSAGES = {
     "Off (Apple) — glass pill appears only when a menu is open (LMB); On (GGShell) — pill also appears on cursor hover.",
   "settings.customization.menubarHoverPill.appleTitle": "Apple style (highlight when menu is open)",
   "settings.customization.menubarHoverPill.ggshellTitle": "GGShell style (highlight on cursor hover)",
+  "settings.customization.menubarTrayDrawer.title": "System tray drawer",
+  "settings.customization.menubarTrayDrawer.desc":
+    "Off (Apple) — tray icons appear directly on the menu bar; On (GGShell) — icons are grouped inside a compact tray button.",
+  "settings.customization.menubarTrayDrawer.appleTitle": "Apple style (inline icons on menu bar)",
+  "settings.customization.menubarTrayDrawer.ggshellTitle": "GGShell style (compact tray drawer)",
+
+  "settings.tray.section.general": "System Tray",
+  "settings.tray.section.icons": "Tray Icons",
+  "settings.tray.section.offlineHidden": "Hidden (Not Running)",
+  "settings.tray.overview.title": "Icon visibility",
+  "settings.tray.summary.visible": "{visible} of {total} active icons shown",
+  "settings.tray.summary.none": "No active tray icons detected yet",
+  "settings.tray.actions.refresh": "Refresh",
+  "settings.tray.actions.showAll": "Show All",
+  "settings.tray.actions.show": "Show",
+  "settings.tray.status.visible": "Shown in tray",
+  "settings.tray.status.hidden": "Hidden in tray",
+  "settings.tray.toggleAria": "Show {name} in tray",
+  "settings.tray.empty":
+    "No active Windows tray icons detected yet. Launch an app with a tray icon or click Refresh.",
+  "settings.tray.disabledHint":
+    "Windows tray icons are currently turned off. Turn them on above to display enabled icons in the Menu Bar.",
+  "settings.tray.offlineDesc":
+    "Hidden icon is not currently running. Click Show to display it next time the app starts.",
 
   "dock.aria.toolbar": "GGShell Dock",
   "dock.remove": "Remove",
@@ -205,6 +234,8 @@ export const EN_MESSAGES = {
   "menubar.aria.wifi": "Wi-Fi",
   "menubar.aria.spotlight": "Spotlight",
   "menubar.aria.overflow": "More Menu Bar Items",
+  "menubar.aria.trayIcon": "System tray icon",
+  "menubar.aria.trayDrawer": "System Tray",
   "menubar.aria.controlCenter": "Control Center",
   "menubar.aria.clockCalendar": "Clock and Calendar",
 
@@ -410,6 +441,10 @@ export const EN_MESSAGES = {
 
   "popover.overflow.aria": "Hidden menu bar items",
   "popover.overflow.empty": "No hidden menu bar items",
+  "popover.tray.title": "System Tray",
+  "popover.tray.refresh": "Refresh tray icons",
+  "popover.tray.empty": "No active tray icons",
+  "popover.tray.countHint": "{count} active icons · Click or right-click",
 
   "spotlight.sys.appearance.title": "GGShell Appearance Settings",
   "spotlight.sys.appearance.sub": "Theme, Liquid Glass & Wallpaper Calibration",
@@ -417,6 +452,8 @@ export const EN_MESSAGES = {
   "spotlight.sys.dock.sub": "Dock Size, Magnification, Position & Autostart",
   "spotlight.sys.menubar.title": "Menu Bar Settings",
   "spotlight.sys.menubar.sub": "Background, Spotlight, Control Center, Input & Clock",
+  "spotlight.sys.tray.title": "Tray Settings",
+  "spotlight.sys.tray.sub": "Show or hide individual Windows system tray icons",
   "spotlight.sys.customization.title": "Customization",
   "spotlight.sys.customization.sub": "Menu bar background and logo style",
   "spotlight.sys.language.title": "Language Settings",

@@ -32,6 +32,12 @@ export interface MonitorSnapshot {
   bgColorRgb: number;
 }
 
+export interface MonitorTopLuminanceZones {
+  overall: number;
+  left: number;
+  right: number;
+}
+
 export interface BlurredWallpaperResult {
   monitorIndex: number;
   width: number;
@@ -281,7 +287,13 @@ export interface ResolvedDropApp {
   iconKey?: string;
 }
 
-export type SettingsPaneId = "appearance" | "dock" | "menubar" | "customization" | "language";
+export type SettingsPaneId =
+  | "appearance"
+  | "dock"
+  | "menubar"
+  | "tray"
+  | "customization"
+  | "language";
 export type AppLanguage = "en" | "uk" | "ru";
 export const DEFAULT_APP_LANGUAGE: AppLanguage = "en";
 export type PowerDialogKind = "restart" | "shutdown" | "logoff";
@@ -373,9 +385,32 @@ export interface ShellSettings {
   showDisplay: boolean;
   showSpotlight: boolean;
   showControlCenter: boolean;
+  showTrayIcons: boolean;
+  collapseTrayIcons: boolean;
+  hiddenTrayIcons: string[];
   statusItemOrder: MovableStatusItemId[];
   wallpaperId: string;
   language: AppLanguage;
+}
+
+export type TrayIconAction = "left" | "double-left" | "right" | "middle";
+
+export interface TrayIconEntry {
+  id: string;
+  ownerHwnd: number;
+  uid: number;
+  pid: number;
+  tooltip: string;
+  appName: string;
+  exePath: string;
+  iconDataUrl: string | null;
+}
+
+export interface TrayIconScreenRect {
+  left: number;
+  top: number;
+  right: number;
+  bottom: number;
 }
 
 export interface AudioDevice {
@@ -464,6 +499,7 @@ export type ShellPopoverKind =
   | "display"
   | "bluetooth"
   | "input-source"
+  | "tray-drawer"
   | "overflow"
   | "control-center"
   | "spotlight";
@@ -482,6 +518,8 @@ export interface ShellPopoverPayload {
   altHeld?: boolean;
   showHelpSearch?: boolean;
   overflowItems?: MovableStatusItemId[];
+  overflowTrayIcons?: TrayIconEntry[];
+  trayIcons?: TrayIconEntry[];
   menuSnapshot?: unknown;
   statusSnapshot?: SystemStatusSnapshot;
   settingsSnapshot?: ShellSettings;
@@ -557,6 +595,12 @@ export interface NativeBridge {
   saveShellSettings(settings: ShellSettings): Promise<ShellSettings>;
   onShellSettingsChanged(cb: (settings: ShellSettings) => void): Promise<() => void>;
   sampleMonitorTopLuminance(monitorIndex: number, stripHeightPx: number): Promise<number>;
+  sampleMonitorTopLuminanceZones?(
+    monitorIndex: number,
+    stripHeightPx: number,
+    leftWidthPx?: number,
+    rightWidthPx?: number
+  ): Promise<MonitorTopLuminanceZones>;
   querySystemStatus(): Promise<SystemStatusSnapshot>;
   setMasterVolume(level: number, muted: boolean): Promise<void>;
   setDefaultAudioDevice(deviceId: string): Promise<void>;
@@ -596,4 +640,14 @@ export interface NativeBridge {
   closeAuxWindow(label: "settings" | "force-quit" | "power-dialog"): Promise<void>;
   minimizeAuxWindow(label: "settings" | "force-quit" | "power-dialog"): Promise<void>;
   quitGgshell(): Promise<void>;
+  enumerateTrayIcons(): Promise<TrayIconEntry[]>;
+  interactTrayIcon(
+    id: string,
+    action: TrayIconAction,
+    screenX: number,
+    screenY: number,
+    rect: TrayIconScreenRect
+  ): Promise<void>;
+  refreshTrayIcons(): Promise<void>;
+  onTrayIconsChanged(cb: (generation: number) => void): Promise<() => void>;
 }

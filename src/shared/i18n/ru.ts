@@ -9,6 +9,7 @@ export const RU_MESSAGES: Record<MessageKey, string> = {
   "settings.nav.appearance": "Оформление",
   "settings.nav.dock": "Рабочий стол и Dock",
   "settings.nav.menubar": "Строка меню",
+  "settings.nav.tray": "Трей",
   "settings.nav.customization": "Кастомизация",
   "settings.nav.language": "Язык",
 
@@ -133,6 +134,10 @@ export const RU_MESSAGES: Record<MessageKey, string> = {
   "settings.menubar.inputSource.aria": "Показывать раскладку клавиатуры в строке меню",
   "settings.menubar.inputSource.desc":
     "Показывать индикатор текущего языка (EN / RU / UK) и переключать раскладку из строки меню.",
+  "settings.menubar.trayIcons.title": "Иконки системного трея",
+  "settings.menubar.trayIcons.aria": "Показывать иконки трея Windows в строке меню",
+  "settings.menubar.trayIcons.desc":
+    "Отображать активные значки области уведомлений Windows слева от переключателя раскладки.",
   "settings.menubar.spotlight.title": "Spotlight",
   "settings.menubar.spotlight.aria": "Показывать Spotlight в строке меню",
   "settings.menubar.spotlight.desc":
@@ -176,6 +181,30 @@ export const RU_MESSAGES: Record<MessageKey, string> = {
     "Выкл. (Apple) — фон появляется только при открытом меню (ЛКМ); вкл. (GGShell) — также при наведении курсора.",
   "settings.customization.menubarHoverPill.appleTitle": "Стиль Apple (фон при открытом меню)",
   "settings.customization.menubarHoverPill.ggshellTitle": "Стиль GGShell (фон при наведении курсора)",
+  "settings.customization.menubarTrayDrawer.title": "Трей для значков верхней панели",
+  "settings.customization.menubarTrayDrawer.desc":
+    "Выкл. (Apple) — значки трея отображаются прямо в строке меню; вкл. (GGShell) — значки собираются в компактный трей.",
+  "settings.customization.menubarTrayDrawer.appleTitle": "Стиль Apple (значки прямо в строке меню)",
+  "settings.customization.menubarTrayDrawer.ggshellTitle": "Стиль GGShell (компактный выпадающий трей)",
+
+  "settings.tray.section.general": "Системный трей",
+  "settings.tray.section.icons": "Значки трея",
+  "settings.tray.section.offlineHidden": "Скрытые (не запущены)",
+  "settings.tray.overview.title": "Видимость значков",
+  "settings.tray.summary.visible": "Показано {visible} из {total} активных значков",
+  "settings.tray.summary.none": "Активные значки трея пока не обнаружены",
+  "settings.tray.actions.refresh": "Обновить",
+  "settings.tray.actions.showAll": "Показать все",
+  "settings.tray.actions.show": "Показать",
+  "settings.tray.status.visible": "Показывается в трее",
+  "settings.tray.status.hidden": "Скрыт из трея",
+  "settings.tray.toggleAria": "Показывать {name} в трее",
+  "settings.tray.empty":
+    "Активные значки системного трея Windows пока не обнаружены. Запустите программу со значком или нажмите «Обновить».",
+  "settings.tray.disabledHint":
+    "Отображение значков трея сейчас отключено. Включите переключатель выше, чтобы выбранные значки отображались в строке меню.",
+  "settings.tray.offlineDesc":
+    "Скрытый значок сейчас не запущен. Нажмите «Показать», чтобы вернуть его при следующем запуске программы.",
 
   "dock.aria.toolbar": "Панель Dock GGShell",
   "dock.remove": "Удалить",
@@ -207,6 +236,8 @@ export const RU_MESSAGES: Record<MessageKey, string> = {
   "menubar.aria.wifi": "Wi-Fi",
   "menubar.aria.spotlight": "Spotlight",
   "menubar.aria.overflow": "Другие элементы строки меню",
+  "menubar.aria.trayIcon": "Иконка системного трея",
+  "menubar.aria.trayDrawer": "Системный трей",
   "menubar.aria.controlCenter": "Пункт управления",
   "menubar.aria.clockCalendar": "Часы и календарь",
 
@@ -412,6 +443,10 @@ export const RU_MESSAGES: Record<MessageKey, string> = {
 
   "popover.overflow.aria": "Скрытые элементы строки меню",
   "popover.overflow.empty": "Нет скрытых элементов",
+  "popover.tray.title": "Системный трей",
+  "popover.tray.refresh": "Обновить значки трея",
+  "popover.tray.empty": "Нет активных значков в трее",
+  "popover.tray.countHint": "Активных значков: {count} · ЛКМ или ПКМ",
 
   "spotlight.sys.appearance.title": "Настройки оформления GGShell",
   "spotlight.sys.appearance.sub": "Тема, Liquid Glass и калибровка обоев",
@@ -419,6 +454,8 @@ export const RU_MESSAGES: Record<MessageKey, string> = {
   "spotlight.sys.dock.sub": "Размер, увеличение, положение и автозапуск Dock",
   "spotlight.sys.menubar.title": "Настройки Строки меню",
   "spotlight.sys.menubar.sub": "Фон, Spotlight, Пункт управления, язык ввода и часы",
+  "spotlight.sys.tray.title": "Настройки трея",
+  "spotlight.sys.tray.sub": "Скрытие и отображение отдельных значков системного трея Windows",
   "spotlight.sys.customization.title": "Кастомизация",
   "spotlight.sys.customization.sub": "Фон верхней панели и стиль логотипа",
   "spotlight.sys.language.title": "Настройки языка",

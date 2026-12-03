@@ -237,6 +237,7 @@ void CALLBACK win_event_proc(
       break;
     case EVENT_OBJECT_SHOW:
       kind = 4;
+      gg::clamp_window_below_top_appbar(hwnd);
       break;
     case EVENT_OBJECT_HIDE:
       kind = 5;
@@ -249,6 +250,7 @@ void CALLBACK win_event_proc(
       break;
     case EVENT_SYSTEM_MINIMIZEEND:
       kind = 8;
+      gg::clamp_window_below_top_appbar(hwnd);
       break;
     case EVENT_OBJECT_CLOAKED:
       kind = 9;
@@ -258,9 +260,13 @@ void CALLBACK win_event_proc(
       break;
     case EVENT_SYSTEM_MOVESIZEEND:
       kind = 12;
+      gg::clamp_window_below_top_appbar(hwnd);
       break;
     case EVENT_OBJECT_LOCATIONCHANGE: {
       if (GetAncestor(hwnd, GA_ROOT) != hwnd || !IsWindowVisible(hwnd)) return;
+      if (IsZoomed(hwnd) && (GetAsyncKeyState(VK_LBUTTON) & 0x8000) == 0) {
+        gg::clamp_window_below_top_appbar(hwnd);
+      }
       gg::notify_backdrop_scene_activity();
       static std::atomic<ULONGLONG> last_loc_emit_ms{0};
       const ULONGLONG now = GetTickCount64();
@@ -276,6 +282,7 @@ void CALLBACK win_event_proc(
       return;
   }
   if (event == EVENT_SYSTEM_FOREGROUND) {
+    gg::clamp_window_below_top_appbar(hwnd);
     DWORD fg_pid = 0;
     GetWindowThreadProcessId(hwnd, &fg_pid);
     std::lock_guard<std::mutex> lk(trk().flash_mtx);

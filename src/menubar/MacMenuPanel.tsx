@@ -141,11 +141,12 @@ export function MacMenuPanel({
   // Report live primary + submenu rects so transparent overlay regions click through and native blur aligns cleanly.
   const onPanelRectsRef = useRef(onPanelRectsChange);
   onPanelRectsRef.current = onPanelRectsChange;
+  const submenuGlassReadyIdRef = useRef<string | null>(null);
 
-  useLayoutEffect(() => {
-    const report = onPanelRectsRef.current;
-    if (!report) return;
-    const measure = () => {
+  const measurePanelRects = useCallback(
+    (includeSubmenu: boolean) => {
+      const report = onPanelRectsRef.current;
+      if (!report) return;
       const rects: Array<{ left: number; top: number; width: number; height: number; radius: number }> = [];
       if (primaryRef.current) {
         const r = getUntransformedViewportRect(primaryRef.current);
@@ -159,7 +160,13 @@ export function MacMenuPanel({
           });
         }
       }
-      if (submenuRef.current) {
+      if (
+        includeSubmenu &&
+        !closing &&
+        openSubmenuParent?.submenu &&
+        submenuFrame &&
+        submenuRef.current
+      ) {
         const sr = getUntransformedViewportRect(submenuRef.current);
         if (sr.width > 0 && sr.height > 0) {
           rects.push({
@@ -171,21 +178,56 @@ export function MacMenuPanel({
           });
         }
       }
-      onPanelRectsRef.current?.(rects);
-    };
+      report(rects);
+    },
+    [closing, openSubmenuParent, submenuFrame]
+  );
 
-    measure();
-    const raf = window.requestAnimationFrame(measure);
-    const ro = typeof ResizeObserver !== "undefined" ? new ResizeObserver(measure) : null;
-    if (primaryRef.current) ro?.observe(primaryRef.current);
-    if (submenuRef.current) ro?.observe(submenuRef.current);
-    window.addEventListener("resize", measure);
-    return () => {
-      window.cancelAnimationFrame(raf);
-      ro?.disconnect();
-      window.removeEventListener("resize", measure);
+  const measurePanelRectsRef = useRef(measurePanelRects);
+  measurePanelRectsRef.current = measurePanelRects;
+
+  useLayoutEffect(() => {
+    const report = onPanelRectsRef.current;
+    if (!report) return;
+    const hasOpenSubmenu = Boolean(!closing && openSubmenuParent?.submenu && submenuFrame && openSubmenuId);
+    let raf1 = 0;
+    let raf2 = 0;
+
+    if (hasOpenSubmenu && openSubmenuId) {
+      if (submenuGlassReadyIdRef.current === openSubmenuId) {
+        measurePanelRects(true);
+        raf1 = window.requestAnimationFrame(() => measurePanelRects(true));
+      } else {
+        measurePanelRects(false);
+        raf1 = window.requestAnimationFrame(() => {
+          raf2 = window.requestAnimationFrame(() => {
+            submenuGlassReadyIdRef.current = openSubmenuId;
+            measurePanelRects(true);
+          });
+        });
+      }
+    } else {
+      submenuGlassReadyIdRef.current = null;
+      measurePanelRects(false);
+      raf1 = window.requestAnimationFrame(() => measurePanelRects(false));
+    }
+
+    const handleResize = () => {
+      measurePanelRects(
+        Boolean(hasOpenSubmenu && openSubmenuId && submenuGlassReadyIdRef.current === openSubmenuId)
+      );
     };
-  }, [helpMatches.length, helpQuery, menu.key, openSubmenuId, submenuFrame]);
+    const ro = typeof ResizeObserver !== "undefined" ? new ResizeObserver(handleResize) : null;
+    if (primaryRef.current) ro?.observe(primaryRef.current);
+    if (hasOpenSubmenu && submenuRef.current) ro?.observe(submenuRef.current);
+    window.addEventListener("resize", handleResize);
+    return () => {
+      window.cancelAnimationFrame(raf1);
+      window.cancelAnimationFrame(raf2);
+      ro?.disconnect();
+      window.removeEventListener("resize", handleResize);
+    };
+  }, [closing, helpMatches.length, helpQuery, measurePanelRects, menu.key, openSubmenuId, openSubmenuParent, submenuFrame]);
 
   const triggerActionWithBlink = useCallback(
     (itemId: string, action: MenuActionDescriptor) => {
@@ -629,7 +671,7 @@ export function MacMenuPanel({
         </LiquidGlassSurface>
       </motion.div>
 
-      <AnimatePresence>
+      <AnimatePresence onExitComplete={() => measurePanelRectsRef.current(false)}>
         {!closing && openSubmenuParent?.submenu && submenuFrame && (
           <motion.div
             key={`submenu-${openSubmenuParent.id}`}

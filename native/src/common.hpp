@@ -138,10 +138,37 @@ void collect_overlay_hwnds(std::vector<HWND>& out_hwnds);
 
 void prewarm_backdrop_blur_runtime() noexcept;
 void notify_backdrop_scene_activity() noexcept;
+void notify_backdrop_scroll_activity() noexcept;
 void notify_owner_window_positioned(HWND owner_hwnd, bool visible) noexcept;
+void notify_owner_cloaked_state(HWND owner_hwnd, bool cloaked) noexcept;
 void destroy_window_backdrop_blur(HWND owner_hwnd) noexcept;
 void shutdown_backdrop_blur_runtime() noexcept;
 HWND get_backdrop_blur_hwnd(HWND owner_hwnd) noexcept;
+
+struct StripLuminanceSample {
+  double overall = 0.5;
+  double left = 0.5;
+  double right = 0.5;
+};
+
+void compute_bgra_strip_zone_luminance(
+    const uint8_t* bgra,
+    int32_t width,
+    int32_t height,
+    uint32_t stride,
+    int32_t left_zone_width_px,
+    int32_t right_zone_width_px,
+    StripLuminanceSample& out_sample) noexcept;
+
+bool sample_live_strip_luminance(
+    uint32_t monitor_index,
+    int32_t left_px,
+    int32_t top_px,
+    int32_t width_px,
+    int32_t height_px,
+    int32_t left_zone_width_px,
+    int32_t right_zone_width_px,
+    StripLuminanceSample& out_sample) noexcept;
 
 void notify_fullscreen_detection_state(bool is_fullscreen, HWND fg_hwnd) noexcept;
 bool is_last_detected_fullscreen_for_hwnd(HWND fg_hwnd) noexcept;
@@ -164,5 +191,39 @@ void query_media_status_internal(
     std::string& out_app) noexcept;
 GgResult media_control_internal(uint32_t action) noexcept;
 HKL resolve_foreground_keyboard_layout(HWND* out_focus_hwnd = nullptr) noexcept;
+
+HWND find_explorer_shell_tray_hwnd() noexcept;
+void shutdown_tray_monitor() noexcept;
+
+class ScopedYieldShadowTray {
+ public:
+  ScopedYieldShadowTray() noexcept;
+  ~ScopedYieldShadowTray() noexcept;
+  ScopedYieldShadowTray(const ScopedYieldShadowTray&) = delete;
+  ScopedYieldShadowTray& operator=(const ScopedYieldShadowTray&) = delete;
+
+ private:
+  HWND yielded_hwnd_ = nullptr;
+  bool locked_ = false;
+};
+
+struct ClampedWindowTarget {
+  bool should_move = false;
+  int32_t x = 0;
+  int32_t y = 0;
+  int32_t width = 0;
+  int32_t height = 0;
+};
+
+ClampedWindowTarget compute_clamped_window_rect(
+    const RECT& win_rc,
+    const RECT& frame_rc,
+    const RECT& mon_rc,
+    const RECT& work_rc,
+    int32_t top_limit,
+    bool is_zoomed,
+    bool is_resizable) noexcept;
+void clamp_window_below_top_appbar(HWND hwnd) noexcept;
+void clamp_all_windows_below_top_appbars() noexcept;
 
 }  // namespace gg

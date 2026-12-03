@@ -353,6 +353,36 @@ export function OverflowStatusIcon({ size = 14, ...rest }: IconProps) {
   );
 }
 
+export function TrayDrawerStatusIcon({
+  size = 15,
+  open = false,
+  hasItems: _hasItems = false,
+  className = "",
+  ...rest
+}: IconProps & { open?: boolean; hasItems?: boolean }) {
+  void _hasItems;
+  const classes = `gg-mb-tray-chevron ${open ? "is-open" : ""} ${className}`.trim();
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 18 18"
+      fill="none"
+      aria-hidden="true"
+      className={classes}
+      {...rest}
+    >
+      <path
+        d="M4.75 7.25L9 11.45L13.25 7.25"
+        stroke="currentColor"
+        strokeWidth="1.65"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </svg>
+  );
+}
+
 export function InputSourceBadge({ code = "EN" }: { code?: string }) {
   const clean = (code || "EN").trim().toUpperCase().slice(0, 3) || "EN";
   return (

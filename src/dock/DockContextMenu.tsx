@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Check, ChevronRight } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
 import type { ResolvedTheme } from "../design/glass.tokens";
@@ -18,6 +18,7 @@ import type {
   ScreenBackdropSnapshot,
 } from "../shared/ipc/types";
 import { GlassBackdropCard } from "../shared/ui/GlassBackdropCard";
+import type { LiquidGlassBackdropMode } from "../shared/ui/LiquidGlassSurface";
 
 export interface DockMenuPanelRect {
   left: number;
@@ -47,6 +48,7 @@ export interface DockContextMenuProps {
   openReady?: boolean;
   closing?: boolean;
   backdrop?: ScreenBackdropSnapshot | null;
+  glassBackdropMode?: LiquidGlassBackdropMode;
   positionMode?: "fixed" | "anchored";
   flipped?: boolean;
   onPanelRectsChange?: (rects: DockMenuPanelRect[]) => void;
@@ -63,6 +65,7 @@ export function DockContextMenu({
   openReady = true,
   closing = false,
   backdrop,
+  glassBackdropMode = "dom-refraction",
   positionMode = "anchored",
   flipped,
   onPanelRectsChange,
@@ -370,36 +373,73 @@ export function DockContextMenu({
     };
   }, [bridge, positionMode]);
 
-  const reportPanelRects = useCallback(() => {
-    if (!onPanelRectsChange) return;
-    const out: DockMenuPanelRect[] = [];
-    for (const el of [mainPanelRef.current, subPanelRef.current]) {
-      if (!el) continue;
-      const r = getUntransformedViewportRect(el);
-      if (r.width > 0 && r.height > 0) {
-        out.push({
-          left: r.left,
-          top: r.top,
-          width: r.width,
-          height: r.height,
-          radius: MENUBAR_METRICS.menuRadius,
+  const onPanelRectsRef = useRef(onPanelRectsChange);
+  onPanelRectsRef.current = onPanelRectsChange;
+  const submenuGlassReadyRef = useRef(false);
+
+  const reportPanelRects = useCallback(
+    (includeSubmenu = submenuGlassReadyRef.current) => {
+      const report = onPanelRectsRef.current;
+      if (!report) return;
+      const out: DockMenuPanelRect[] = [];
+      const pushEl = (el: HTMLDivElement | null) => {
+        if (!el) return;
+        const r = getUntransformedViewportRect(el);
+        if (r.width > 0 && r.height > 0) {
+          out.push({
+            left: r.left,
+            top: r.top,
+            width: r.width,
+            height: r.height,
+            radius: MENUBAR_METRICS.menuRadius,
+          });
+        }
+      };
+      pushEl(mainPanelRef.current);
+      if (includeSubmenu && !closing && submenuOpen) {
+        pushEl(subPanelRef.current);
+      }
+      if (out.length > 0) report(out);
+    },
+    [closing, submenuOpen]
+  );
+
+  const reportPanelRectsRef = useRef(reportPanelRects);
+  reportPanelRectsRef.current = reportPanelRects;
+
+  useLayoutEffect(() => {
+    if (!onPanelRectsRef.current) return;
+    let raf1 = 0;
+    let raf2 = 0;
+
+    if (!closing && submenuOpen) {
+      if (submenuGlassReadyRef.current) {
+        reportPanelRects(true);
+        raf1 = window.requestAnimationFrame(() => reportPanelRects(true));
+      } else {
+        reportPanelRects(false);
+        raf1 = window.requestAnimationFrame(() => {
+          raf2 = window.requestAnimationFrame(() => {
+            submenuGlassReadyRef.current = true;
+            reportPanelRects(true);
+          });
         });
       }
+    } else {
+      submenuGlassReadyRef.current = false;
+      reportPanelRects(false);
+      raf1 = window.requestAnimationFrame(() => reportPanelRects(false));
     }
-    if (out.length > 0) onPanelRectsChange(out);
-  }, [onPanelRectsChange]);
 
-  useEffect(() => {
-    if (!onPanelRectsChange) return;
-    const raf = window.requestAnimationFrame(reportPanelRects);
-    const ro = new ResizeObserver(() => reportPanelRects());
+    const ro = new ResizeObserver(() => reportPanelRects(submenuGlassReadyRef.current));
     if (mainPanelRef.current) ro.observe(mainPanelRef.current);
-    if (subPanelRef.current) ro.observe(subPanelRef.current);
+    if (!closing && submenuOpen && subPanelRef.current) ro.observe(subPanelRef.current);
     return () => {
-      window.cancelAnimationFrame(raf);
+      window.cancelAnimationFrame(raf1);
+      window.cancelAnimationFrame(raf2);
       ro.disconnect();
     };
-  }, [flipped, onPanelRectsChange, payload, reportPanelRects, submenuOpen]);
+  }, [closing, flipped, payload, reportPanelRects, submenuOpen]);
 
   const computeAnchoredStyle = (): React.CSSProperties => {
     if (positionMode === "fixed") {
@@ -508,7 +548,7 @@ export function DockContextMenu({
         animate={closing ? dockExit : openReady ? dockTarget : dockInitial}
         exit={{ ...dockExit, transition: closeTransition }}
         transition={closing ? closeTransition : buildJellyOpenTransition("menu", reduceMotion)}
-        onAnimationComplete={reportPanelRects}
+        onAnimationComplete={() => reportPanelRects()}
       >
         <div
           className={`gg-dock-menu-columns ${isFlipped ? "gg-dock-menu-columns--flip" : ""}`}
@@ -516,6 +556,7 @@ export function DockContextMenu({
           <div ref={mainPanelRef} style={{ borderRadius: MENUBAR_METRICS.menuRadius }}>
             <GlassBackdropCard
               backdrop={backdrop}
+              backdropMode={glassBackdropMode}
               slider={slider}
               theme={theme}
               reduceTransparency={reduceTransparency}
@@ -585,7 +626,7 @@ export function DockContextMenu({
             </GlassBackdropCard>
           </div>
 
-          <AnimatePresence>
+          <AnimatePresence onExitComplete={() => reportPanelRectsRef.current(false)}>
             {!closing && submenuOpen ? (
               <motion.div
                 key="dock-options-submenu"
@@ -628,7 +669,7 @@ export function DockContextMenu({
                         },
                       }
                 }
-                onAnimationComplete={reportPanelRects}
+                onAnimationComplete={() => reportPanelRects()}
                 onMouseEnter={() => {
                   if (submenuTimerRef.current !== null) window.clearTimeout(submenuTimerRef.current);
                 }}
@@ -636,6 +677,7 @@ export function DockContextMenu({
                 <div ref={subPanelRef} style={{ borderRadius: MENUBAR_METRICS.menuRadius }}>
                   <GlassBackdropCard
                     backdrop={backdrop}
+                    backdropMode={glassBackdropMode}
                     slider={slider}
                     theme={theme}
                     reduceTransparency={reduceTransparency}

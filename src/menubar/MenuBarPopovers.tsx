@@ -9,6 +9,7 @@ import {
   Clock,
   Moon,
   Music,
+  RefreshCw,
   Search,
   Sun,
   Volume1,
@@ -57,6 +58,8 @@ import type {
   SystemActionKind,
   SystemStatusSnapshot,
   TrackedWindow,
+  TrayIconAction,
+  TrayIconEntry,
 } from "../shared/ipc/types";
 import { GlassBackdropCard } from "../shared/ui/GlassBackdropCard";
 import { LiquidGlassSurface, type LiquidGlassBackdropMode } from "../shared/ui/LiquidGlassSurface";
@@ -66,6 +69,7 @@ import {
   buildSpotlightResults,
   type SpotlightResultItem,
 } from "./spotlightSearch";
+import { filterVisibleTrayIcons } from "./trayFilter";
 
 export type StatusPopoverKind =
   | "calendar"
@@ -75,6 +79,7 @@ export type StatusPopoverKind =
   | "display"
   | "bluetooth"
   | "input-source"
+  | "tray-drawer"
   | "overflow"
   | "control-center"
   | "spotlight";
@@ -101,6 +106,8 @@ export interface MenuBarStatusPopoverProps {
   status: SystemStatusSnapshot;
   settings: ShellSettings;
   overflowItems?: MovableStatusItemId[];
+  overflowTrayIcons?: TrayIconEntry[];
+  trayIcons?: TrayIconEntry[];
   trackedWindows?: TrackedWindow[];
   recentItems?: RecentItemEntry[];
   menus?: TopMenuDefinition[];
@@ -110,6 +117,14 @@ export interface MenuBarStatusPopoverProps {
   onSelectInputSource?: (hkl: string) => void;
   onMediaControl?: (action: "toggle" | "next" | "previous") => void;
   onOpenOverflowItem?: (id: MovableStatusItemId) => void;
+  onTrayIconInteract?: (
+    icon: TrayIconEntry,
+    action: TrayIconAction,
+    buttonEl: HTMLButtonElement,
+    clientX: number,
+    clientY: number
+  ) => void;
+  onRefreshTrayIcons?: () => void;
   onFloatingGlassRectsChange?: (rects: FloatingGlassTileRect[]) => void;
   onUpdateShellSettings: (patch: Partial<ShellSettings>) => void;
   onOpenSystemAction: (action: SystemActionKind) => void;
@@ -378,6 +393,8 @@ export function MenuBarStatusPopover({
   status,
   settings,
   overflowItems = [],
+  overflowTrayIcons = [],
+  trayIcons = [],
   trackedWindows = [],
   recentItems = [],
   menus = [],
@@ -387,6 +404,8 @@ export function MenuBarStatusPopover({
   onSelectInputSource,
   onMediaControl,
   onOpenOverflowItem,
+  onTrayIconInteract,
+  onRefreshTrayIcons,
   onFloatingGlassRectsChange,
   onUpdateShellSettings,
   onOpenSystemAction,
@@ -408,6 +427,7 @@ export function MenuBarStatusPopover({
   const [copiedCalcText, setCopiedCalcText] = useState<string | null>(null);
   const [pinnedApps, setPinnedApps] = useState<DockPinRecord[]>([]);
   const [ccSoundExpanded, setCcSoundExpanded] = useState(false);
+  const [hoveredTrayLabel, setHoveredTrayLabel] = useState<string | null>(null);
   const spotInputRef = useRef<HTMLInputElement | null>(null);
   const ccRootRef = useRef<HTMLDivElement | null>(null);
   const onFloatingRectsRef = useRef(onFloatingGlassRectsChange);
@@ -422,6 +442,7 @@ export function MenuBarStatusPopover({
 
   useEffect(() => {
     setCcSoundExpanded(false);
+    setHoveredTrayLabel(null);
   }, [kind]);
 
   const viewDate = useMemo(
@@ -454,6 +475,14 @@ export function MenuBarStatusPopover({
   }, [bridge, kind]);
 
   const hasSpotQuery = spotQuery.trim().length > 0;
+  const visibleDrawerTrayIcons = useMemo(
+    () => filterVisibleTrayIcons(trayIcons, settings.hiddenTrayIcons),
+    [settings.hiddenTrayIcons, trayIcons]
+  );
+  const visibleOverflowTrayIcons = useMemo(
+    () => filterVisibleTrayIcons(overflowTrayIcons, settings.hiddenTrayIcons),
+    [overflowTrayIcons, settings.hiddenTrayIcons]
+  );
 
   const spotResults = useMemo(() => {
     if (kind !== "spotlight" || !hasSpotQuery) return [];
@@ -598,16 +627,6 @@ export function MenuBarStatusPopover({
         ];
 
   useLayoutEffect(() => {
-    if (
-      kind !== "control-center" &&
-      kind !== "calendar" &&
-      kind !== "spotlight" &&
-      kind !== "network" &&
-      kind !== "sound" &&
-      kind !== "input-source"
-    ) {
-      return;
-    }
     const root = ccRootRef.current;
     const report = onFloatingRectsRef.current;
     if (!root || !report) return;
@@ -651,9 +670,14 @@ export function MenuBarStatusPopover({
     ccSoundExpanded,
     inputSources.length,
     kind,
+    overflowItems.length,
+    overflowTrayIcons.length,
+    trayIcons.length,
     spotQuery,
     spotResults.length,
     status.audioDevices.length,
+    status.bluetoothDevices?.length,
+    status.hasBattery,
     status.networkKind,
   ]);
 
@@ -1594,16 +1618,23 @@ export function MenuBarStatusPopover({
       className="gg-popover-shell"
       {...floatingMotionProps}
     >
-      <GlassBackdropCard
-        slider={slider}
-        theme={theme}
-        reduceTransparency={reduceTransparency}
-        kind="popover"
-        width={width}
-        borderRadius={MENUBAR_METRICS.popoverRadius}
-        padding={padding}
-        backdrop={backdrop}
-      >
+      <div ref={ccRootRef}>
+        <div
+          data-cc-glass-tile="true"
+          data-cc-radius={MENUBAR_METRICS.popoverRadius}
+          style={{ borderRadius: `${MENUBAR_METRICS.popoverRadius}px` }}
+        >
+          <GlassBackdropCard
+            slider={slider}
+            theme={theme}
+            reduceTransparency={reduceTransparency}
+            kind="popover"
+            width={width}
+            borderRadius={MENUBAR_METRICS.popoverRadius}
+            padding={padding}
+            backdrop={backdrop}
+            backdropMode={glassBackdropMode}
+          >
         <div className="gg-status-popover-wrap">
           {kind === "battery" && (
             <>
@@ -1780,27 +1811,162 @@ export function MenuBarStatusPopover({
             </>
           )}
 
+          {kind === "tray-drawer" && (
+            <>
+              <div className="gg-tray-drawer-head">
+                <div className="gg-popover-title">{t("popover.tray.title")}</div>
+                <button
+                  type="button"
+                  className="gg-tray-drawer-refresh"
+                  aria-label={t("popover.tray.refresh")}
+                  title={t("popover.tray.refresh")}
+                  onClick={() => onRefreshTrayIcons?.()}
+                >
+                  <RefreshCw size={13} />
+                </button>
+              </div>
+              {visibleDrawerTrayIcons.length === 0 ? (
+                <div className="gg-status-sub">{t("popover.tray.empty")}</div>
+              ) : (
+                <>
+                  <div className="gg-tray-drawer-grid" role="toolbar" aria-label={t("popover.tray.title")}>
+                    {visibleDrawerTrayIcons.map((icon) => {
+                      const titleText = icon.tooltip || icon.appName || t("menubar.aria.trayIcon");
+                      const fallbackLetter =
+                        (icon.appName || icon.tooltip || "?").trim().charAt(0).toUpperCase() || "?";
+                      return (
+                        <button
+                          key={icon.id}
+                          type="button"
+                          data-tray-icon-id={icon.id}
+                          className="gg-tray-drawer-tile"
+                          title={titleText}
+                          aria-label={titleText}
+                          onMouseEnter={() => setHoveredTrayLabel(titleText)}
+                          onMouseLeave={() => setHoveredTrayLabel(null)}
+                          onMouseDown={(e) => {
+                            if (e.button === 0 || e.button === 1 || e.button === 2) {
+                              e.preventDefault();
+                            }
+                          }}
+                          onMouseUp={(e) => {
+                            if (!onTrayIconInteract) return;
+                            let action: TrayIconAction | null = null;
+                            if (e.button === 0) {
+                              action = e.detail >= 2 ? "double-left" : "left";
+                            } else if (e.button === 1) {
+                              action = "middle";
+                            } else if (e.button === 2) {
+                              action = "right";
+                            }
+                            if (!action) return;
+                            e.preventDefault();
+                            onTrayIconInteract(icon, action, e.currentTarget, e.clientX, e.clientY);
+                          }}
+                          onContextMenu={(e) => {
+                            e.preventDefault();
+                            e.stopPropagation();
+                          }}
+                        >
+                          {icon.iconDataUrl ? (
+                            <img
+                              className="gg-tray-drawer-img"
+                              src={icon.iconDataUrl}
+                              alt=""
+                              draggable={false}
+                              onLoad={(e) => {
+                                const img = e.currentTarget;
+                                img.classList.toggle(
+                                  "is-hires",
+                                  img.naturalWidth >= 24 && img.naturalHeight >= 24
+                                );
+                              }}
+                            />
+                          ) : (
+                            <span className="gg-mb-tray-fallback">{fallbackLetter}</span>
+                          )}
+                        </button>
+                      );
+                    })}
+                  </div>
+                  <div className="gg-tray-drawer-caption">
+                    {hoveredTrayLabel ||
+                      t("popover.tray.countHint", { count: visibleDrawerTrayIcons.length })}
+                  </div>
+                </>
+              )}
+            </>
+          )}
+
           {kind === "overflow" && (
             <div className="gg-overflow-bar" role="toolbar" aria-label={t("popover.overflow.aria")}>
-              {overflowItems.length === 0 ? (
+              {overflowItems.length === 0 && visibleOverflowTrayIcons.length === 0 ? (
                 <div className="gg-status-sub">{t("popover.overflow.empty")}</div>
               ) : (
-                overflowItems.map((id) => (
-                  <button
-                    key={id}
-                    type="button"
-                    className="gg-overflow-item-btn"
-                    aria-label={id}
-                    onClick={() => onOpenOverflowItem?.(id)}
-                  >
-                    {renderOverflowIcon(id)}
-                  </button>
-                ))
+                <>
+                  {visibleOverflowTrayIcons.map((icon) => {
+                    const titleText = icon.tooltip || icon.appName || t("menubar.aria.trayIcon");
+                    const fallbackLetter =
+                      (icon.appName || icon.tooltip || "?").trim().charAt(0).toUpperCase() || "?";
+                    return (
+                      <button
+                        key={icon.id}
+                        type="button"
+                        data-tray-icon-id={icon.id}
+                        className="gg-overflow-item-btn"
+                        title={titleText}
+                        aria-label={titleText}
+                        onMouseDown={(e) => {
+                          if (e.button === 0 || e.button === 1 || e.button === 2) {
+                            e.preventDefault();
+                          }
+                        }}
+                        onMouseUp={(e) => {
+                          if (!onTrayIconInteract) return;
+                          let action: TrayIconAction | null = null;
+                          if (e.button === 0) {
+                            action = e.detail >= 2 ? "double-left" : "left";
+                          } else if (e.button === 1) {
+                            action = "middle";
+                          } else if (e.button === 2) {
+                            action = "right";
+                          }
+                          if (!action) return;
+                          e.preventDefault();
+                          onTrayIconInteract(icon, action, e.currentTarget, e.clientX, e.clientY);
+                        }}
+                        onContextMenu={(e) => {
+                          e.preventDefault();
+                          e.stopPropagation();
+                        }}
+                      >
+                        {icon.iconDataUrl ? (
+                          <img className="gg-mb-tray-img" src={icon.iconDataUrl} alt="" draggable={false} />
+                        ) : (
+                          <span className="gg-mb-tray-fallback">{fallbackLetter}</span>
+                        )}
+                      </button>
+                    );
+                  })}
+                  {overflowItems.map((id) => (
+                    <button
+                      key={id}
+                      type="button"
+                      className="gg-overflow-item-btn"
+                      aria-label={id}
+                      onClick={() => onOpenOverflowItem?.(id)}
+                    >
+                      {renderOverflowIcon(id)}
+                    </button>
+                  ))}
+                </>
               )}
             </div>
           )}
         </div>
-      </GlassBackdropCard>
+          </GlassBackdropCard>
+        </div>
+      </div>
     </motion.div>
   );
 }

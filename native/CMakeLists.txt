@@ -20,6 +20,7 @@ add_library(shellcore STATIC
   src/dock_shell.cpp
   src/menubar_shell.cpp
   src/media_smtc.cpp
+  src/tray_icons.cpp
 )
 
 target_include_directories(shellcore

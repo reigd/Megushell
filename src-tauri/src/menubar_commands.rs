@@ -1,5 +1,5 @@
 use crate::commands::{
-    begin_cloaked_popover_transition, capture_popover_backdrop_json, get_or_create_popover_window,
+    begin_cloaked_popover_transition, encode_base64, get_or_create_popover_window,
     hide_and_cloak_popover, hwnd_from_webview, read_monitors_internal,
     set_menu_keyboard_hook_mode_internal, spawn_popover_reveal_fallback, write_json_atomic,
     MonitorSnapshotDto, PopoverCloseAnimDto,
@@ -9,6 +9,7 @@ use crate::ffi;
 use crate::state::AppState;
 use serde::{Deserialize, Serialize};
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindowBuilder};
 
@@ -74,6 +75,12 @@ pub struct ShellSettingsDto {
     pub show_spotlight: bool,
     #[serde(default = "default_true")]
     pub show_control_center: bool,
+    #[serde(default = "default_true")]
+    pub show_tray_icons: bool,
+    #[serde(default)]
+    pub collapse_tray_icons: bool,
+    #[serde(default)]
+    pub hidden_tray_icons: Vec<String>,
     #[serde(default = "default_status_item_order")]
     pub status_item_order: Vec<String>,
     pub wallpaper_id: String,
@@ -108,6 +115,9 @@ impl Default for ShellSettingsDto {
             show_display: false,
             show_spotlight: true,
             show_control_center: true,
+            show_tray_icons: true,
+            collapse_tray_icons: false,
+            hidden_tray_icons: Vec::new(),
             status_item_order: default_status_item_order(),
             wallpaper_id: "golden-gate-sunlit".to_string(),
             language: default_language(),
@@ -145,6 +155,19 @@ pub fn normalize_shell_settings(mut cfg: ShellSettingsDto) -> ShellSettingsDto {
         }
     }
     cfg.status_item_order = normalized_order;
+    const MAX_HIDDEN_TRAY_ICONS: usize = 256;
+    let mut normalized_hidden_tray: Vec<String> = Vec::new();
+    for raw in &cfg.hidden_tray_icons {
+        let key = raw.trim().to_ascii_lowercase();
+        if key.is_empty() || normalized_hidden_tray.iter().any(|existing| existing == &key) {
+            continue;
+        }
+        normalized_hidden_tray.push(key);
+        if normalized_hidden_tray.len() >= MAX_HIDDEN_TRAY_ICONS {
+            break;
+        }
+    }
+    cfg.hidden_tray_icons = normalized_hidden_tray;
     if cfg.wallpaper_id.trim().is_empty() {
         cfg.wallpaper_id = "golden-gate-sunlit".to_string();
     }
@@ -299,6 +322,14 @@ pub fn save_shell_settings(
     Ok(normalized)
 }
 
+#[derive(Debug, Clone, Copy, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MonitorTopLuminanceZonesDto {
+    pub overall: f64,
+    pub left: f64,
+    pub right: f64,
+}
+
 pub(crate) fn sample_monitor_top_luminance_sync(
     monitor_index: u32,
     strip_height_px: i32,
@@ -318,6 +349,54 @@ pub async fn sample_monitor_top_luminance(
 ) -> AppResult<f64> {
     tauri::async_runtime::spawn_blocking(move || {
         sample_monitor_top_luminance_sync(monitor_index, strip_height_px)
+    })
+    .await
+    .map_err(|e| AppError::Invalid(format!("worker join failed: {e}")))?
+}
+
+pub(crate) fn sample_monitor_top_luminance_zones_sync(
+    monitor_index: u32,
+    strip_height_px: i32,
+    left_width_px: i32,
+    right_width_px: i32,
+) -> AppResult<MonitorTopLuminanceZonesDto> {
+    let clamped_strip = strip_height_px.clamp(4, 120);
+    let clamped_left = left_width_px.clamp(0, 8192);
+    let clamped_right = right_width_px.clamp(0, 8192);
+    let mut zones = ffi::GgTopLuminanceZones {
+        overall: 0.25,
+        left: 0.25,
+        right: 0.25,
+    };
+    // SAFETY: Valid output pointer; native validates `monitor_index`.
+    let res = unsafe {
+        ffi::gg_sample_monitor_top_luminance_zones(
+            monitor_index,
+            clamped_strip,
+            clamped_left,
+            clamped_right,
+            &mut zones,
+        )
+    };
+    ffi::check_result(res)?;
+    Ok(MonitorTopLuminanceZonesDto {
+        overall: zones.overall.clamp(0.0, 1.0),
+        left: zones.left.clamp(0.0, 1.0),
+        right: zones.right.clamp(0.0, 1.0),
+    })
+}
+
+#[tauri::command]
+pub async fn sample_monitor_top_luminance_zones(
+    monitor_index: u32,
+    strip_height_px: i32,
+    left_width_px: Option<i32>,
+    right_width_px: Option<i32>,
+) -> AppResult<MonitorTopLuminanceZonesDto> {
+    let lw = left_width_px.unwrap_or(0);
+    let rw = right_width_px.unwrap_or(0);
+    tauri::async_runtime::spawn_blocking(move || {
+        sample_monitor_top_luminance_zones_sync(monitor_index, strip_height_px, lw, rw)
     })
     .await
     .map_err(|e| AppError::Invalid(format!("worker join failed: {e}")))?
@@ -1171,7 +1250,152 @@ pub fn ensure_menubar_overlay_windows_internal(
         active_indices.push(mon.index);
     }
 
+    if visible {
+        ensure_tray_monitor_started(app);
+    }
+
     Ok(active_indices)
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TrayIconDto {
+    pub id: String,
+    pub owner_hwnd: isize,
+    pub uid: u32,
+    pub pid: u32,
+    pub tooltip: String,
+    pub app_name: String,
+    pub exe_path: String,
+    pub icon_data_url: Option<String>,
+}
+
+static TRAY_APP_HANDLE: OnceLock<Box<AppHandle>> = OnceLock::new();
+static TRAY_MONITOR_STARTED: AtomicBool = AtomicBool::new(false);
+
+unsafe extern "C" fn on_native_tray_changed(generation: u64, user_data: *mut std::ffi::c_void) {
+    if user_data.is_null() {
+        return;
+    }
+    let handle = &*(user_data as *const AppHandle);
+    let _ = handle.emit("ggshell://tray-icons-changed", generation);
+}
+
+pub fn ensure_tray_monitor_started(app: &AppHandle) {
+    if TRAY_MONITOR_STARTED.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    let boxed = TRAY_APP_HANDLE.get_or_init(|| Box::new(app.clone()));
+    let ud = (&**boxed as *const AppHandle) as *mut std::ffi::c_void;
+    // SAFETY: `ud` points to `'static` leaked `Box<AppHandle>`.
+    let res = unsafe { ffi::gg_start_tray_monitor(Some(on_native_tray_changed), ud) };
+    if res.code != 0 {
+        TRAY_MONITOR_STARTED.store(false, Ordering::Release);
+    }
+}
+
+fn enumerate_tray_icons_sync() -> AppResult<Vec<TrayIconDto>> {
+    let mut ptr: *mut ffi::GgTrayIconInfo = std::ptr::null_mut();
+    let mut count: u32 = 0;
+    // SAFETY: Valid out pointers; always freed via `gg_free_tray_icons` when `ptr` is non-null.
+    let res = unsafe { ffi::gg_enumerate_tray_icons(&mut ptr, &mut count) };
+    if res.code != 0 {
+        if !ptr.is_null() {
+            // SAFETY: Allocated by `gg_enumerate_tray_icons`.
+            unsafe { ffi::gg_free_tray_icons(ptr, count) };
+        }
+        return ffi::check_result(res).map(|_| Vec::new());
+    }
+
+    let mut out = Vec::with_capacity(count as usize);
+    if !ptr.is_null() && count > 0 {
+        // SAFETY: `ptr` points to `count` initialized `GgTrayIconInfo` entries.
+        let slice = unsafe { std::slice::from_raw_parts(ptr, count as usize) };
+        for item in slice {
+            let icon_data_url = if !item.icon_png.is_null() && item.icon_png_len > 0 {
+                // SAFETY: `icon_png` is valid for `icon_png_len` bytes until `gg_free_tray_icons`.
+                let bytes = unsafe {
+                    std::slice::from_raw_parts(item.icon_png, item.icon_png_len as usize)
+                };
+                Some(format!("data:image/png;base64,{}", encode_base64(bytes)))
+            } else {
+                None
+            };
+            out.push(TrayIconDto {
+                id: ffi::cstr_array_to_string(&item.id),
+                owner_hwnd: item.owner_hwnd,
+                uid: item.uid,
+                pid: item.pid,
+                tooltip: ffi::cstr_array_to_string(&item.tooltip),
+                app_name: ffi::cstr_array_to_string(&item.app_name),
+                exe_path: ffi::cstr_array_to_string(&item.exe_path),
+                icon_data_url,
+            });
+        }
+    }
+    if !ptr.is_null() {
+        // SAFETY: Allocated by `gg_enumerate_tray_icons`.
+        unsafe { ffi::gg_free_tray_icons(ptr, count) };
+    }
+    Ok(out)
+}
+
+#[tauri::command]
+pub async fn enumerate_tray_icons() -> AppResult<Vec<TrayIconDto>> {
+    tauri::async_runtime::spawn_blocking(enumerate_tray_icons_sync)
+        .await
+        .map_err(|e| AppError::Invalid(format!("worker join failed: {e}")))?
+}
+
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+pub fn interact_tray_icon(
+    id: String,
+    action: String,
+    screen_x: i32,
+    screen_y: i32,
+    rect_left: i32,
+    rect_top: i32,
+    rect_right: i32,
+    rect_bottom: i32,
+) -> AppResult<()> {
+    let trimmed = id.trim();
+    if trimmed.is_empty() {
+        return Err(AppError::Invalid("tray icon id cannot be empty".into()));
+    }
+    let action_code: u32 = match action.as_str() {
+        "left" => 0,
+        "double-left" => 1,
+        "right" => 2,
+        "middle" => 3,
+        other => {
+            return Err(AppError::Invalid(format!(
+                "invalid tray icon action: {other}"
+            )))
+        }
+    };
+    let c_id = ffi::to_cstring(trimmed)?;
+    // SAFETY: `c_id` is valid null-terminated UTF-8.
+    let res = unsafe {
+        ffi::gg_tray_icon_interact(
+            c_id.as_ptr(),
+            action_code,
+            screen_x,
+            screen_y,
+            rect_left,
+            rect_top,
+            rect_right,
+            rect_bottom,
+        )
+    };
+    ffi::check_result(res)
+}
+
+#[tauri::command]
+pub fn refresh_tray_icons() -> AppResult<()> {
+    // SAFETY: Posts refresh message to tray monitor thread if running.
+    let res = unsafe { ffi::gg_tray_refresh_icons() };
+    ffi::check_result(res)
 }
 
 #[tauri::command]
@@ -1284,6 +1508,7 @@ pub fn compute_shell_popover_host_rect(
             "display" => (292.0, 190.0),
             "bluetooth" => (296.0, 320.0),
             "input-source" => (324.0, 274.0),
+            "tray-drawer" => (256.0, 224.0),
             "overflow" => (264.0, 120.0),
             "control-center" => (324.0, 720.0),
             _ => (340.0, 340.0),
@@ -1370,24 +1595,6 @@ pub async fn open_shell_popover(
     let win = get_or_create_popover_window(&app)?;
     let hwnd = hwnd_from_webview(&win)?;
     let reveal_seq = begin_cloaked_popover_transition(&state, hwnd);
-    let backdrop = if kind == "control-center"
-        || kind == "calendar"
-        || kind == "spotlight"
-        || kind == "network"
-        || kind == "sound"
-        || kind == "input-source"
-        || kind == "menubar-menu"
-    {
-        None
-    } else {
-        capture_popover_backdrop_json(
-            &win,
-            host_rect.left,
-            host_rect.top,
-            host_rect.width,
-            host_rect.height,
-        )
-    };
 
     if let Some(obj) = payload.as_object_mut() {
         obj.insert(
@@ -1395,11 +1602,7 @@ pub async fn open_shell_popover(
             serde_json::to_value(host_rect).unwrap_or(serde_json::Value::Null),
         );
         obj.insert("_revealSeq".to_string(), serde_json::json!(reveal_seq));
-        if let Some(snap) = backdrop {
-            obj.insert("_backdrop".to_string(), snap);
-        } else {
-            obj.remove("_backdrop");
-        }
+        obj.remove("_backdrop");
     }
 
     if let Ok(mut dock_guard) = state.pending_dock_menu.lock() {
@@ -1549,6 +1752,7 @@ pub async fn open_settings_window(app: AppHandle, pane: Option<String>) -> AppRe
     let target_pane = match pane.as_deref() {
         Some("dock") => "dock",
         Some("menubar") => "menubar",
+        Some("tray") => "tray",
         Some("customization") => "customization",
         Some("language") => "language",
         _ => "appearance",
@@ -1708,6 +1912,7 @@ pub fn quit_ggshell(app: AppHandle, state: tauri::State<'_, AppState>) -> AppRes
     // SAFETY: Release AppBars and native hooks explicitly before restoring taskbar and exiting cleanly with code 0.
     unsafe {
         ffi::gg_stop_window_tracker();
+        ffi::gg_stop_tray_monitor();
         ffi::gg_appbar_remove_all();
     }
     let flag_file = state.app_data_dir.join("taskbar_hidden.flag");
@@ -1908,6 +2113,50 @@ mod tests {
     }
 
     #[test]
+    fn shell_settings_hidden_tray_icons_normalize_and_default() {
+        let minimal_json = r#"{
+          "version": 1,
+          "liquidGlass": 0.5,
+          "themePreference": "auto",
+          "reduceTransparency": false,
+          "reduceMotion": false,
+          "showMenuBarBackground": false,
+          "menuBarAutohide": "fullscreen",
+          "showClockSeconds": false,
+          "clockUse24h": false,
+          "showClockDate": true,
+          "showDayOfWeek": true,
+          "showWifi": true,
+          "showBattery": true,
+          "showBatteryPercent": false,
+          "showSound": true,
+          "wallpaperId": "golden-gate-sunlit"
+        }"#;
+        let parsed: ShellSettingsDto =
+            serde_json::from_str(minimal_json).expect("settings without hiddenTrayIcons parses");
+        assert!(parsed.hidden_tray_icons.is_empty());
+
+        let mut list: Vec<String> = vec![
+            "  EXE:C:\\Apps\\Steam\\steam.exe#1  ".into(),
+            "".into(),
+            "   ".into(),
+            "exe:c:\\apps\\steam\\steam.exe#1".into(),
+            "G:{AAA-BBB}".into(),
+        ];
+        for i in 0..270 {
+            list.push(format!("name:app-{i}#1"));
+        }
+        let dirty = ShellSettingsDto {
+            hidden_tray_icons: list,
+            ..ShellSettingsDto::default()
+        };
+        let norm = normalize_shell_settings(dirty);
+        assert_eq!(norm.hidden_tray_icons.len(), 256);
+        assert_eq!(norm.hidden_tray_icons[0], "exe:c:\\apps\\steam\\steam.exe#1");
+        assert_eq!(norm.hidden_tray_icons[1], "g:{aaa-bbb}");
+    }
+
+    #[test]
     fn native_win32_menubar_queries_work_safely() {
         let status = query_system_status_sync().expect("system status query succeeds");
         assert!(!status.username.is_empty());
@@ -1921,6 +2170,12 @@ mod tests {
 
         let lum = sample_monitor_top_luminance_sync(0, 24).expect("top luminance query succeeds");
         assert!((0.0..=1.0).contains(&lum));
+
+        let zones = sample_monitor_top_luminance_zones_sync(0, 24, 320, 320)
+            .expect("top luminance zones query succeeds");
+        assert!((0.0..=1.0).contains(&zones.overall));
+        assert!((0.0..=1.0).contains(&zones.left));
+        assert!((0.0..=1.0).contains(&zones.right));
 
         let recent = enumerate_recent_items_sync().expect("recent items query succeeds");
         assert!(recent.len() <= 26);

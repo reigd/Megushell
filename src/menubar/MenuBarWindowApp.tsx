@@ -5,11 +5,14 @@ import { getNativeBridge } from "../shared/ipc/bridge";
 import type {
   BackdropBlurSpec,
   MonitorSnapshot,
+  MonitorTopLuminanceZones,
   MovableStatusItemId,
   RecentItemEntry,
   RegionRect,
   SystemStatusSnapshot,
   TrackedWindow,
+  TrayIconAction,
+  TrayIconEntry,
 } from "../shared/ipc/types";
 import { buildMenuBarMenus, resolveMenuBarAutohideState } from "./menuGeometry";
 import { MenuBarStrip, type BarTriggerKey } from "./MenuBarStrip";
@@ -54,9 +57,14 @@ export function MenuBarWindowApp() {
 
   const store = useAppearanceStore();
   const [monitor, setMonitor] = useState<MonitorSnapshot | null>(null);
-  const [topLuminance, setTopLuminance] = useState(0.32);
+  const [topLumZones, setTopLumZones] = useState<MonitorTopLuminanceZones>({
+    overall: 0.32,
+    left: 0.32,
+    right: 0.32,
+  });
   const [windows, setWindows] = useState<TrackedWindow[]>([]);
   const [recentItems, setRecentItems] = useState<RecentItemEntry[]>([]);
+  const [trayIcons, setTrayIcons] = useState<TrayIconEntry[]>([]);
   const [status, setStatus] = useState<SystemStatusSnapshot>(EMPTY_STATUS);
   const [now, setNow] = useState(() => new Date());
   const [activeTrigger, setActiveTrigger] = useState<BarTriggerKey | null>(null);
@@ -75,6 +83,14 @@ export function MenuBarWindowApp() {
   gameOverlayRevealRef.current = gameOverlayReveal;
   const activeTriggerRef = useRef<BarTriggerKey | null>(null);
   const openSeqRef = useRef<number>(0);
+  const monitorRef = useRef<MonitorSnapshot | null>(null);
+  monitorRef.current = monitor;
+  const zoneWidthsRef = useRef<{ leftWidthLogical: number; rightWidthLogical: number }>({
+    leftWidthLogical: 0,
+    rightWidthLogical: 0,
+  });
+  const lumInFlightRef = useRef<boolean>(false);
+  const transparentLiveActiveRef = useRef<boolean>(false);
   activeTriggerRef.current = activeTrigger;
 
   const settings = store.toShellSettingsDto();
@@ -85,6 +101,42 @@ export function MenuBarWindowApp() {
     void store.syncFromSystem();
   }, []);
 
+  const sampleTopLuminanceNow = useCallback(
+    async (monOverride?: MonitorSnapshot | null) => {
+      if (lumInFlightRef.current) return;
+      lumInFlightRef.current = true;
+      try {
+        const mon = monOverride ?? monitorRef.current;
+        const scale = Math.max(1, (mon?.dpiX || 96) / 96);
+        const stripPx = Math.round(MENUBAR_METRICS.height * scale);
+        const leftPx = Math.round(zoneWidthsRef.current.leftWidthLogical * scale);
+        const rightPx = Math.round(zoneWidthsRef.current.rightWidthLogical * scale);
+        let nextZones: MonitorTopLuminanceZones;
+        if (typeof bridge.sampleMonitorTopLuminanceZones === "function") {
+          nextZones = await bridge
+            .sampleMonitorTopLuminanceZones(monitorIndex, stripPx, leftPx, rightPx)
+            .catch(() => ({ overall: 0.35, left: 0.35, right: 0.35 }));
+        } else {
+          const lum = await bridge.sampleMonitorTopLuminance(monitorIndex, stripPx).catch(() => 0.35);
+          nextZones = { overall: lum, left: lum, right: lum };
+        }
+        setTopLumZones((prev) => {
+          if (
+            Math.abs(prev.overall - nextZones.overall) < 0.01 &&
+            Math.abs(prev.left - nextZones.left) < 0.01 &&
+            Math.abs(prev.right - nextZones.right) < 0.01
+          ) {
+            return prev;
+          }
+          return nextZones;
+        });
+      } finally {
+        lumInFlightRef.current = false;
+      }
+    },
+    [bridge, monitorIndex]
+  );
+
   const refreshSystemTelemetry = useCallback(async () => {
     try {
       const [, mons, sysStatus] = await Promise.all([
@@ -93,16 +145,16 @@ export function MenuBarWindowApp() {
         bridge.querySystemStatus().catch(() => EMPTY_STATUS),
       ]);
       const mon = mons.find((m) => m.index === monitorIndex) ?? mons[0] ?? null;
-      if (mon) setMonitor(mon);
-      const scale = Math.max(1, (mon?.dpiX || 96) / 96);
-      const stripPx = Math.round(MENUBAR_METRICS.height * scale);
-      const lum = await bridge.sampleMonitorTopLuminance(monitorIndex, stripPx).catch(() => 0.35);
-      setTopLuminance(lum);
+      if (mon) {
+        monitorRef.current = mon;
+        setMonitor(mon);
+      }
+      await sampleTopLuminanceNow(mon);
       setStatus(sysStatus);
     } catch {
       // Transient native polling errors are ignored safely.
     }
-  }, [bridge, monitorIndex]);
+  }, [bridge, monitorIndex, sampleTopLuminanceNow]);
 
   useEffect(() => {
     let alive = true;
@@ -119,6 +171,12 @@ export function MenuBarWindowApp() {
         if (alive) setRecentItems(items);
       })
       .catch(() => {});
+    void bridge
+      .enumerateTrayIcons()
+      .then((icons) => {
+        if (alive) setTrayIcons(icons);
+      })
+      .catch(() => {});
 
     let unlistenSettings: (() => void) | null = null;
     let unlistenWin: (() => void) | null = null;
@@ -127,7 +185,9 @@ export function MenuBarWindowApp() {
     let unlistenClosing: (() => void) | null = null;
     let unlistenClosed: (() => void) | null = null;
     let unlistenGameOverlay: (() => void) | null = null;
+    let unlistenTray: (() => void) | null = null;
     let fsDebounceTimer: number | null = null;
+    let lumDebounceTimer: number | null = null;
 
     const checkFullscreen = () => {
       if (!bridge.isNative) return;
@@ -187,6 +247,30 @@ export function MenuBarWindowApp() {
       });
 
     void bridge
+      .onTrayIconsChanged(() => {
+        if (!alive) return;
+        void bridge
+          .enumerateTrayIcons()
+          .then((icons) => {
+            if (alive) setTrayIcons(icons);
+          })
+          .catch(() => {});
+      })
+      .then((fn) => {
+        if (!alive) {
+          fn();
+        } else {
+          unlistenTray = fn;
+          void bridge
+            .enumerateTrayIcons()
+            .then((icons) => {
+              if (alive) setTrayIcons(icons);
+            })
+            .catch(() => {});
+        }
+      });
+
+    void bridge
       .onWindowEvent((ev) => {
         if (!alive) return;
         if (ev.kind === "input-lang") {
@@ -206,6 +290,15 @@ export function MenuBarWindowApp() {
             fsDebounceTimer = null;
             if (alive) checkFullscreen();
           }, 60);
+        }
+        if (transparentLiveActiveRef.current) {
+          if (lumDebounceTimer !== null) {
+            window.clearTimeout(lumDebounceTimer);
+          }
+          lumDebounceTimer = window.setTimeout(() => {
+            lumDebounceTimer = null;
+            if (alive) void sampleTopLuminanceNow();
+          }, 80);
         }
         if (ev.kind === "foreground") {
           void bridge
@@ -296,6 +389,7 @@ export function MenuBarWindowApp() {
     return () => {
       alive = false;
       if (fsDebounceTimer !== null) window.clearTimeout(fsDebounceTimer);
+      if (lumDebounceTimer !== null) window.clearTimeout(lumDebounceTimer);
       window.clearInterval(fsTick);
       window.clearInterval(telemetryTick);
       if (unlistenSettings) unlistenSettings();
@@ -305,11 +399,12 @@ export function MenuBarWindowApp() {
       if (unlistenClosing) unlistenClosing();
       if (unlistenClosed) unlistenClosed();
       if (unlistenGameOverlay) unlistenGameOverlay();
+      if (unlistenTray) unlistenTray();
       if (bridge.isNative) {
         void bridge.setMenuBarAppBar(monitorIndex, 0, false).catch(() => {});
       }
     };
-  }, [bridge, monitorIndex, refreshSystemTelemetry]);
+  }, [bridge, monitorIndex, refreshSystemTelemetry, sampleTopLuminanceNow]);
 
   // Minute-aligned clock updates unless seconds display or separator flashing is active (saves 60x idle ticks)
   useEffect(() => {
@@ -362,6 +457,22 @@ export function MenuBarWindowApp() {
     isMenuOpen: activeTrigger !== null || gameOverlayReveal,
   });
 
+  const transparentLiveActive =
+    !settings.showMenuBarBackground &&
+    !settings.reduceTransparency &&
+    autohideState.visible &&
+    !isFullscreen;
+  transparentLiveActiveRef.current = transparentLiveActive;
+
+  useEffect(() => {
+    if (!transparentLiveActive) return;
+    void sampleTopLuminanceNow();
+    const id = window.setInterval(() => {
+      void sampleTopLuminanceNow();
+    }, 500);
+    return () => window.clearInterval(id);
+  }, [monitor, sampleTopLuminanceNow, transparentLiveActive]);
+
   // Top AppBar reservation (only when non-autohiding on desktop)
   useEffect(() => {
     if (!monitor || !bridge.isNative) return;
@@ -371,7 +482,11 @@ export function MenuBarWindowApp() {
     const sig = `${monitorIndex}:${reserve ? heightPx : 0}`;
     if (sig === lastAppBarSigRef.current) return;
     lastAppBarSigRef.current = sig;
-    void bridge.setMenuBarAppBar(monitorIndex, heightPx, reserve).catch(() => {});
+    void bridge.setMenuBarAppBar(monitorIndex, heightPx, reserve).catch(() => {
+      if (lastAppBarSigRef.current === sig) {
+        lastAppBarSigRef.current = "";
+      }
+    });
   }, [autohideState.reserveTopAppBar, bridge, monitor, monitorIndex]);
 
   // Dynamic Win32 passthrough: interactive on desktop or during Ctrl+] Game Overlay;
@@ -405,14 +520,14 @@ export function MenuBarWindowApp() {
       return;
     }
     const appearance = resolveMenuBarAppearance({
-      wallpaperTopLuminance: topLuminance,
+      wallpaperTopLuminance: 0.5,
       showBackground: settings.showMenuBarBackground,
       theme: effectiveTheme,
       liquidGlass: settings.liquidGlass,
       reduceTransparency: settings.reduceTransparency,
     });
     const blurRadius = appearance.mode === "background" ? appearance.blurSigmaPx : 0;
-    const sig = `${monitorIndex}:${blurRadius}:${Math.round(topLuminance * 100)}`;
+    const sig = `${monitorIndex}:${blurRadius}:${isFullscreen ? 1 : 0}`;
     if (sig === lastWallpaperSigRef.current) return;
     let alive = true;
     void bridge
@@ -429,18 +544,18 @@ export function MenuBarWindowApp() {
   }, [
     bridge,
     effectiveTheme,
+    isFullscreen,
     monitorIndex,
     settings.liquidGlass,
     settings.reduceTransparency,
     settings.showMenuBarBackground,
-    topLuminance,
   ]);
 
   // Sync live OS backdrop blur ONLY on desktop when Menu Bar frosted background is enabled and bar is visible
   useEffect(() => {
     if (!monitor || !bridge.isNative) return;
     const appearance = resolveMenuBarAppearance({
-      wallpaperTopLuminance: topLuminance,
+      wallpaperTopLuminance: topLumZones.overall,
       showBackground: settings.showMenuBarBackground,
       theme: effectiveTheme,
       liquidGlass: settings.liquidGlass,
@@ -489,7 +604,7 @@ export function MenuBarWindowApp() {
     settings.liquidGlass,
     settings.reduceTransparency,
     settings.showMenuBarBackground,
-    topLuminance,
+    topLumZones.overall,
     windowLabel,
   ]);
 
@@ -524,6 +639,7 @@ export function MenuBarWindowApp() {
       key: BarTriggerKey,
       el: HTMLButtonElement,
       overflowItems?: MovableStatusItemId[],
+      overflowTrayIcons?: TrayIconEntry[],
       reqSeq?: number
     ) => {
       const seq = reqSeq ?? ++openSeqRef.current;
@@ -548,27 +664,35 @@ export function MenuBarWindowApp() {
       let freshRecent = recentItems;
       let freshStatus = status;
       let freshWindows = windows;
+      let freshTrayIcons = trayIcons;
       let cursorAlt = false;
       const shouldRefreshWindows = isTopMenu && !frontWindow;
       try {
-        const [mods, latestStatus, latestRec, latestWins] = await Promise.all([
+        const [mods, latestStatus, latestRec, latestWins, latestTray] = await Promise.all([
           bridge.getCursorAndModifiers().catch(() => ({ screenX: 0, screenY: 0, altDown: false })),
-          !isTopMenu && key !== "spotlight" ? bridge.querySystemStatus().catch(() => status) : Promise.resolve(status),
+          !isTopMenu && key !== "spotlight" && key !== "tray-drawer"
+            ? bridge.querySystemStatus().catch(() => status)
+            : Promise.resolve(status),
           key === "apple" || key === "go" || key === "spotlight"
             ? bridge.enumerateRecentItems().catch(() => recentItems)
             : Promise.resolve(recentItems),
           shouldRefreshWindows
             ? bridge.enumerateWindows(false).catch(() => windows)
             : Promise.resolve(windows),
+          key === "tray-drawer"
+            ? bridge.enumerateTrayIcons().catch(() => trayIcons)
+            : Promise.resolve(trayIcons),
         ]);
         cursorAlt = mods.altDown;
         freshStatus = latestStatus;
         freshRecent = latestRec;
         freshWindows = latestWins;
+        freshTrayIcons = latestTray;
         if (openSeqRef.current !== seq) return;
         setStatus(latestStatus);
         if (key === "apple" || key === "go" || key === "spotlight") setRecentItems(latestRec);
         if (shouldRefreshWindows) setWindows(latestWins);
+        if (key === "tray-drawer") setTrayIcons(latestTray);
       } catch {
         // Fallback to cached snapshots
       }
@@ -600,6 +724,8 @@ export function MenuBarWindowApp() {
         targetHwnd: effectiveFrontWindow?.hwnd ?? 0,
         altHeld: cursorAlt,
         overflowItems,
+        overflowTrayIcons,
+        trayIcons: key === "tray-drawer" ? freshTrayIcons : undefined,
         menuSnapshot: freshMenus,
         statusSnapshot: freshStatus,
         settingsSnapshot: store.toShellSettingsDto(),
@@ -609,13 +735,14 @@ export function MenuBarWindowApp() {
       if (openSeqRef.current !== seq) return;
       await bridge.setMenuInteractionWatch(true, key === "spotlight");
     },
-    [bridge, frontWindow, isFullscreen, monitor, monitorIndex, recentItems, status, store, windows]
+    [bridge, frontWindow, isFullscreen, monitor, monitorIndex, recentItems, status, store, trayIcons, windows]
   );
 
   const handleTriggerClick = (
     key: BarTriggerKey,
     el: HTMLButtonElement,
-    overflowItems?: MovableStatusItemId[]
+    overflowItems?: MovableStatusItemId[],
+    overflowTrayIcons?: TrayIconEntry[]
   ) => {
     if (activeTriggerRef.current === key) {
       closeActivePopover();
@@ -624,8 +751,36 @@ export function MenuBarWindowApp() {
     const nextSeq = ++openSeqRef.current;
     activeTriggerRef.current = key;
     setActiveTrigger(key);
-    void openTrigger(key, el, overflowItems, nextSeq);
+    void openTrigger(key, el, overflowItems, overflowTrayIcons, nextSeq);
   };
+
+  const handleTrayIconInteract = useCallback(
+    (
+      icon: TrayIconEntry,
+      action: TrayIconAction,
+      buttonEl: HTMLButtonElement,
+      clientX: number,
+      clientY: number
+    ) => {
+      if (activeTriggerRef.current !== null) {
+        closeActivePopover();
+      }
+      const dpr = window.devicePixelRatio || 1;
+      const monLeft = monitor?.left ?? 0;
+      const monTop = monitor?.top ?? 0;
+      const r = buttonEl.getBoundingClientRect();
+      const screenX = Math.round(monLeft + clientX * dpr);
+      const screenY = Math.round(monTop + clientY * dpr);
+      const rect = {
+        left: Math.round(monLeft + r.left * dpr),
+        top: Math.round(monTop + r.top * dpr),
+        right: Math.round(monLeft + r.right * dpr),
+        bottom: Math.round(monTop + r.bottom * dpr),
+      };
+      void bridge.interactTrayIcon(icon.id, action, screenX, screenY, rect).catch(() => {});
+    },
+    [bridge, closeActivePopover, monitor]
+  );
 
   const handleTriggerHover = () => {
     // Switching between bar icons uses explicit LMB clicks so hover never hijacks an open menu.
@@ -674,6 +829,13 @@ export function MenuBarWindowApp() {
     void bridge.openSystemAction("show-desktop").catch(() => {});
   }, [bridge]);
 
+  const handleZoneWidthsChange = useCallback(
+    (widths: { leftWidthLogical: number; rightWidthLogical: number }) => {
+      zoneWidthsRef.current = widths;
+    },
+    []
+  );
+
   const monitorHeightLogical = monitor
     ? Math.max(120, Math.round((monitor.bottom - monitor.top) / Math.max(1, (monitor.dpiX || 96) / 96)))
     : 1080;
@@ -702,15 +864,20 @@ export function MenuBarWindowApp() {
         menus={menus}
         settings={settings}
         theme={effectiveTheme}
-        wallpaperTopLuminance={topLuminance}
+        wallpaperTopLuminance={topLumZones.overall}
+        leftLuminance={topLumZones.left}
+        rightLuminance={topLumZones.right}
         status={status}
         now={now}
         activeTrigger={activeTrigger}
         hiddenByAutohide={!autohideState.visible}
         staticWallpaperUrl={isFullscreen ? staticWallpaperUrl : null}
         monitorHeightLogical={monitorHeightLogical}
+        trayIcons={trayIcons}
+        onZoneWidthsChange={handleZoneWidthsChange}
         onTriggerClick={handleTriggerClick}
         onTriggerHover={handleTriggerHover}
+        onTrayIconInteract={handleTrayIconInteract}
         onShowDesktop={handleShowDesktop}
         onReorderStatusItems={handleReorderStatusItems}
         onQuickVolumeStep={handleQuickVolumeStep}

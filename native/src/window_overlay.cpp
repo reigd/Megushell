@@ -32,6 +32,7 @@ struct OverlaySyncUpdate {
 struct OverlayStore {
   std::mutex mtx;
   std::unordered_map<HWND, OverlayRegionEntry> entries;
+  std::vector<HWND> non_activating_hwnds;
 };
 
 OverlayStore& overlay_store() {
@@ -345,6 +346,17 @@ void collect_overlay_hwnds(std::vector<HWND>& out_hwnds) {
       out_hwnds.push_back(hw);
     }
   }
+  s.non_activating_hwnds.erase(
+      std::remove_if(
+          s.non_activating_hwnds.begin(),
+          s.non_activating_hwnds.end(),
+          [](HWND hw) { return !hw || !IsWindow(hw); }),
+      s.non_activating_hwnds.end());
+  for (HWND hw : s.non_activating_hwnds) {
+    out_hwnds.push_back(hw);
+  }
+  std::sort(out_hwnds.begin(), out_hwnds.end());
+  out_hwnds.erase(std::unique(out_hwnds.begin(), out_hwnds.end()), out_hwnds.end());
 }
 
 }  // namespace gg
@@ -354,6 +366,21 @@ extern "C" {
 GgResult gg_make_window_non_activating(intptr_t hwnd_raw, uint8_t hide_from_taskbar) {
   HWND hwnd = reinterpret_cast<HWND>(hwnd_raw);
   if (!IsWindow(hwnd)) return gg::err_result(ERROR_INVALID_WINDOW_HANDLE, "invalid HWND");
+
+  {
+    auto& s = overlay_store();
+    std::lock_guard<std::mutex> lk(s.mtx);
+    s.non_activating_hwnds.erase(
+        std::remove_if(
+            s.non_activating_hwnds.begin(),
+            s.non_activating_hwnds.end(),
+            [](HWND hw) { return !hw || !IsWindow(hw); }),
+        s.non_activating_hwnds.end());
+    if (std::find(s.non_activating_hwnds.begin(), s.non_activating_hwnds.end(), hwnd) ==
+        s.non_activating_hwnds.end()) {
+      s.non_activating_hwnds.push_back(hwnd);
+    }
+  }
 
   LONG_PTR style = GetWindowLongPtrW(hwnd, GWL_STYLE);
   style &= ~(WS_THICKFRAME | WS_MAXIMIZEBOX | WS_MINIMIZEBOX);
@@ -593,6 +620,7 @@ GgResult gg_set_window_cloaked(intptr_t hwnd_raw, uint8_t cloaked) {
   if (FAILED(hr)) {
     return gg::hr_err(hr, "DwmSetWindowAttribute(DWMWA_CLOAK) failed");
   }
+  gg::notify_owner_cloaked_state(hwnd, cloaked != 0);
   return gg::ok_result();
 }
 

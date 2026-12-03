@@ -112,7 +112,9 @@ fn extract_settings_pane_arg(args: &[String]) -> Option<String> {
         .position(|a| a == "--settings")
         .and_then(|idx| args.get(idx + 1))
         .and_then(|next| match next.as_str() {
-            "appearance" | "dock" | "menubar" | "customization" => Some(next.clone()),
+            "appearance" | "dock" | "menubar" | "tray" | "customization" | "language" => {
+                Some(next.clone())
+            }
             _ => None,
         })
 }
@@ -317,6 +319,7 @@ pub fn run() {
         unsafe {
             ffi::gg_set_game_dock_hotkey(0, None, std::ptr::null_mut());
             ffi::gg_set_game_dock_overlay(0, 0, 0);
+            ffi::gg_stop_tray_monitor();
             ffi::gg_appbar_remove_all();
         }
         ffi::restore_taskbar_safe(&panic_flag_file);
@@ -412,6 +415,7 @@ pub fn run() {
             menubar_commands::get_shell_settings,
             menubar_commands::save_shell_settings,
             menubar_commands::sample_monitor_top_luminance,
+            menubar_commands::sample_monitor_top_luminance_zones,
             menubar_commands::query_system_status,
             menubar_commands::set_master_volume,
             menubar_commands::set_default_audio_device,
@@ -437,6 +441,9 @@ pub fn run() {
             menubar_commands::close_aux_window,
             menubar_commands::minimize_aux_window,
             menubar_commands::quit_ggshell,
+            menubar_commands::enumerate_tray_icons,
+            menubar_commands::interact_tray_icon,
+            menubar_commands::refresh_tray_icons,
         ]);
 
     let app = builder
@@ -451,6 +458,7 @@ pub fn run() {
                 ffi::gg_set_game_dock_hotkey(0, None, std::ptr::null_mut());
                 ffi::gg_set_game_dock_overlay(0, 0, 0);
                 ffi::gg_stop_window_tracker();
+                ffi::gg_stop_tray_monitor();
                 ffi::gg_appbar_remove_all();
             }
             ffi::restore_taskbar_safe(&exit_flag);

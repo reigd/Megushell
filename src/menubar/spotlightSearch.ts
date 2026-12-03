@@ -161,6 +161,14 @@ const STATIC_SYSTEM_ITEMS: Array<{
     action: { type: "open-settings", pane: "menubar" },
   },
   {
+    id: "spot-sys-ggshell-tray",
+    titleKey: "spotlight.sys.tray.title",
+    subtitleKey: "spotlight.sys.tray.sub",
+    keywords: "settings tray icons hide show трее трея трей значки системный трей",
+    category: "Settings",
+    action: { type: "open-settings", pane: "tray" },
+  },
+  {
     id: "spot-sys-ggshell-customization",
     titleKey: "spotlight.sys.customization.title",
     subtitleKey: "spotlight.sys.customization.sub",

@@ -25,6 +25,9 @@ constexpr uint32_t kMaxBurstHidesPerWindow = 25;
 
 bool is_taskbar_window_class(HWND hwnd) noexcept {
   if (!hwnd || !IsWindow(hwnd)) return false;
+  DWORD pid = 0;
+  GetWindowThreadProcessId(hwnd, &pid);
+  if (pid == GetCurrentProcessId()) return false;
   wchar_t cls[64]{};
   const int len = GetClassNameW(hwnd, cls, static_cast<int>(std::size(cls)));
   if (len <= 0) return false;
@@ -33,12 +36,16 @@ bool is_taskbar_window_class(HWND hwnd) noexcept {
 
 std::vector<HWND> find_all_taskbar_windows() {
   std::vector<HWND> list;
-  if (HWND primary = FindWindowW(L"Shell_TrayWnd", nullptr)) {
+  if (HWND primary = gg::find_explorer_shell_tray_hwnd()) {
     list.push_back(primary);
   }
   HWND sec = nullptr;
   while ((sec = FindWindowExW(nullptr, sec, L"Shell_SecondaryTrayWnd", nullptr)) != nullptr) {
-    list.push_back(sec);
+    DWORD pid = 0;
+    GetWindowThreadProcessId(sec, &pid);
+    if (pid != 0 && pid != GetCurrentProcessId()) {
+      list.push_back(sec);
+    }
   }
   return list;
 }
@@ -90,6 +97,7 @@ void remove_flag_file_path(const std::filesystem::path& path) {
 
 bool get_taskbar_autohide(HWND primary) noexcept {
   if (!primary || !IsWindow(primary)) return false;
+  gg::ScopedYieldShadowTray yield_tray;
   APPBARDATA abd{};
   abd.cbSize = sizeof(abd);
   abd.hWnd = primary;
@@ -100,6 +108,7 @@ bool get_taskbar_autohide(HWND primary) noexcept {
 void set_taskbar_autohide(HWND primary, bool autohide) noexcept {
   if (!primary || !IsWindow(primary)) return;
   if (get_taskbar_autohide(primary) == autohide) return;
+  gg::ScopedYieldShadowTray yield_tray;
   APPBARDATA abd{};
   abd.cbSize = sizeof(abd);
   abd.hWnd = primary;
@@ -315,7 +324,7 @@ LRESULT CALLBACK taskbar_watch_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
         saved_auto = ws.saved_orig_autohide;
       }
       if (saved_auto.has_value()) {
-        if (HWND primary = FindWindowW(L"Shell_TrayWnd", nullptr)) {
+        if (HWND primary = gg::find_explorer_shell_tray_hwnd()) {
           set_taskbar_autohide(primary, true);
         }
       }
@@ -452,7 +461,7 @@ void restore_taskbar_internal(const char* flag_file_utf8) {
   }
 
   if (restore_autohide.has_value()) {
-    if (HWND primary = FindWindowW(L"Shell_TrayWnd", nullptr)) {
+    if (HWND primary = gg::find_explorer_shell_tray_hwnd()) {
       set_taskbar_autohide(primary, *restore_autohide);
       for (HWND tb : find_all_taskbar_windows()) {
         show_taskbar_hwnd_sync(tb);
@@ -466,6 +475,19 @@ void restore_taskbar_internal(const char* flag_file_utf8) {
 }  // namespace
 
 namespace gg {
+HWND find_explorer_shell_tray_hwnd() noexcept {
+  const DWORD self_pid = GetCurrentProcessId();
+  HWND cur = nullptr;
+  while ((cur = FindWindowExW(nullptr, cur, L"Shell_TrayWnd", nullptr)) != nullptr) {
+    DWORD pid = 0;
+    GetWindowThreadProcessId(cur, &pid);
+    if (pid != 0 && pid != self_pid) {
+      return cur;
+    }
+  }
+  return nullptr;
+}
+
 void shutdown_taskbar_watcher() {
   if (watch_state().should_hide.load(std::memory_order_acquire)) {
     restore_taskbar_internal(nullptr);
@@ -478,7 +500,7 @@ extern "C" {
 
 GgResult gg_taskbar_is_visible(uint8_t* out_visible) {
   if (!out_visible) return gg::err_result(ERROR_INVALID_PARAMETER, "out_visible is null");
-  HWND primary = FindWindowW(L"Shell_TrayWnd", nullptr);
+  HWND primary = gg::find_explorer_shell_tray_hwnd();
   *out_visible = (primary && IsWindowVisible(primary)) ? 1 : 0;
   return gg::ok_result();
 }
@@ -497,7 +519,7 @@ GgResult gg_taskbar_set_hidden(uint8_t hidden, const char* flag_file_utf8) {
     const std::filesystem::path flag_path =
         (flag_file_utf8 && flag_file_utf8[0] != '\0') ? gg::path_from_utf8(flag_file_utf8) : std::filesystem::path{};
 
-    HWND primary = FindWindowW(L"Shell_TrayWnd", nullptr);
+    HWND primary = gg::find_explorer_shell_tray_hwnd();
     std::optional<bool> orig_autohide;
     {
       std::lock_guard<std::mutex> g(ws.mtx);

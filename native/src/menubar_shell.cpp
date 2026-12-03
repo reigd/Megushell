@@ -968,7 +968,7 @@ void toggle_desktop_windows() {
         }
       }
 
-      const bool has_shell = FindWindowW(L"Shell_TrayWnd", nullptr) != nullptr;
+      const bool has_shell = gg::find_explorer_shell_tray_hwnd() != nullptr;
       s_used_shell_toggle = has_shell && need_shell_toggle && invoke_shell_toggle_desktop();
       if (s_used_shell_toggle) {
         Sleep(35);

@@ -20,6 +20,7 @@ import type {
   RecentItemEntry,
   SettingsPaneId,
   SystemStatusSnapshot,
+  TrayIconEntry,
 } from "../shared/ipc/types";
 import type { WorkspaceTab } from "./DevWorkspace";
 
@@ -91,6 +92,7 @@ function readInitialSandboxOverrides() {
   const pane: SettingsPaneId =
     rawPane === "dock" ||
     rawPane === "menubar" ||
+    rawPane === "tray" ||
     rawPane === "customization" ||
     rawPane === "language"
       ? rawPane
@@ -112,6 +114,7 @@ function readInitialSandboxOverrides() {
     "display",
     "bluetooth",
     "input-source",
+    "tray-drawer",
     "overflow",
     "control-center",
     "spotlight",
@@ -152,12 +155,14 @@ export function MenuBarSettingsSandboxApp({
   const [settingsPane, setSettingsPane] = useState<SettingsPaneId>(initialOverrides.pane);
   const [status, setStatus] = useState<SystemStatusSnapshot>(SANDBOX_FALLBACK_STATUS);
   const [recentItems, setRecentItems] = useState<RecentItemEntry[]>([]);
+  const [trayIcons, setTrayIcons] = useState<TrayIconEntry[]>([]);
   const [now, setNow] = useState(() => new Date());
 
   const [activeTrigger, setActiveTrigger] = useState<BarTriggerKey | null>(initialOverrides.openTrigger);
   const [triggerOffsetLeft, setTriggerOffsetLeft] = useState<number>(8);
   const [triggerOffsetRight, setTriggerOffsetRight] = useState<number>(12);
   const [sandboxOverflowItems, setSandboxOverflowItems] = useState<MovableStatusItemId[]>([]);
+  const [sandboxOverflowTrayIcons, setSandboxOverflowTrayIcons] = useState<TrayIconEntry[]>([]);
   const [altHeld, setAltHeld] = useState(false);
   const [stageFullscreen, setStageFullscreen] = useState<"none" | "fs" | "d3d">("none");
   const [edgeHovered, setEdgeHovered] = useState(false);
@@ -183,10 +188,12 @@ export function MenuBarSettingsSandboxApp({
     void Promise.all([
       bridge.querySystemStatus().catch(() => SANDBOX_FALLBACK_STATUS),
       bridge.enumerateRecentItems().catch(() => []),
-    ]).then(([st, rec]) => {
+      bridge.enumerateTrayIcons().catch(() => []),
+    ]).then(([st, rec, tray]) => {
       if (!alive) return;
       setStatus({ ...st, hasBattery: true });
       setRecentItems(rec);
+      setTrayIcons(tray);
     });
 
     const tick = window.setInterval(() => setNow(new Date()), 1000);
@@ -215,6 +222,7 @@ export function MenuBarSettingsSandboxApp({
     activeTrigger === "display" ||
     activeTrigger === "bluetooth" ||
     activeTrigger === "input-source" ||
+    activeTrigger === "tray-drawer" ||
     activeTrigger === "overflow" ||
     activeTrigger === "control-center" ||
     activeTrigger === "spotlight";
@@ -294,13 +302,15 @@ export function MenuBarSettingsSandboxApp({
   const handleTriggerClick = (
     key: BarTriggerKey,
     el: HTMLButtonElement,
-    overflowItems?: MovableStatusItemId[]
+    overflowItems?: MovableStatusItemId[],
+    overflowTrayIcons?: TrayIconEntry[]
   ) => {
     if (activeTrigger === key) {
       setActiveTrigger(null);
       return;
     }
     if (overflowItems) setSandboxOverflowItems(overflowItems);
+    if (overflowTrayIcons) setSandboxOverflowTrayIcons(overflowTrayIcons);
     positionTrigger(el);
     setActiveTrigger(key);
   };
@@ -509,8 +519,12 @@ export function MenuBarSettingsSandboxApp({
               activeTrigger={activeTrigger}
               hiddenByAutohide={!autohideState.visible}
               forceShowBatteryInPreview
+              trayIcons={trayIcons}
               onTriggerClick={handleTriggerClick}
               onTriggerHover={handleTriggerHover}
+              onTrayIconInteract={(icon, action) => {
+                setToast(`Tray icon: ${icon.appName || icon.tooltip} (${action})`);
+              }}
               onReorderStatusItems={(nextOrder) => {
                 void appearance.persistShellPatch({ statusItemOrder: nextOrder });
                 setToast("Reordered Menu Bar status icons");
@@ -606,6 +620,8 @@ export function MenuBarSettingsSandboxApp({
                     status={status}
                     settings={settings}
                     overflowItems={sandboxOverflowItems}
+                    overflowTrayIcons={sandboxOverflowTrayIcons}
+                    trayIcons={trayIcons}
                     trackedWindows={dock.windows}
                     recentItems={recentItems}
                     menus={menus}
@@ -664,6 +680,14 @@ export function MenuBarSettingsSandboxApp({
                     }}
                     onOpenOverflowItem={(id) => {
                       setActiveTrigger(id);
+                    }}
+                    onTrayIconInteract={(icon, action) => {
+                      setActiveTrigger(null);
+                      setToast(`Tray icon: ${icon.appName || icon.tooltip} (${action})`);
+                    }}
+                    onRefreshTrayIcons={() => {
+                      void bridge.refreshTrayIcons();
+                      setToast("Refreshed system tray icons");
                     }}
                     onUpdateShellSettings={(patch) => void appearance.persistShellPatch(patch)}
                     onOpenSystemAction={(act) => {

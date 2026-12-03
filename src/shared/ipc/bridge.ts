@@ -18,6 +18,7 @@ import type {
   FullscreenState,
   MenuKeyEvent,
   MonitorSnapshot,
+  MonitorTopLuminanceZones,
   NativeBridge,
   NativeFileDropEvent,
   OutsideClickEvent,
@@ -38,6 +39,9 @@ import type {
   SystemAppearance,
   SystemStatusSnapshot,
   TrackedWindow,
+  TrayIconAction,
+  TrayIconEntry,
+  TrayIconScreenRect,
   WindowCommandKind,
   WindowTrackerEvent,
 } from "./types";
@@ -203,6 +207,18 @@ function createTauriNativeBridge(): NativeBridge {
     },
     sampleMonitorTopLuminance: (monitorIndex: number, stripHeightPx: number) =>
       callCommand<number>("sample_monitor_top_luminance", { monitorIndex, stripHeightPx }),
+    sampleMonitorTopLuminanceZones: (
+      monitorIndex: number,
+      stripHeightPx: number,
+      leftWidthPx?: number,
+      rightWidthPx?: number
+    ) =>
+      callCommand<MonitorTopLuminanceZones>("sample_monitor_top_luminance_zones", {
+        monitorIndex,
+        stripHeightPx,
+        leftWidthPx: leftWidthPx ?? null,
+        rightWidthPx: rightWidthPx ?? null,
+      }),
     querySystemStatus: () => callCommand<SystemStatusSnapshot>("query_system_status"),
     setMasterVolume: (level: number, muted: boolean) =>
       callCommand<void>("set_master_volume", { level, muted }),
@@ -291,6 +307,28 @@ function createTauriNativeBridge(): NativeBridge {
     minimizeAuxWindow: (label: "settings" | "force-quit" | "power-dialog") =>
       callCommand<void>("minimize_aux_window", { label }),
     quitGgshell: () => callCommand<void>("quit_ggshell"),
+    enumerateTrayIcons: () => callCommand<TrayIconEntry[]>("enumerate_tray_icons"),
+    interactTrayIcon: (
+      id: string,
+      action: TrayIconAction,
+      screenX: number,
+      screenY: number,
+      rect: TrayIconScreenRect
+    ) =>
+      callCommand<void>("interact_tray_icon", {
+        id,
+        action,
+        screenX,
+        screenY,
+        rectLeft: rect.left,
+        rectTop: rect.top,
+        rectRight: rect.right,
+        rectBottom: rect.bottom,
+      }),
+    refreshTrayIcons: () => callCommand<void>("refresh_tray_icons"),
+    onTrayIconsChanged: async (cb: (generation: number) => void) => {
+      return await listen<number>("ggshell://tray-icons-changed", (event) => cb(event.payload));
+    },
   };
 }
 

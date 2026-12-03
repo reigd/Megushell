@@ -1,6 +1,9 @@
-import { useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import type { ResolvedTheme } from "../design/glass.tokens";
-import { resolveMenuBarAppearance } from "../design/menubar.tokens";
+import {
+  resolveMenuBarZoneTones,
+  type MenuBarAdaptiveTone,
+} from "../design/menubar.tokens";
 import {
   BatteryStatusIcon,
   BluetoothStatusIcon,
@@ -10,6 +13,7 @@ import {
   MenuBarLogo,
   OverflowStatusIcon,
   SpotlightStatusIcon,
+  TrayDrawerStatusIcon,
   VolumeStatusIcon,
   WifiStatusIcon,
 } from "../assets/slots/icons";
@@ -18,9 +22,12 @@ import {
   type MovableStatusItemId,
   type ShellSettings,
   type SystemStatusSnapshot,
+  type TrayIconAction,
+  type TrayIconEntry,
 } from "../shared/ipc/types";
 import { normalizeAppLanguage, translate } from "../shared/i18n";
 import { formatMenuBarClockParts } from "./menuGeometry";
+import { filterVisibleTrayIcons } from "./trayFilter";
 import type { TopMenuDefinition, TopMenuKey } from "./menuTypes";
 
 export type BarTriggerKey =
@@ -32,6 +39,7 @@ export type BarTriggerKey =
   | "display"
   | "bluetooth"
   | "input-source"
+  | "tray-drawer"
   | "overflow"
   | "control-center"
   | "spotlight";
@@ -41,6 +49,8 @@ export interface MenuBarStripProps {
   settings: ShellSettings;
   theme: ResolvedTheme;
   wallpaperTopLuminance: number;
+  leftLuminance?: number;
+  rightLuminance?: number;
   status: SystemStatusSnapshot;
   now: Date;
   activeTrigger: BarTriggerKey | null;
@@ -48,15 +58,26 @@ export interface MenuBarStripProps {
   forceShowBatteryInPreview?: boolean;
   staticWallpaperUrl?: string | null;
   monitorHeightLogical?: number;
+  trayIcons?: TrayIconEntry[];
+  onZoneWidthsChange?: (widths: { leftWidthLogical: number; rightWidthLogical: number }) => void;
   onTriggerClick: (
     key: BarTriggerKey,
     buttonEl: HTMLButtonElement,
-    overflowItems?: MovableStatusItemId[]
+    overflowItems?: MovableStatusItemId[],
+    overflowTrayIcons?: TrayIconEntry[]
   ) => void;
   onTriggerHover?: (
     key: BarTriggerKey,
     buttonEl: HTMLButtonElement,
-    overflowItems?: MovableStatusItemId[]
+    overflowItems?: MovableStatusItemId[],
+    overflowTrayIcons?: TrayIconEntry[]
+  ) => void;
+  onTrayIconInteract?: (
+    icon: TrayIconEntry,
+    action: TrayIconAction,
+    buttonEl: HTMLButtonElement,
+    clientX: number,
+    clientY: number
   ) => void;
   onShowDesktop?: () => void;
   onReorderStatusItems?: (nextOrder: MovableStatusItemId[]) => void;
@@ -93,11 +114,28 @@ function renderClockTimeWithFlash(timePart: string, flashEnabled: boolean, oddSe
   ));
 }
 
+function buildZoneToneStyle(tone: MenuBarAdaptiveTone): CSSProperties {
+  return {
+    color: tone.textColor,
+    textShadow: tone.textShadow,
+    "--gg-mb-hover": tone.hoverPillBg,
+    "--gg-mb-active": tone.activePillBg,
+    "--gg-mb-hover-shadow": tone.hoverPillShadow,
+    "--gg-mb-active-shadow": tone.activePillShadow,
+    "--gg-mb-pill-backdrop": tone.pillBackdropFilter,
+    "--gg-mb-icon-shadow": tone.iconDropShadow,
+    "--gg-emblem-cutout": tone.emblemCutoutColor,
+    "--gg-battery-plug": tone.batteryPlugColor,
+  } as CSSProperties;
+}
+
 export function MenuBarStrip({
   menus,
   settings,
   theme,
   wallpaperTopLuminance,
+  leftLuminance,
+  rightLuminance,
   status,
   now,
   activeTrigger,
@@ -105,25 +143,43 @@ export function MenuBarStrip({
   forceShowBatteryInPreview = false,
   staticWallpaperUrl = null,
   monitorHeightLogical = 1080,
+  trayIcons = [],
+  onZoneWidthsChange,
   onTriggerClick,
+  onTrayIconInteract,
   onShowDesktop,
   onReorderStatusItems,
   onQuickVolumeStep,
   onQuickBrightnessStep,
 }: MenuBarStripProps) {
-  const appearance = resolveMenuBarAppearance({
-    wallpaperTopLuminance,
+  const prevInkRef = useRef<{ left?: "light-ink" | "dark-ink"; right?: "light-ink" | "dark-ink" }>({});
+  const { appearance, leftTone, rightTone } = resolveMenuBarZoneTones({
+    overallLuminance: wallpaperTopLuminance,
+    leftLuminance,
+    rightLuminance,
     showBackground: settings.showMenuBarBackground,
     theme,
     liquidGlass: settings.liquidGlass,
     reduceTransparency: settings.reduceTransparency,
+    previousLeftInk: prevInkRef.current.left,
+    previousRightInk: prevInkRef.current.right,
   });
   const { tone } = appearance;
 
+  useEffect(() => {
+    prevInkRef.current = {
+      left: leftTone.inkMode,
+      right: rightTone.inkMode,
+    };
+  }, [leftTone.inkMode, rightTone.inkMode]);
+
   const stripRef = useRef<HTMLDivElement | null>(null);
   const leftRef = useRef<HTMLDivElement | null>(null);
+  const rightRef = useRef<HTMLDivElement | null>(null);
   const pinnedRef = useRef<HTMLDivElement | null>(null);
+  const trayGroupRef = useRef<HTMLDivElement | null>(null);
   const movableWidthMapRef = useRef<Map<MovableStatusItemId, number>>(new Map());
+  const lastReportedWidthsRef = useRef<{ left: number; right: number }>({ left: -1, right: -1 });
 
   const [stripWidth, setStripWidth] = useState(0);
   const [draggingId, setDraggingId] = useState<MovableStatusItemId | null>(null);
@@ -132,6 +188,17 @@ export function MenuBarStrip({
   const showBluetooth = (settings.showBluetooth ?? false) && (status.bluetoothAvailable ?? true);
   const showDisplay = settings.showDisplay ?? false;
   const showInputSource = settings.showInputSource ?? true;
+  const showTrayIcons = settings.showTrayIcons ?? true;
+  const collapseTrayIcons = settings.collapseTrayIcons ?? false;
+  const showTrayDrawerButton = showTrayIcons && collapseTrayIcons;
+  const visiblePoolTrayIcons = useMemo(
+    () => filterVisibleTrayIcons(trayIcons, settings.hiddenTrayIcons),
+    [settings.hiddenTrayIcons, trayIcons]
+  );
+  const effectiveTrayIcons = useMemo(
+    () => (showTrayIcons && !collapseTrayIcons ? visiblePoolTrayIcons : []),
+    [collapseTrayIcons, showTrayIcons, visiblePoolTrayIcons]
+  );
   const effectiveVolume = status.volumeMuted ? 0 : status.volumeLevel;
 
   const orderedMovableItems = useMemo<MovableStatusItemId[]>(() => {
@@ -181,29 +248,52 @@ export function MenuBarStrip({
     showInputSource,
   ]);
 
-  // Measure strip and child widths to support macOS 27 native `»` overflow folding.
+  // Measure strip and child widths to support macOS 27 native `»` overflow folding & adaptive zone sampling.
   useEffect(() => {
     const stripEl = stripRef.current;
     if (!stripEl) return;
     const measure = () => {
       setStripWidth(stripEl.clientWidth || 0);
+      if (onZoneWidthsChange) {
+        const leftW = Math.round(leftRef.current?.getBoundingClientRect().width || 0);
+        const rightW = Math.round(rightRef.current?.getBoundingClientRect().width || 0);
+        if (leftW !== lastReportedWidthsRef.current.left || rightW !== lastReportedWidthsRef.current.right) {
+          lastReportedWidthsRef.current = { left: leftW, right: rightW };
+          onZoneWidthsChange({ leftWidthLogical: leftW, rightWidthLogical: rightW });
+        }
+      }
     };
     measure();
     if (typeof ResizeObserver === "undefined") return;
     const ro = new ResizeObserver(measure);
     ro.observe(stripEl);
     if (leftRef.current) ro.observe(leftRef.current);
+    if (rightRef.current) ro.observe(rightRef.current);
     if (pinnedRef.current) ro.observe(pinnedRef.current);
     return () => ro.disconnect();
-  }, [menus.length, orderedMovableItems.length, settings.showBatteryPercent, settings.showClockSeconds]);
+  }, [
+    effectiveTrayIcons.length,
+    menus.length,
+    onZoneWidthsChange,
+    orderedMovableItems.length,
+    settings.showBatteryPercent,
+    settings.showClockSeconds,
+    showTrayDrawerButton,
+  ]);
 
-  const { visibleMovableItems, overflowItems } = useMemo(() => {
-    if (stripWidth <= 0 || orderedMovableItems.length === 0) {
-      return { visibleMovableItems: orderedMovableItems, overflowItems: [] as MovableStatusItemId[] };
+  const { visibleMovableItems, overflowItems, visibleTrayIcons, overflowTrayIcons } = useMemo(() => {
+    if (stripWidth <= 0 || (orderedMovableItems.length === 0 && effectiveTrayIcons.length === 0)) {
+      return {
+        visibleMovableItems: orderedMovableItems,
+        overflowItems: [] as MovableStatusItemId[],
+        visibleTrayIcons: effectiveTrayIcons,
+        overflowTrayIcons: [] as TrayIconEntry[],
+      };
     }
     const leftW = leftRef.current?.scrollWidth ?? menus.length * 52 + 40;
     const pinnedW = pinnedRef.current?.scrollWidth ?? 168;
-    const availableForMovable = stripWidth - leftW - pinnedW - 24;
+    const trayDrawerReserve = showTrayDrawerButton ? 28 : 0;
+    const availableForMovable = stripWidth - leftW - pinnedW - trayDrawerReserve - 24;
 
     const getWidth = (id: MovableStatusItemId): number => {
       const measured = movableWidthMapRef.current.get(id);
@@ -212,29 +302,73 @@ export function MenuBarStrip({
       return NOMINAL_ITEM_WIDTH[id];
     };
 
+    const TRAY_ITEM_WIDTH = 27;
     const totalMovable = orderedMovableItems.reduce((acc, id) => acc + getWidth(id) + 2, 0);
-    if (totalMovable <= availableForMovable) {
-      return { visibleMovableItems: orderedMovableItems, overflowItems: [] as MovableStatusItemId[] };
+    const totalTray = effectiveTrayIcons.length * TRAY_ITEM_WIDTH;
+    if (totalMovable + totalTray <= availableForMovable) {
+      return {
+        visibleMovableItems: orderedMovableItems,
+        overflowItems: [] as MovableStatusItemId[],
+        visibleTrayIcons: effectiveTrayIcons,
+        overflowTrayIcons: [] as TrayIconEntry[],
+      };
     }
 
     // Reserve ~28px for the `»` overflow toggle and keep items closest to Control Center/Clock visible first.
     const budget = Math.max(0, availableForMovable - 28);
-    const kept: MovableStatusItemId[] = [];
+    const keptMovable: MovableStatusItemId[] = [];
+    let foldedMovable: MovableStatusItemId[] = [];
     let used = 0;
     for (let i = orderedMovableItems.length - 1; i >= 0; i--) {
       const id = orderedMovableItems[i];
       if (!id) continue;
       const w = getWidth(id) + 2;
       if (used + w <= budget) {
-        kept.unshift(id);
+        keptMovable.unshift(id);
         used += w;
       } else {
-        const folded = orderedMovableItems.slice(0, i + 1);
-        return { visibleMovableItems: kept, overflowItems: folded };
+        foldedMovable = orderedMovableItems.slice(0, i + 1);
+        break;
       }
     }
-    return { visibleMovableItems: kept, overflowItems: [] as MovableStatusItemId[] };
-  }, [menus.length, orderedMovableItems, settings.showBatteryPercent, stripWidth]);
+
+    if (foldedMovable.length > 0) {
+      return {
+        visibleMovableItems: keptMovable,
+        overflowItems: foldedMovable,
+        visibleTrayIcons: [] as TrayIconEntry[],
+        overflowTrayIcons: effectiveTrayIcons,
+      };
+    }
+
+    const keptTray: TrayIconEntry[] = [];
+    let foldedTray: TrayIconEntry[] = [];
+    for (let i = effectiveTrayIcons.length - 1; i >= 0; i--) {
+      const icon = effectiveTrayIcons[i];
+      if (!icon) continue;
+      if (used + TRAY_ITEM_WIDTH <= budget) {
+        keptTray.unshift(icon);
+        used += TRAY_ITEM_WIDTH;
+      } else {
+        foldedTray = effectiveTrayIcons.slice(0, i + 1);
+        break;
+      }
+    }
+
+    return {
+      visibleMovableItems: keptMovable,
+      overflowItems: foldedMovable,
+      visibleTrayIcons: keptTray,
+      overflowTrayIcons: foldedTray,
+    };
+  }, [
+    effectiveTrayIcons,
+    menus.length,
+    orderedMovableItems,
+    settings.showBatteryPercent,
+    showTrayDrawerButton,
+    stripWidth,
+  ]);
 
   const hasStaticWallpaper = Boolean(staticWallpaperUrl && !settings.reduceTransparency);
 
@@ -255,7 +389,11 @@ export function MenuBarStrip({
     "--gg-mb-bg-alpha": String(appearance.tintAlpha),
     "--gg-mb-icon-shadow": tone.iconDropShadow,
     "--gg-emblem-cutout": tone.emblemCutoutColor,
+    "--gg-battery-plug": tone.batteryPlugColor,
   } as CSSProperties;
+
+  const leftZoneStyle = buildZoneToneStyle(leftTone);
+  const rightZoneStyle = buildZoneToneStyle(rightTone);
 
   const surfaceClass =
     appearance.mode === "solid"
@@ -282,6 +420,38 @@ export function MenuBarStrip({
     language: lang,
   });
   const oddSecond = now.getSeconds() % 2 === 1;
+
+  // Snap inline tray icons onto an exact physical pixel boundary on X so 16px icons never blur from subpixel clock shifts.
+  useLayoutEffect(() => {
+    const snapTrayGroup = () => {
+      const el = trayGroupRef.current;
+      if (!el) return;
+      el.style.transform = "";
+      const rawLeft = el.getBoundingClientRect().left;
+      const dpr = window.devicePixelRatio || 1;
+      const snapped = Math.round(rawLeft * dpr) / dpr;
+      const dx = snapped - rawLeft;
+      el.style.transform = Math.abs(dx) > 0.005 ? `translate3d(${dx}px, 0, 0)` : "";
+    };
+    snapTrayGroup();
+    let cancelled = false;
+    void document.fonts?.ready?.then(() => {
+      if (!cancelled) snapTrayGroup();
+    });
+    if (typeof ResizeObserver === "undefined") {
+      return () => {
+        cancelled = true;
+      };
+    }
+    const ro = new ResizeObserver(snapTrayGroup);
+    if (stripRef.current) ro.observe(stripRef.current);
+    if (pinnedRef.current) ro.observe(pinnedRef.current);
+    if (trayGroupRef.current) ro.observe(trayGroupRef.current);
+    return () => {
+      cancelled = true;
+      ro.disconnect();
+    };
+  }, [stripWidth, visibleTrayIcons.length, clockParts.timePart, visibleMovableItems.length]);
 
   const startAltReorderDrag = (id: MovableStatusItemId, startEvent: React.PointerEvent<HTMLButtonElement>) => {
     if (!startEvent.altKey || startEvent.button !== 0 || !onReorderStatusItems) return false;
@@ -552,6 +722,7 @@ export function MenuBarStrip({
         hasStaticWallpaper ? "has-static-wallpaper" : ""
       } ${settings.showMenuBarHoverPill ? "has-hover-pill" : ""}`.trim()}
       style={stripStyle}
+      data-ink-mode={tone.inkMode}
       role="menubar"
       aria-label={t("menubar.aria.bar")}
     >
@@ -577,7 +748,7 @@ export function MenuBarStrip({
           )}
         </>
       )}
-      <div ref={leftRef} className="gg-mb-left">
+      <div ref={leftRef} className="gg-mb-left" style={leftZoneStyle} data-ink-mode={leftTone.inkMode}>
         <button
           type="button"
           data-action="show-desktop"
@@ -615,8 +786,8 @@ export function MenuBarStrip({
         ))}
       </div>
 
-      <div className="gg-mb-right">
-        {overflowItems.length > 0 && (
+      <div ref={rightRef} className="gg-mb-right" style={rightZoneStyle} data-ink-mode={rightTone.inkMode}>
+        {(overflowItems.length > 0 || overflowTrayIcons.length > 0) && (
           <button
             type="button"
             data-trigger-key="overflow"
@@ -626,11 +797,83 @@ export function MenuBarStrip({
             onMouseDown={(e) => {
               if (e.button !== 0) return;
               e.preventDefault();
-              onTriggerClick("overflow", e.currentTarget, overflowItems);
+              onTriggerClick("overflow", e.currentTarget, overflowItems, overflowTrayIcons);
             }}
           >
             <OverflowStatusIcon size={14} />
           </button>
+        )}
+
+        {showTrayDrawerButton && (
+          <button
+            type="button"
+            data-trigger-key="tray-drawer"
+            className={`gg-mb-btn is-status is-tray-drawer ${
+              activeTrigger === "tray-drawer" ? "is-open" : ""
+            }`.trim()}
+            aria-label={t("menubar.aria.trayDrawer")}
+            aria-expanded={activeTrigger === "tray-drawer"}
+            title={t("menubar.aria.trayDrawer")}
+            onMouseDown={(e) => {
+              if (e.button !== 0) return;
+              e.preventDefault();
+              onTriggerClick("tray-drawer", e.currentTarget);
+            }}
+          >
+            <TrayDrawerStatusIcon
+              size={15}
+              open={activeTrigger === "tray-drawer"}
+              hasItems={visiblePoolTrayIcons.length > 0}
+            />
+          </button>
+        )}
+
+        {visibleTrayIcons.length > 0 && (
+          <div ref={trayGroupRef} className="gg-mb-tray-group" role="group" aria-label={t("menubar.aria.trayIcon")}>
+            {visibleTrayIcons.map((icon) => {
+              const titleText = icon.tooltip || icon.appName || t("menubar.aria.trayIcon");
+              const fallbackLetter = (icon.appName || icon.tooltip || "?").trim().charAt(0).toUpperCase() || "?";
+              return (
+                <button
+                  key={icon.id}
+                  type="button"
+                  data-tray-icon-id={icon.id}
+                  className="gg-mb-btn is-status is-tray"
+                  title={titleText}
+                  aria-label={titleText}
+                  onMouseDown={(e) => {
+                    if (e.button === 0 || e.button === 1 || e.button === 2) {
+                      e.preventDefault();
+                    }
+                  }}
+                  onMouseUp={(e) => {
+                    if (!onTrayIconInteract) return;
+                    let action: TrayIconAction | null = null;
+                    if (e.button === 0) {
+                      action = e.detail >= 2 ? "double-left" : "left";
+                    } else if (e.button === 1) {
+                      action = "middle";
+                    } else if (e.button === 2) {
+                      action = "right";
+                    }
+                    if (!action) return;
+                    e.preventDefault();
+                    onTrayIconInteract(icon, action, e.currentTarget, e.clientX, e.clientY);
+                  }}
+                  onContextMenu={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                  }}
+                >
+                  {icon.iconDataUrl ? (
+                    <img className="gg-mb-tray-img" src={icon.iconDataUrl} alt="" draggable={false} />
+                  ) : (
+                    <span className="gg-mb-tray-fallback">{fallbackLetter}</span>
+                  )}
+                </button>
+              );
+            })}
+          </div>
         )}
 
         {visibleMovableItems.map((id) => renderMovableStatusItem(id))}

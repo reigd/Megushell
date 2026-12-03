@@ -39,10 +39,19 @@ constexpr UINT WM_GG_BLUR_DESTROY = WM_APP + 311;
 constexpr UINT WM_GG_BLUR_QUIT = WM_APP + 312;
 constexpr UINT WM_GG_BLUR_OPEN_ANIM = WM_APP + 313;
 constexpr UINT WM_GG_BLUR_CLOSE_ANIM = WM_APP + 314;
+constexpr UINT WM_GG_BLUR_WAKE = WM_APP + 315;
+constexpr UINT WM_GG_BLUR_SAMPLE_TEST = WM_APP + 316;
+constexpr UINT WM_GG_BLUR_SAMPLE_STRIP_LUM = WM_APP + 317;
 constexpr UINT_PTR kBlurRefreshTimerId = 0x4742;
-constexpr UINT kActiveIntervalMs = 16;   // ~60 Hz during cursor/window activity
+constexpr UINT_PTR kBlurAnimTimerId = 0x4743;
+constexpr UINT kActiveIntervalMs = 16;   // ~60 Hz during cursor/scroll/window activity
 constexpr UINT kIdleIntervalMs = 120;    // ~8 Hz when desktop is idle
+constexpr UINT kAnimIntervalMs = 8;      // ~120 Hz capable world-locked jelly animation tick
 constexpr ULONGLONG kActiveWindowMs = 900;
+constexpr int32_t kRoiBlurMarginPx = 48;
+constexpr int32_t kDockHoverPadPx = 160;
+constexpr size_t kMaxMagFilterWindows = 25;
+constexpr ULONGLONG kDockAnimRecaptureMinMs = 33;
 
 namespace wf = winrt::Windows::Foundation;
 namespace wge = winrt::Windows::Graphics::Effects;
@@ -248,13 +257,291 @@ struct BlurShapeVisual {
   float applied_sat = -1.0f;
 };
 
+struct MagRoiCapturer {
+  HWND host_hwnd = nullptr;
+  HWND mag_hwnd = nullptr;
+  int32_t width = 0;
+  int32_t height = 0;
+  bool source_called = false;
+  bool needs_prime = true;
+  bool discard_callback = false;
+  std::vector<HWND> applied_excluded;
+  std::vector<uint8_t> pixels;
+  int32_t captured_w = 0;
+  int32_t captured_h = 0;
+  uint32_t captured_stride = 0;
+  bool captured_ok = false;
+
+  static inline thread_local MagRoiCapturer* tl_active = nullptr;
+
+  static BOOL CALLBACK scaling_callback(
+      HWND,
+      void* srcdata,
+      MAGIMAGEHEADER srcheader,
+      void*,
+      MAGIMAGEHEADER,
+      RECT,
+      RECT,
+      HRGN) noexcept {
+    MagRoiCapturer* cap = tl_active;
+    if (!cap || cap->discard_callback || !srcdata || srcheader.width == 0 || srcheader.height == 0 ||
+        srcheader.stride < srcheader.width * 4u) {
+      return TRUE;
+    }
+    const int32_t out_w = (std::min)(static_cast<int32_t>(srcheader.width), cap->width);
+    const int32_t out_h = (std::min)(static_cast<int32_t>(srcheader.height), cap->height);
+    if (out_w <= 0 || out_h <= 0) {
+      return TRUE;
+    }
+    const size_t row_bytes = static_cast<size_t>(out_w) * 4u;
+    const size_t total_bytes = row_bytes * static_cast<size_t>(out_h);
+    try {
+      if (cap->pixels.size() < total_bytes) {
+        cap->pixels.resize(total_bytes);
+      }
+    } catch (...) {
+      return FALSE;
+    }
+    const auto* src_bytes = static_cast<const uint8_t*>(srcdata);
+    uint8_t* dst_bytes = cap->pixels.data();
+    if (srcheader.stride == row_bytes) {
+      std::memcpy(dst_bytes, src_bytes, total_bytes);
+    } else {
+      for (int32_t y = 0; y < out_h; ++y) {
+        std::memcpy(
+            dst_bytes + static_cast<size_t>(y) * row_bytes,
+            src_bytes + static_cast<size_t>(y) * srcheader.stride,
+            row_bytes);
+      }
+    }
+    cap->captured_w = out_w;
+    cap->captured_h = out_h;
+    cap->captured_stride = static_cast<uint32_t>(row_bytes);
+    cap->captured_ok = true;
+    return TRUE;
+  }
+
+  void destroy() noexcept {
+    if (mag_hwnd && IsWindow(mag_hwnd)) {
+      DestroyWindow(mag_hwnd);
+    }
+    mag_hwnd = nullptr;
+    if (host_hwnd && IsWindow(host_hwnd)) {
+      DestroyWindow(host_hwnd);
+    }
+    host_hwnd = nullptr;
+    width = 0;
+    height = 0;
+    source_called = false;
+    needs_prime = true;
+    discard_callback = false;
+    applied_excluded.clear();
+    captured_w = 0;
+    captured_h = 0;
+    captured_stride = 0;
+    captured_ok = false;
+  }
+
+  void invalidate_filter() noexcept {
+    applied_excluded.clear();
+    source_called = true;
+    needs_prime = true;
+  }
+
+  bool recreate_mag_child() noexcept {
+    if (mag_hwnd && IsWindow(mag_hwnd)) {
+      DestroyWindow(mag_hwnd);
+    }
+    mag_hwnd = nullptr;
+    source_called = false;
+    needs_prime = true;
+    applied_excluded.clear();
+    if (!host_hwnd || !IsWindow(host_hwnd) || width < 4 || height < 4) {
+      return false;
+    }
+    HINSTANCE hinst = GetModuleHandleW(nullptr);
+    mag_hwnd = CreateWindowExW(
+        0,
+        WC_MAGNIFIER,
+        L"",
+        WS_CHILD,
+        0,
+        0,
+        width,
+        height,
+        host_hwnd,
+        nullptr,
+        hinst,
+        nullptr);
+    if (!mag_hwnd) {
+      return false;
+    }
+    MAGTRANSFORM xform{};
+    xform.v[0][0] = 1.0f;
+    xform.v[1][1] = 1.0f;
+    xform.v[2][2] = 1.0f;
+    MagSetWindowTransform(mag_hwnd, &xform);
+    if (!MagSetImageScalingCallback(mag_hwnd, scaling_callback)) {
+      DestroyWindow(mag_hwnd);
+      mag_hwnd = nullptr;
+      return false;
+    }
+    return true;
+  }
+
+  bool capture_roi(
+      int32_t roi_l,
+      int32_t roi_t,
+      int32_t roi_w,
+      int32_t roi_h,
+      const std::vector<HWND>& base_exclude_list,
+      HWND owner_hwnd = nullptr,
+      HWND blur_hwnd = nullptr) noexcept {
+    if (roi_w < 4 || roi_h < 4) return false;
+    HINSTANCE hinst = GetModuleHandleW(nullptr);
+    if (!host_hwnd || !IsWindow(host_hwnd)) {
+      destroy();
+      host_hwnd = CreateWindowExW(
+          WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+          kBlurCompanionClassName,
+          L"",
+          WS_POPUP,
+          0,
+          0,
+          roi_w,
+          roi_h,
+          nullptr,
+          nullptr,
+          hinst,
+          nullptr);
+      if (!host_hwnd) return false;
+      SetLayeredWindowAttributes(host_hwnd, 0, 255, LWA_ALPHA);
+      width = roi_w;
+      height = roi_h;
+      source_called = false;
+      needs_prime = true;
+      applied_excluded.clear();
+    }
+
+    std::vector<HWND> full_exclude;
+    full_exclude.reserve(kMaxMagFilterWindows);
+    auto push_unique = [&full_exclude](HWND hwnd) {
+      if (!hwnd || !IsWindow(hwnd) || full_exclude.size() >= kMaxMagFilterWindows) return;
+      if (std::find(full_exclude.begin(), full_exclude.end(), hwnd) == full_exclude.end()) {
+        full_exclude.push_back(hwnd);
+      }
+    };
+    push_unique(host_hwnd);
+    push_unique(owner_hwnd);
+    push_unique(blur_hwnd);
+    for (HWND hwnd : base_exclude_list) {
+      push_unique(hwnd);
+      if (full_exclude.size() >= kMaxMagFilterWindows) break;
+    }
+    std::sort(full_exclude.begin(), full_exclude.end());
+
+    const bool size_changed = (width != roi_w || height != roi_h);
+    bool filter_changed = (full_exclude != applied_excluded);
+
+    if (size_changed) {
+      SetWindowPos(host_hwnd, nullptr, 0, 0, roi_w, roi_h, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+      width = roi_w;
+      height = roi_h;
+      needs_prime = true;
+    }
+
+    // On Windows 11, MagSetWindowFilterList stops updating once MagSetWindowSource has been called;
+    // recreating the child WC_MAGNIFIER guarantees exclusions always take effect cleanly.
+    if (!mag_hwnd || !IsWindow(mag_hwnd) || (source_called && (filter_changed || size_changed))) {
+      if (!recreate_mag_child()) {
+        return false;
+      }
+      filter_changed = true;
+    }
+
+    if (filter_changed || applied_excluded.empty()) {
+      if (!MagSetWindowFilterList(
+              mag_hwnd,
+              MW_FILTERMODE_EXCLUDE,
+              static_cast<int>(full_exclude.size()),
+              const_cast<HWND*>(full_exclude.data()))) {
+        return false;
+      }
+      applied_excluded = std::move(full_exclude);
+    }
+
+    struct ActiveGuard {
+      MagRoiCapturer* prev;
+      explicit ActiveGuard(MagRoiCapturer* cur) noexcept : prev(tl_active) { tl_active = cur; }
+      ~ActiveGuard() { tl_active = prev; }
+    } guard(this);
+
+    RECT src{roi_l, roi_t, roi_l + roi_w, roi_t + roi_h};
+    if (needs_prime) {
+      discard_callback = true;
+      BOOL prime_ok = MagSetWindowSource(mag_hwnd, src);
+      if (prime_ok) {
+        DwmFlush();
+        prime_ok = MagSetWindowSource(mag_hwnd, src);
+      }
+      discard_callback = false;
+      needs_prime = false;
+      source_called = true;
+      if (!prime_ok) {
+        return false;
+      }
+    }
+
+    captured_ok = false;
+    captured_w = 0;
+    captured_h = 0;
+    captured_stride = 0;
+    source_called = true;
+    if (!MagSetWindowSource(mag_hwnd, src)) {
+      return false;
+    }
+    return captured_ok && captured_w >= 4 && captured_h >= 4;
+  }
+};
+
+struct CompanionGeomAnim {
+  bool active = false;
+  bool is_close = false;
+  int64_t start_qpc = 0;
+  float duration_sec = 0.0f;
+  float origin_x_norm = 0.5f;
+  float origin_y_norm = 0.0f;
+  float start_scale_x = 1.0f;
+  float start_scale_y = 1.0f;
+  float start_offset_y_px = 0.0f;
+  float target_scale_x = 1.0f;
+  float target_scale_y = 1.0f;
+  float target_offset_y_px = 0.0f;
+  float stiffness_x = 320.0f;
+  float damping_x = 20.5f;
+  float mass_x = 1.08f;
+  float stiffness_y = 280.0f;
+  float damping_y = 17.8f;
+  float mass_y = 1.15f;
+};
+
 struct BlurCompanionEntry {
   HWND owner_hwnd = nullptr;
   HWND blur_hwnd = nullptr;
   HWND mag_hwnd = nullptr;
   bool uses_d3d11 = false;
-  bool d3d_clean_captured = false;
+  bool uses_mag_capture = false;
+  MagRoiCapturer mag_capturer;
+  bool has_cached_roi = false;
+  int32_t cached_roi_l = 0;
+  int32_t cached_roi_t = 0;
+  int32_t cached_roi_w = 0;
+  int32_t cached_roi_h = 0;
+  uint64_t last_roi_hash = 0;
+  uint64_t last_checked_scroll_seq = 0;
+  ULONGLONG last_mag_capture_ms = 0;
   gg::LiquidGlassSurfaceTarget d3d_target;
+  CompanionGeomAnim geom_anim;
   uint64_t last_rendered_frame_gen = 0;
   std::vector<BlurShapeRect> d3d_rendered_rects;
   float d3d_rendered_sigma = -1.0f;
@@ -294,6 +581,28 @@ struct PendingCloseAnim {
   GgBackdropCloseAnim anim{};
 };
 
+struct TestSampleRequest {
+  int32_t sx = 0;
+  int32_t sy = 0;
+  const std::vector<HWND>* exclude_hwnds = nullptr;
+  int r = 0;
+  int g = 0;
+  int b = 0;
+  bool ok = false;
+};
+
+struct StripLuminanceRequest {
+  uint32_t monitor_index = 0;
+  int32_t left = 0;
+  int32_t top = 0;
+  int32_t width = 0;
+  int32_t height = 0;
+  int32_t left_zone_width = 0;
+  int32_t right_zone_width = 0;
+  gg::StripLuminanceSample sample{};
+  bool ok = false;
+};
+
 struct BackdropBlurRuntime {
   std::mutex mtx;
   std::condition_variable ready_cv;
@@ -308,17 +617,25 @@ struct BackdropBlurRuntime {
   std::unordered_map<HWND, DesiredBlurSpec> desired_specs;
   std::unordered_map<HWND, AppliedBlurSnapshot> applied_snapshots;
   std::unordered_map<HWND, BlurCompanionEntry> companions;
+  std::unordered_map<uint32_t, MagRoiCapturer> strip_luminance_capturers;
   std::unordered_map<HWND, PendingOpenAnim> pending_open_anims;
   std::unordered_map<HWND, PendingCloseAnim> pending_close_anims;
+  std::unordered_map<HWND, bool> cloaked_owners;
   uint64_t requested_sync_gen = 0;
   uint64_t completed_sync_gen = 0;
   uint64_t requested_anim_gen = 0;
   uint64_t completed_anim_gen = 0;
   uint64_t requested_close_anim_gen = 0;
   uint64_t completed_close_anim_gen = 0;
+  std::atomic<HWND> msg_hwnd_atomic{nullptr};
   std::atomic<bool> sync_msg_queued{false};
+  std::atomic<bool> wake_msg_queued{false};
   std::atomic<ULONGLONG> last_activity_ms{0};
+  std::atomic<ULONGLONG> last_scroll_ms{0};
+  std::atomic<uint64_t> scroll_activity_seq{0};
   UINT current_timer_ms = 0;
+  bool anim_timer_active = false;
+  int64_t qpc_freq = 0;
 
   // Worker-thread only COM / D3D11 / Composition state
   bool mag_initialized = false;
@@ -328,10 +645,7 @@ struct BackdropBlurRuntime {
   wuc::CompositionBackdropBrush backdrop_brush{nullptr};
   gg::LiquidGlassD3D11Runtime liquid_d3d;
   uint64_t poll_tick_seq = 0;
-  HWND last_fg_hwnd = nullptr;
-  RECT last_fg_rect{};
-  ULONGLONG fg_dirty_at_ms = 0;
-  bool dock_pulse_pending = false;
+  std::vector<RECT> scratch_dirty_rects;
 
   ~BackdropBlurRuntime() { shutdown(); }
   void shutdown();
@@ -482,14 +796,11 @@ void compute_companion_alloc_bounds(
   }
 }
 
-bool render_companion_d3d11(
-    BackdropBlurRuntime& rt,
-    BlurCompanionEntry& comp,
+gg::LiquidGlassRenderParams build_liquid_glass_params(
+    const BlurCompanionEntry& comp,
     const std::vector<BlurShapeRect>& inset_rects,
     float sigma_px,
-    float saturation,
-    uint64_t frame_gen) noexcept {
-  if (!comp.uses_d3d11 || inset_rects.empty()) return false;
+    float saturation) noexcept {
   gg::LiquidGlassRenderParams rparams;
   rparams.origin_x = comp.alloc_x;
   rparams.origin_y = comp.alloc_y;
@@ -501,11 +812,131 @@ bool render_companion_d3d11(
   rparams.rects.reserve(inset_rects.size());
   for (const auto& r : inset_rects) {
     rparams.rects.push_back(gg::LiquidGlassTileRect{
-        r.screen_x, r.screen_y, r.width, r.height, r.radius_px});
+        static_cast<float>(r.screen_x),
+        static_cast<float>(r.screen_y),
+        static_cast<float>(r.width),
+        static_cast<float>(r.height),
+        static_cast<float>(r.radius_px)});
   }
+  return rparams;
+}
+
+int64_t query_qpc_now() noexcept {
+  LARGE_INTEGER li{};
+  QueryPerformanceCounter(&li);
+  return static_cast<int64_t>(li.QuadPart);
+}
+
+void eval_companion_anim_state(
+    const CompanionGeomAnim& anim,
+    float t_sec,
+    float& out_sx,
+    float& out_sy,
+    float& out_ty,
+    bool& out_finished) noexcept {
+  if (!anim.active) {
+    out_sx = 1.0f;
+    out_sy = 1.0f;
+    out_ty = 0.0f;
+    out_finished = true;
+    return;
+  }
+
+  if (anim.is_close) {
+    const float dur = (std::max)(0.005f, anim.duration_sec);
+    const float u = std::clamp(t_sec / dur, 0.0f, 1.0f);
+    float ease = 0.0f;
+    float dy = 0.0f;
+    gg::eval_cubic_bezier(0.36f, 0.02f, 0.24f, 1.0f, u, ease, dy);
+    out_sx = 1.0f + (anim.target_scale_x - 1.0f) * ease;
+    out_sy = 1.0f + (anim.target_scale_y - 1.0f) * ease;
+    out_ty = anim.target_offset_y_px * ease;
+    out_finished = (t_sec >= dur);
+    return;
+  }
+
+  float vx = 0.0f;
+  float vy = 0.0f;
+  float vty = 0.0f;
+  gg::eval_damped_spring(
+      anim.start_scale_x, 1.0f, anim.stiffness_x, anim.damping_x, anim.mass_x, t_sec, out_sx, vx);
+  gg::eval_damped_spring(
+      anim.start_scale_y, 1.0f, anim.stiffness_y, anim.damping_y, anim.mass_y, t_sec, out_sy, vy);
+  gg::eval_damped_spring(
+      anim.start_offset_y_px, 0.0f, anim.stiffness_y, anim.damping_y, anim.mass_y, t_sec, out_ty, vty);
+
+  const bool settled =
+      t_sec >= anim.duration_sec ||
+      (t_sec >= 0.45f &&
+       std::fabs(out_sx - 1.0f) < 0.0008f &&
+       std::fabs(out_sy - 1.0f) < 0.0008f &&
+       std::fabs(out_ty) < 0.25f &&
+       std::fabs(vx) < 0.005f &&
+       std::fabs(vy) < 0.005f);
+  if (settled) {
+    out_sx = 1.0f;
+    out_sy = 1.0f;
+    out_ty = 0.0f;
+    out_finished = true;
+  } else {
+    out_finished = false;
+  }
+}
+
+gg::LiquidGlassRenderParams build_animated_liquid_glass_params(
+    const BlurCompanionEntry& comp,
+    const std::vector<BlurShapeRect>& base_inset_rects,
+    float sigma_px,
+    float saturation,
+    int32_t anchor_l,
+    int32_t anchor_t,
+    int32_t anchor_w,
+    int32_t anchor_h,
+    int64_t now_qpc,
+    int64_t qpc_freq,
+    bool& out_finished) noexcept {
+  gg::LiquidGlassRenderParams rparams =
+      build_liquid_glass_params(comp, base_inset_rects, sigma_px, saturation);
+  if (!comp.geom_anim.active) {
+    out_finished = false;
+    return rparams;
+  }
+
+  const double freq = qpc_freq > 0 ? static_cast<double>(qpc_freq) : 10000000.0;
+  const float t_sec = static_cast<float>(
+      (std::max)(0.0, static_cast<double>(now_qpc - comp.geom_anim.start_qpc) / freq));
+  float sx = 1.0f;
+  float sy = 1.0f;
+  float ty = 0.0f;
+  eval_companion_anim_state(comp.geom_anim, t_sec, sx, sy, ty, out_finished);
+
+  const float anchor_x = static_cast<float>(anchor_l) +
+                         comp.geom_anim.origin_x_norm * static_cast<float>((std::max)(1, anchor_w));
+  const float anchor_y = static_cast<float>(anchor_t) +
+                         comp.geom_anim.origin_y_norm * static_cast<float>((std::max)(1, anchor_h));
+  std::vector<gg::LiquidGlassTileRect> scaled_rects;
+  gg::compute_scaled_liquid_glass_rects(
+      rparams.rects, anchor_x, anchor_y, sx, sy, ty, scaled_rects);
+  rparams.rects = std::move(scaled_rects);
+  return rparams;
+}
+
+bool render_companion_d3d11(
+    BackdropBlurRuntime& rt,
+    BlurCompanionEntry& comp,
+    const std::vector<BlurShapeRect>& inset_rects,
+    float sigma_px,
+    float saturation,
+    uint64_t frame_gen) noexcept {
+  if (!comp.uses_d3d11 || inset_rects.empty()) return false;
+  const gg::LiquidGlassRenderParams rparams =
+      build_liquid_glass_params(comp, inset_rects, sigma_px, saturation);
   if (!rt.liquid_d3d.render_to_target(comp.d3d_target, rparams)) {
     return false;
   }
+  comp.uses_mag_capture = false;
+  comp.has_cached_roi = false;
+  comp.last_roi_hash = 0;
   comp.last_rendered_frame_gen = frame_gen;
   comp.d3d_rendered_rects = inset_rects;
   comp.d3d_rendered_sigma = sigma_px;
@@ -513,98 +944,213 @@ bool render_companion_d3d11(
   return true;
 }
 
-bool is_screenshot_foreground_window(HWND fg) noexcept {
-  if (!fg || !IsWindow(fg)) return false;
-  DWORD pid = 0;
-  GetWindowThreadProcessId(fg, &pid);
-  if (pid == 0 || pid == GetCurrentProcessId()) return false;
-  HANDLE proc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
-  if (!proc) return false;
-  wchar_t exe_path[MAX_PATH]{};
-  DWORD cap = MAX_PATH;
-  const BOOL ok = QueryFullProcessImageNameW(proc, 0, exe_path, &cap);
-  CloseHandle(proc);
-  if (!ok || cap == 0) return false;
-  const wchar_t* base = std::wcsrchr(exe_path, L'\\');
-  base = base ? (base + 1) : exe_path;
-  constexpr const wchar_t* kTools[] = {
-      L"lightshot.exe",
-      L"snippingtool.exe",
-      L"screenclippinghost.exe",
-      L"snipaste.exe",
-      L"sharex.exe",
-      L"greenshot.exe",
-      L"flameshot.exe",
-  };
-  for (const wchar_t* tool : kTools) {
-    if (_wcsicmp(base, tool) == 0) return true;
+bool compute_capture_roi_bounds(
+    const std::vector<BlurShapeRect>& inset_rects,
+    bool is_dock_capsule,
+    bool include_spring_overshoot,
+    int32_t& out_l,
+    int32_t& out_t,
+    int32_t& out_w,
+    int32_t& out_h) noexcept {
+  if (inset_rects.empty()) return false;
+  int32_t min_l = inset_rects[0].screen_x;
+  int32_t min_t = inset_rects[0].screen_y;
+  int32_t max_r = min_l + inset_rects[0].width;
+  int32_t max_b = min_t + inset_rects[0].height;
+  for (size_t i = 1; i < inset_rects.size(); ++i) {
+    min_l = (std::min)(min_l, inset_rects[i].screen_x);
+    min_t = (std::min)(min_t, inset_rects[i].screen_y);
+    max_r = (std::max)(max_r, inset_rects[i].screen_x + inset_rects[i].width);
+    max_b = (std::max)(max_b, inset_rects[i].screen_y + inset_rects[i].height);
   }
-  return false;
+
+  int32_t pad_l = kRoiBlurMarginPx;
+  int32_t pad_t = kRoiBlurMarginPx;
+  int32_t pad_r = kRoiBlurMarginPx;
+  int32_t pad_b = kRoiBlurMarginPx;
+  if (is_dock_capsule) {
+    if ((max_r - min_l) >= (max_b - min_t)) {
+      pad_l += kDockHoverPadPx;
+      pad_r += kDockHoverPadPx;
+    } else {
+      pad_t += kDockHoverPadPx;
+      pad_b += kDockHoverPadPx;
+    }
+  }
+  if (include_spring_overshoot) {
+    const int32_t span_w = (std::max)(0, max_r - min_l);
+    const int32_t span_h = (std::max)(0, max_b - min_t);
+    const int32_t over_x = (std::max)(16, span_w / 16);
+    pad_l += over_x;
+    pad_r += over_x;
+    pad_t += 16;
+    pad_b += (std::max)(24, span_h / 16);
+  }
+
+  int32_t clamp_l = GetSystemMetrics(SM_XVIRTUALSCREEN);
+  int32_t clamp_t = GetSystemMetrics(SM_YVIRTUALSCREEN);
+  int32_t clamp_r = clamp_l + GetSystemMetrics(SM_CXVIRTUALSCREEN);
+  int32_t clamp_b = clamp_t + GetSystemMetrics(SM_CYVIRTUALSCREEN);
+  const POINT cpt{(min_l + max_r) / 2, (min_t + max_b) / 2};
+  HMONITOR hmon = MonitorFromPoint(cpt, MONITOR_DEFAULTTONEAREST);
+  MONITORINFO mi{};
+  mi.cbSize = sizeof(mi);
+  if (hmon && GetMonitorInfoW(hmon, &mi)) {
+    clamp_l = static_cast<int32_t>(mi.rcMonitor.left);
+    clamp_t = static_cast<int32_t>(mi.rcMonitor.top);
+    clamp_r = static_cast<int32_t>(mi.rcMonitor.right);
+    clamp_b = static_cast<int32_t>(mi.rcMonitor.bottom);
+  }
+
+  const int32_t roi_l = (std::max)(clamp_l, min_l - pad_l);
+  const int32_t roi_t = (std::max)(clamp_t, min_t - pad_t);
+  const int32_t roi_r = (std::min)(clamp_r, max_r + pad_r);
+  const int32_t roi_b = (std::min)(clamp_b, max_b + pad_b);
+  out_l = roi_l;
+  out_t = roi_t;
+  out_w = roi_r - roi_l;
+  out_h = roi_b - roi_t;
+  return out_w >= 4 && out_h >= 4;
 }
 
-bool compute_dock_exclude_rect(const BackdropBlurRuntime& rt, RECT& out_rc) noexcept {
-  for (const auto& [_, comp] : rt.companions) {
-    if (comp.active && comp.uses_d3d11 && !comp.applied_multi_rect &&
-        comp.applied_w > 0 && comp.applied_h > 0) {
-      out_rc.left = comp.applied_x - 48;
-      out_rc.top = comp.applied_y - 48;
-      out_rc.right = comp.applied_x + comp.applied_w + 48;
-      out_rc.bottom = comp.applied_y + comp.applied_h + 48;
+bool compute_companion_capture_roi_bounds(
+    const BlurCompanionEntry& comp,
+    const std::vector<BlurShapeRect>& inset_rects,
+    bool is_dock_capsule,
+    int32_t& out_l,
+    int32_t& out_t,
+    int32_t& out_w,
+    int32_t& out_h) noexcept {
+  if (!is_dock_capsule || comp.alloc_w < 4 || comp.alloc_h < 4 || inset_rects.empty()) {
+    return compute_capture_roi_bounds(
+        inset_rects, is_dock_capsule, !is_dock_capsule, out_l, out_t, out_w, out_h);
+  }
+
+  int32_t min_l = inset_rects[0].screen_x;
+  int32_t min_t = inset_rects[0].screen_y;
+  int32_t max_r = min_l + inset_rects[0].width;
+  int32_t max_b = min_t + inset_rects[0].height;
+  for (size_t i = 1; i < inset_rects.size(); ++i) {
+    min_l = (std::min)(min_l, inset_rects[i].screen_x);
+    min_t = (std::min)(min_t, inset_rects[i].screen_y);
+    max_r = (std::max)(max_r, inset_rects[i].screen_x + inset_rects[i].width);
+    max_b = (std::max)(max_b, inset_rects[i].screen_y + inset_rects[i].height);
+  }
+
+  int32_t clamp_l = GetSystemMetrics(SM_XVIRTUALSCREEN);
+  int32_t clamp_t = GetSystemMetrics(SM_YVIRTUALSCREEN);
+  int32_t clamp_r = clamp_l + GetSystemMetrics(SM_CXVIRTUALSCREEN);
+  int32_t clamp_b = clamp_t + GetSystemMetrics(SM_CYVIRTUALSCREEN);
+  const POINT cpt{comp.alloc_x + comp.alloc_w / 2, comp.alloc_y + comp.alloc_h / 2};
+  HMONITOR hmon = MonitorFromPoint(cpt, MONITOR_DEFAULTTONEAREST);
+  MONITORINFO mi{};
+  mi.cbSize = sizeof(mi);
+  if (hmon && GetMonitorInfoW(hmon, &mi)) {
+    clamp_l = static_cast<int32_t>(mi.rcMonitor.left);
+    clamp_t = static_cast<int32_t>(mi.rcMonitor.top);
+    clamp_r = static_cast<int32_t>(mi.rcMonitor.right);
+    clamp_b = static_cast<int32_t>(mi.rcMonitor.bottom);
+  }
+
+  int32_t roi_l = comp.alloc_x;
+  int32_t roi_t = comp.alloc_y;
+  int32_t roi_r = comp.alloc_x + comp.alloc_w;
+  int32_t roi_b = comp.alloc_y + comp.alloc_h;
+  if (comp.alloc_w >= comp.alloc_h) {
+    roi_t -= kRoiBlurMarginPx;
+    roi_b += kRoiBlurMarginPx;
+  } else {
+    roi_l -= kRoiBlurMarginPx;
+    roi_r += kRoiBlurMarginPx;
+  }
+
+  int32_t req_l = 0, req_t = 0, req_w = 0, req_h = 0;
+  if (compute_capture_roi_bounds(inset_rects, false, false, req_l, req_t, req_w, req_h)) {
+    roi_l = (std::min)(roi_l, req_l);
+    roi_t = (std::min)(roi_t, req_t);
+    roi_r = (std::max)(roi_r, req_l + req_w);
+    roi_b = (std::max)(roi_b, req_t + req_h);
+  }
+
+  roi_l = (std::max)(clamp_l, roi_l);
+  roi_t = (std::max)(clamp_t, roi_t);
+  roi_r = (std::min)(clamp_r, roi_r);
+  roi_b = (std::min)(clamp_b, roi_b);
+  out_l = roi_l;
+  out_t = roi_t;
+  out_w = roi_r - roi_l;
+  out_h = roi_b - roi_t;
+  return out_w >= 4 && out_h >= 4;
+}
+
+bool compute_minimal_blur_bbox(
+    const std::vector<BlurShapeRect>& inset_rects,
+    int32_t& out_l,
+    int32_t& out_t,
+    int32_t& out_r,
+    int32_t& out_b) noexcept {
+  int32_t w = 0, h = 0;
+  if (!compute_capture_roi_bounds(inset_rects, false, false, out_l, out_t, w, h)) {
+    return false;
+  }
+  out_r = out_l + w;
+  out_b = out_t + h;
+  return true;
+}
+
+uint64_t compute_roi_hash(
+    const uint8_t* pixels,
+    int32_t w,
+    int32_t h,
+    uint32_t stride) noexcept {
+  if (!pixels || w <= 0 || h <= 0 || stride < static_cast<uint32_t>(w) * 4u) {
+    return 0;
+  }
+  uint64_t hval = 14695981039346656037ull;
+  auto mix = [&hval](uint64_t v) noexcept {
+    hval ^= v;
+    hval *= 1099511628211ull;
+  };
+  mix(static_cast<uint64_t>(w));
+  mix(static_cast<uint64_t>(h));
+
+  auto hash_pixel = [&](int32_t x, int32_t y) noexcept {
+    uint32_t px = 0;
+    std::memcpy(&px, pixels + static_cast<size_t>(y) * stride + static_cast<size_t>(x) * 4u, sizeof(px));
+    mix(px);
+  };
+
+  for (int32_t x = 0; x < w; ++x) {
+    hash_pixel(x, 0);
+    if (h > 1) hash_pixel(x, h - 1);
+  }
+  for (int32_t y = 1; y + 1 < h; ++y) {
+    hash_pixel(0, y);
+    if (w > 1) hash_pixel(w - 1, y);
+  }
+  for (int32_t y = 1; y + 1 < h; y += 2) {
+    for (int32_t x = 1; x + 1 < w; x += 2) {
+      hash_pixel(x, y);
+    }
+  }
+  return hval == 0 ? 1 : hval;
+}
+
+bool rects_intersect_roi(
+    const std::vector<RECT>& dirty_rects,
+    int32_t roi_l,
+    int32_t roi_t,
+    int32_t roi_w,
+    int32_t roi_h) noexcept {
+  if (roi_w <= 0 || roi_h <= 0) return false;
+  const int32_t roi_r = roi_l + roi_w;
+  const int32_t roi_b = roi_t + roi_h;
+  for (const auto& rc : dirty_rects) {
+    if (rc.right > roi_l && rc.left < roi_r && rc.bottom > roi_t && rc.top < roi_b) {
       return true;
     }
   }
   return false;
-}
-
-struct TempExcludeGuard {
-  HWND targets[2]{};
-  size_t count = 0;
-
-  void add(HWND hw) noexcept {
-    if (count < 2 && hw && IsWindow(hw)) {
-      if (SetWindowDisplayAffinity(hw, 0x00000011u)) {
-        targets[count++] = hw;
-      }
-    }
-  }
-  ~TempExcludeGuard() {
-    for (size_t i = 0; i < count; ++i) {
-      if (targets[i] && IsWindow(targets[i])) {
-        SetWindowDisplayAffinity(targets[i], 0u);
-      }
-    }
-  }
-};
-
-bool run_clean_dock_capture_pulse(
-    BackdropBlurRuntime& rt,
-    HWND owner,
-    HWND blur_hwnd,
-    int32_t sample_x,
-    int32_t sample_y,
-    uint64_t& out_frame_gen) noexcept {
-  if (!rt.liquid_d3d.is_ready()) return false;
-  if (is_screenshot_foreground_window(GetForegroundWindow())) return false;
-
-  bool captured = false;
-  {
-    TempExcludeGuard guard;
-    if (owner && IsWindow(owner) && IsWindowVisible(owner)) {
-      guard.add(owner);
-    }
-    if (blur_hwnd && IsWindow(blur_hwnd) && IsWindowVisible(blur_hwnd)) {
-      guard.add(blur_hwnd);
-    }
-    if (guard.count > 0) {
-      DwmFlush();
-      DwmFlush();
-    }
-    bool has_frame = false;
-    captured = rt.liquid_d3d.force_refresh_monitor_full(
-                   sample_x, sample_y, 60, out_frame_gen, has_frame) &&
-               has_frame;
-  }
-  return captured;
 }
 
 std::vector<HWND> build_exclude_list(const BackdropBlurRuntime& rt) {
@@ -615,7 +1161,12 @@ std::vector<HWND> build_exclude_list(const BackdropBlurRuntime& rt) {
   }
   for (const auto& [owner, comp] : rt.companions) {
     if (owner && IsWindow(owner)) hwnds.push_back(owner);
-    if (comp.blur_hwnd && IsWindow(comp.blur_hwnd)) hwnds.push_back(comp.blur_hwnd);
+    if (comp.blur_hwnd && IsWindow(comp.blur_hwnd) && IsWindowVisible(comp.blur_hwnd)) {
+      hwnds.push_back(comp.blur_hwnd);
+    }
+    if (comp.mag_capturer.host_hwnd && IsWindow(comp.mag_capturer.host_hwnd)) {
+      hwnds.push_back(comp.mag_capturer.host_hwnd);
+    }
   }
   std::sort(hwnds.begin(), hwnds.end());
   hwnds.erase(std::unique(hwnds.begin(), hwnds.end()), hwnds.end());
@@ -644,21 +1195,52 @@ void refresh_magnifier_source(BlurCompanionEntry& comp, const std::vector<HWND>&
   MagSetWindowSource(comp.mag_hwnd, src);
 }
 
-void hide_companion(BlurCompanionEntry& comp) {
+void hide_companion(BackdropBlurRuntime& rt, BlurCompanionEntry& comp) {
+  if (comp.uses_d3d11 && comp.d3d_target.impl) {
+    rt.liquid_d3d.park_hidden_for_open(comp.d3d_target);
+  }
   if (comp.blur_hwnd && IsWindow(comp.blur_hwnd) && IsWindowVisible(comp.blur_hwnd)) {
     ShowWindow(comp.blur_hwnd, SW_HIDE);
   }
   if (comp.root_visual) {
     comp.root_visual.Opacity(1.0f);
   }
+  comp.mag_capturer.invalidate_filter();
   comp.active = false;
-  comp.d3d_clean_captured = false;
+  comp.geom_anim.active = false;
+  comp.has_cached_roi = false;
+  comp.last_roi_hash = 0;
+  comp.last_mag_capture_ms = 0;
+}
+
+bool is_owner_cloaked_or_pending_open_anim(BackdropBlurRuntime& rt, HWND owner) noexcept {
+  DWORD owner_cloaked = 0;
+  DwmGetWindowAttribute(owner, DWMWA_CLOAKED, &owner_cloaked, sizeof(owner_cloaked));
+  if (owner_cloaked != 0) {
+    return true;
+  }
+  std::lock_guard<std::mutex> lk(rt.mtx);
+  auto cloak_it = rt.cloaked_owners.find(owner);
+  if (cloak_it != rt.cloaked_owners.end() && cloak_it->second) {
+    return true;
+  }
+  return rt.pending_open_anims.find(owner) != rt.pending_open_anims.end();
 }
 
 void destroy_companion(BackdropBlurRuntime& rt, BlurCompanionEntry& comp) {
   comp.active = false;
+  comp.geom_anim.active = false;
   comp.uses_d3d11 = false;
-  comp.d3d_clean_captured = false;
+  comp.uses_mag_capture = false;
+  comp.mag_capturer.destroy();
+  comp.has_cached_roi = false;
+  comp.cached_roi_l = 0;
+  comp.cached_roi_t = 0;
+  comp.cached_roi_w = 0;
+  comp.cached_roi_h = 0;
+  comp.last_roi_hash = 0;
+  comp.last_checked_scroll_seq = 0;
+  comp.last_mag_capture_ms = 0;
   comp.last_rendered_frame_gen = 0;
   comp.d3d_rendered_rects.clear();
   comp.d3d_rendered_sigma = -1.0f;
@@ -738,6 +1320,8 @@ bool ensure_dxgi_companion_created(
   DwmSetWindowAttribute(blur_hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, &corner, sizeof(corner));
   DWMNCRENDERINGPOLICY ncrp = DWMNCRP_DISABLED;
   DwmSetWindowAttribute(blur_hwnd, DWMWA_NCRENDERING_POLICY, &ncrp, sizeof(ncrp));
+  BOOL disable_transitions = TRUE;
+  DwmSetWindowAttribute(blur_hwnd, DWMWA_TRANSITIONS_FORCEDISABLED, &disable_transitions, sizeof(disable_transitions));
 
   if (!rt.liquid_d3d.create_surface_target(blur_hwnd, aw, ah, comp.d3d_target)) {
     DestroyWindow(blur_hwnd);
@@ -746,7 +1330,9 @@ bool ensure_dxgi_companion_created(
 
   (void)owner;
   comp.uses_d3d11 = true;
-  comp.d3d_clean_captured = false;
+  comp.uses_mag_capture = false;
+  comp.has_cached_roi = false;
+  comp.last_roi_hash = 0;
   comp.blur_hwnd = blur_hwnd;
   comp.mag_hwnd = nullptr;
   comp.alloc_x = ax;
@@ -793,6 +1379,8 @@ bool ensure_companion_created(
   DwmSetWindowAttribute(blur_hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, &corner, sizeof(corner));
   DWMNCRENDERINGPOLICY ncrp = DWMNCRP_DISABLED;
   DwmSetWindowAttribute(blur_hwnd, DWMWA_NCRENDERING_POLICY, &ncrp, sizeof(ncrp));
+  BOOL disable_transitions = TRUE;
+  DwmSetWindowAttribute(blur_hwnd, DWMWA_TRANSITIONS_FORCEDISABLED, &disable_transitions, sizeof(disable_transitions));
 
   HWND mag_hwnd = CreateWindowExW(
       0,
@@ -891,6 +1479,26 @@ void update_adaptive_timer_locked(BackdropBlurRuntime& rt) {
   }
 }
 
+void update_anim_timer_locked(BackdropBlurRuntime& rt) {
+  if (!rt.msg_hwnd || rt.init_failed) return;
+  bool any_anim = false;
+  for (const auto& [_, comp] : rt.companions) {
+    if (comp.active && comp.uses_d3d11 && comp.geom_anim.active) {
+      any_anim = true;
+      break;
+    }
+  }
+  if (any_anim) {
+    if (!rt.anim_timer_active) {
+      SetTimer(rt.msg_hwnd, kBlurAnimTimerId, kAnimIntervalMs, nullptr);
+      rt.anim_timer_active = true;
+    }
+  } else if (rt.anim_timer_active) {
+    KillTimer(rt.msg_hwnd, kBlurAnimTimerId);
+    rt.anim_timer_active = false;
+  }
+}
+
 void process_sync_on_worker(BackdropBlurRuntime& rt) {
   // Clear queued flag BEFORE copying specs_copy so any concurrent enqueue
   // after this read will post a fresh WM_GG_BLUR_SYNC wake-up.
@@ -926,14 +1534,14 @@ void process_sync_on_worker(BackdropBlurRuntime& rt) {
   }
 
   std::vector<HWND> refresh_owners;
-  const auto exclude_list = build_exclude_list(rt);
+  std::vector<HWND> exclude_list = build_exclude_list(rt);
   for (const auto& [owner, spec] : specs_copy) {
     if (!IsWindow(owner)) continue;
     auto& comp = rt.companions[owner];
     comp.owner_hwnd = owner;
 
     if (!spec.enabled || spec.rects.empty() || spec.sigma_px <= 0.1f || !IsWindowVisible(owner)) {
-      hide_companion(comp);
+      hide_companion(rt, comp);
       continue;
     }
 
@@ -958,7 +1566,7 @@ void process_sync_on_worker(BackdropBlurRuntime& rt) {
       inset_rects.push_back(ir);
     }
     if (inset_rects.empty()) {
-      hide_companion(comp);
+      hide_companion(rt, comp);
       continue;
     }
 
@@ -966,42 +1574,7 @@ void process_sync_on_worker(BackdropBlurRuntime& rt) {
     const int32_t bbox_h = bbox_b - bbox_t;
 
     const uint64_t poll_tick = ++rt.poll_tick_seq;
-    uint64_t mon_frame_gen = 0;
-    bool mon_has_frame = false;
     bool want_dxgi = rt.liquid_d3d.is_ready() && (spec.multi_rect || inset_rects[0].radius_px > 0);
-    if (want_dxgi) {
-      const int32_t cx = bbox_l + bbox_w / 2;
-      const int32_t cy = bbox_t + bbox_h / 2;
-      if (spec.multi_rect) {
-        if (!comp.active || comp.last_rendered_frame_gen == 0) {
-          RECT dock_excl{};
-          const RECT* dock_excl_ptr = compute_dock_exclude_rect(rt, dock_excl) ? &dock_excl : nullptr;
-          want_dxgi = rt.liquid_d3d.poll_monitor_for_point(
-              cx, cy, mon_frame_gen, mon_has_frame, poll_tick, dock_excl_ptr) &&
-              mon_has_frame;
-        } else {
-          mon_frame_gen = comp.last_rendered_frame_gen;
-          mon_has_frame = true;
-        }
-      } else {
-        if (!comp.d3d_clean_captured) {
-          if (run_clean_dock_capture_pulse(rt, owner, comp.blur_hwnd, cx, cy, mon_frame_gen)) {
-            mon_has_frame = true;
-            comp.d3d_clean_captured = true;
-          } else {
-            want_dxgi = rt.liquid_d3d.poll_monitor_for_point(cx, cy, mon_frame_gen, mon_has_frame, poll_tick) &&
-                mon_has_frame;
-          }
-        } else {
-          mon_frame_gen = comp.last_rendered_frame_gen;
-          mon_has_frame = mon_frame_gen != 0;
-          if (!mon_has_frame) {
-            want_dxgi = rt.liquid_d3d.poll_monitor_for_point(cx, cy, mon_frame_gen, mon_has_frame, poll_tick) &&
-                mon_has_frame;
-          }
-        }
-      }
-    }
 
     const bool has_live_surface =
         comp.blur_hwnd && IsWindow(comp.blur_hwnd) &&
@@ -1083,32 +1656,191 @@ void process_sync_on_worker(BackdropBlurRuntime& rt) {
         created = ensure_companion_created(rt, comp, ax, ay, aw, ah);
       }
       if (!created) {
-        hide_companion(comp);
+        hide_companion(rt, comp);
         continue;
       }
+      // Rebuild exclude_list immediately after creating a companion HWND so the first capture excludes it.
+      exclude_list = build_exclude_list(rt);
     }
 
     const bool was_inactive = !comp.active;
 
     if (comp.uses_d3d11) {
+      const bool need_show = was_inactive || !IsWindowVisible(comp.blur_hwnd);
+      if (need_show) {
+        // Park companion at opacity 0 before showing it so MagSetWindowFilterList registers a
+        // visible WS_EX_NOREDIRECTIONBITMAP HWND with DWM cleanly without visual flash.
+        rt.liquid_d3d.park_hidden_for_open(comp.d3d_target);
+        SetWindowPos(
+            comp.blur_hwnd,
+            owner,
+            comp.alloc_x,
+            comp.alloc_y,
+            comp.alloc_w,
+            comp.alloc_h,
+            SWP_NOACTIVATE | SWP_SHOWWINDOW);
+        comp.mag_capturer.invalidate_filter();
+        exclude_list = build_exclude_list(rt);
+      }
+
+      const int32_t cx = bbox_l + bbox_w / 2;
+      const int32_t cy = bbox_t + bbox_h / 2;
+      bool dxgi_full_dirty = false;
+      bool dxgi_has_update = false;
+      const bool dxgi_ok = rt.liquid_d3d.poll_monitor_dirty_rects(
+          cx, cy, poll_tick, rt.scratch_dirty_rects, dxgi_full_dirty, dxgi_has_update);
+      const bool dxgi_dirty_intersects_cached =
+          comp.has_cached_roi &&
+          dxgi_ok &&
+          dxgi_has_update &&
+          (dxgi_full_dirty ||
+           rects_intersect_roi(
+               rt.scratch_dirty_rects,
+               comp.cached_roi_l,
+               comp.cached_roi_t,
+               comp.cached_roi_w,
+               comp.cached_roi_h));
+
       const bool needs_render =
           was_inactive ||
           alloc_moved ||
-          comp.last_rendered_frame_gen != mon_frame_gen ||
+          !comp.has_cached_roi ||
+          dxgi_dirty_intersects_cached ||
           comp.d3d_rendered_rects != inset_rects ||
           std::fabs(comp.d3d_rendered_sigma - spec.sigma_px) > 0.02f ||
           std::fabs(comp.d3d_rendered_sat - spec.saturation) > 0.005f;
-      if (needs_render &&
-          !render_companion_d3d11(rt, comp, inset_rects, spec.sigma_px, spec.saturation, mon_frame_gen)) {
-        // Fallback immediately to WC_MAGNIFIER if DXGI lost or render failed mid-frame.
+
+      bool rendered_ok = !needs_render;
+      if (needs_render) {
+        const ULONGLONG now = GetTickCount64();
+        bool anim_finished = false;
+        const gg::LiquidGlassRenderParams rparams = comp.geom_anim.active
+            ? build_animated_liquid_glass_params(
+                  comp,
+                  inset_rects,
+                  spec.sigma_px,
+                  spec.saturation,
+                  bbox_l,
+                  bbox_t,
+                  bbox_w,
+                  bbox_h,
+                  query_qpc_now(),
+                  rt.qpc_freq,
+                  anim_finished)
+            : build_liquid_glass_params(comp, inset_rects, spec.sigma_px, spec.saturation);
+        int32_t req_l = 0, req_t = 0, req_r = 0, req_b = 0;
+        const bool have_req = compute_minimal_blur_bbox(inset_rects, req_l, req_t, req_r, req_b);
+        const bool dock_anim_reuse =
+            !spec.multi_rect &&
+            comp.d3d_rendered_rects != inset_rects &&
+            comp.last_mag_capture_ms != 0 &&
+            (now - comp.last_mag_capture_ms) < kDockAnimRecaptureMinMs;
+        const bool can_reuse_cached_roi =
+            !was_inactive &&
+            !alloc_moved &&
+            comp.has_cached_roi &&
+            comp.uses_mag_capture &&
+            (!dxgi_dirty_intersects_cached || dock_anim_reuse) &&
+            have_req &&
+            req_l >= comp.cached_roi_l &&
+            req_t >= comp.cached_roi_t &&
+            req_r <= comp.cached_roi_l + comp.cached_roi_w &&
+            req_b <= comp.cached_roi_t + comp.cached_roi_h;
+
+        if (can_reuse_cached_roi &&
+            rt.liquid_d3d.rerender_cached_roi_to_target(comp.d3d_target, rparams)) {
+          comp.d3d_rendered_rects = inset_rects;
+          comp.d3d_rendered_sigma = spec.sigma_px;
+          comp.d3d_rendered_sat = spec.saturation;
+          rendered_ok = true;
+        } else {
+          int32_t roi_l = 0, roi_t = 0, roi_w = 0, roi_h = 0;
+          HWND visible_blur = IsWindowVisible(comp.blur_hwnd) ? comp.blur_hwnd : nullptr;
+          if (compute_companion_capture_roi_bounds(
+                  comp, inset_rects, !spec.multi_rect, roi_l, roi_t, roi_w, roi_h) &&
+              comp.mag_capturer.capture_roi(
+                  roi_l, roi_t, roi_w, roi_h, exclude_list, owner, visible_blur)) {
+            if (comp.mag_capturer.host_hwnd &&
+                std::find(exclude_list.begin(), exclude_list.end(), comp.mag_capturer.host_hwnd) ==
+                    exclude_list.end()) {
+              exclude_list = build_exclude_list(rt);
+            }
+            comp.last_mag_capture_ms = now;
+            const uint64_t new_hash = compute_roi_hash(
+                comp.mag_capturer.pixels.data(),
+                comp.mag_capturer.captured_w,
+                comp.mag_capturer.captured_h,
+                comp.mag_capturer.captured_stride);
+            const bool same_cached_pixels =
+                comp.has_cached_roi &&
+                comp.uses_mag_capture &&
+                roi_l == comp.cached_roi_l &&
+                roi_t == comp.cached_roi_t &&
+                comp.mag_capturer.captured_w == comp.cached_roi_w &&
+                comp.mag_capturer.captured_h == comp.cached_roi_h &&
+                new_hash == comp.last_roi_hash;
+            if (same_cached_pixels) {
+              const bool params_changed =
+                  comp.d3d_rendered_rects != inset_rects ||
+                  std::fabs(comp.d3d_rendered_sigma - spec.sigma_px) > 0.02f ||
+                  std::fabs(comp.d3d_rendered_sat - spec.saturation) > 0.005f;
+              if (!params_changed ||
+                  rt.liquid_d3d.rerender_cached_roi_to_target(comp.d3d_target, rparams)) {
+                comp.d3d_rendered_rects = inset_rects;
+                comp.d3d_rendered_sigma = spec.sigma_px;
+                comp.d3d_rendered_sat = spec.saturation;
+                rendered_ok = true;
+              }
+            } else if (rt.liquid_d3d.render_roi_pixels_to_target(
+                           comp.d3d_target,
+                           comp.mag_capturer.pixels.data(),
+                           comp.mag_capturer.captured_w,
+                           comp.mag_capturer.captured_h,
+                           comp.mag_capturer.captured_stride,
+                           roi_l,
+                           roi_t,
+                           rparams)) {
+              comp.uses_mag_capture = true;
+              comp.has_cached_roi = true;
+              comp.cached_roi_l = roi_l;
+              comp.cached_roi_t = roi_t;
+              comp.cached_roi_w = comp.mag_capturer.captured_w;
+              comp.cached_roi_h = comp.mag_capturer.captured_h;
+              comp.last_roi_hash = new_hash;
+              comp.d3d_rendered_rects = inset_rects;
+              comp.d3d_rendered_sigma = spec.sigma_px;
+              comp.d3d_rendered_sat = spec.saturation;
+              rendered_ok = true;
+            }
+          }
+          // Never fall back to unexcluded DXGI monitor capture on a live companion; keep the clean cached ROI instead.
+          if (!rendered_ok && comp.has_cached_roi && comp.uses_mag_capture &&
+              have_req &&
+              req_l >= comp.cached_roi_l &&
+              req_t >= comp.cached_roi_t &&
+              req_r <= comp.cached_roi_l + comp.cached_roi_w &&
+              req_b <= comp.cached_roi_t + comp.cached_roi_h) {
+            if (rt.liquid_d3d.rerender_cached_roi_to_target(comp.d3d_target, rparams)) {
+              comp.d3d_rendered_rects = inset_rects;
+              comp.d3d_rendered_sigma = spec.sigma_px;
+              comp.d3d_rendered_sat = spec.saturation;
+            }
+            rendered_ok = true;
+          }
+        }
+      }
+
+      if (!rendered_ok) {
+        // Fallback immediately to WC_MAGNIFIER + Composition if D3D11 path failed.
         destroy_companion(rt, comp);
         int32_t ax = 0, ay = 0, aw = 0, ah = 0;
         compute_companion_alloc_bounds(
             spec.multi_rect, false, inset_rects[0], bbox_l, bbox_t, bbox_w, bbox_h, ax, ay, aw, ah);
         if (!ensure_companion_created(rt, comp, ax, ay, aw, ah)) {
-          hide_companion(comp);
+          hide_companion(rt, comp);
           continue;
         }
+        exclude_list = build_exclude_list(rt);
       } else {
         comp.applied_sigma = spec.sigma_px;
         comp.applied_sat = spec.saturation;
@@ -1120,17 +1852,15 @@ void process_sync_on_worker(BackdropBlurRuntime& rt) {
         comp.applied_h = bbox_h;
         comp.active = true;
 
-        const bool need_show = was_inactive || !IsWindowVisible(comp.blur_hwnd);
-        if (spec.multi_rect && need_show) {
-          DWORD owner_cloaked = 0;
-          DwmGetWindowAttribute(owner, DWMWA_CLOAKED, &owner_cloaked, sizeof(owner_cloaked));
-          if (owner_cloaked != 0) {
-            rt.liquid_d3d.park_hidden_for_open(comp.d3d_target);
+        if (need_show) {
+          if (spec.multi_rect) {
+            if (!is_owner_cloaked_or_pending_open_anim(rt, owner)) {
+              rt.liquid_d3d.play_open_animation(comp.d3d_target, 0.0f);
+            }
           } else {
             rt.liquid_d3d.play_open_animation(comp.d3d_target, 0.0f);
           }
-        }
-        if (need_show || alloc_moved) {
+        } else if (alloc_moved) {
           SetWindowPos(
               comp.blur_hwnd,
               owner,
@@ -1138,7 +1868,7 @@ void process_sync_on_worker(BackdropBlurRuntime& rt) {
               comp.alloc_y,
               comp.alloc_w,
               comp.alloc_h,
-              SWP_NOACTIVATE | (need_show ? SWP_SHOWWINDOW : 0));
+              SWP_NOACTIVATE);
         } else if (!is_companion_stacked_behind_owner(owner, comp.blur_hwnd)) {
           SetWindowPos(comp.blur_hwnd, owner, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
         }
@@ -1276,9 +2006,7 @@ void process_sync_on_worker(BackdropBlurRuntime& rt) {
     const bool show_needed = was_inactive || !IsWindowVisible(comp.blur_hwnd);
     if (comp.root_visual) {
       if (spec.multi_rect && show_needed) {
-        DWORD owner_cloaked = 0;
-        DwmGetWindowAttribute(owner, DWMWA_CLOAKED, &owner_cloaked, sizeof(owner_cloaked));
-        comp.root_visual.Opacity(owner_cloaked != 0 ? 0.0f : 1.0f);
+        comp.root_visual.Opacity(is_owner_cloaked_or_pending_open_anim(rt, owner) ? 0.0f : 1.0f);
       } else if (show_needed) {
         comp.root_visual.Opacity(1.0f);
       }
@@ -1328,6 +2056,7 @@ void process_sync_on_worker(BackdropBlurRuntime& rt) {
   }
 
   update_adaptive_timer_locked(rt);
+  update_anim_timer_locked(rt);
   rt.sync_cv.notify_all();
 }
 
@@ -1335,46 +2064,13 @@ void process_timer_on_worker(BackdropBlurRuntime& rt) {
   if (rt.init_failed || !rt.mag_initialized) return;
 
   bool snapshot_dirty = false;
-  bool any_popover_active = false;
-  for (const auto& [owner, comp] : rt.companions) {
-    if (comp.active && comp.uses_d3d11 && comp.applied_multi_rect && IsWindowVisible(owner)) {
-      any_popover_active = true;
-      break;
-    }
-  }
-
-  RECT dock_excl{};
-  const RECT* dock_excl_ptr = compute_dock_exclude_rect(rt, dock_excl) ? &dock_excl : nullptr;
-  bool dock_pulse_due = false;
-  if (!any_popover_active && rt.liquid_d3d.is_ready()) {
-    HWND fg = GetForegroundWindow();
-    if (fg && IsWindow(fg)) {
-      DWORD fg_pid = 0;
-      GetWindowThreadProcessId(fg, &fg_pid);
-      if (fg_pid != 0 && fg_pid != GetCurrentProcessId() && !is_screenshot_foreground_window(fg)) {
-        RECT fg_rc{};
-        GetWindowRect(fg, &fg_rc);
-        if (fg != rt.last_fg_hwnd || !EqualRect(&fg_rc, &rt.last_fg_rect)) {
-          rt.last_fg_hwnd = fg;
-          rt.last_fg_rect = fg_rc;
-          rt.fg_dirty_at_ms = GetTickCount64();
-          if (dock_excl_ptr != nullptr) {
-            rt.dock_pulse_pending = true;
-          }
-        }
-      }
-    }
-    if (rt.dock_pulse_pending && dock_excl_ptr != nullptr &&
-        !is_screenshot_foreground_window(GetForegroundWindow()) &&
-        (GetTickCount64() - rt.fg_dirty_at_ms >= 220)) {
-      dock_pulse_due = true;
-      rt.dock_pulse_pending = false;
-    }
-  }
-
   bool need_fallback_resync = false;
   const uint64_t poll_tick = ++rt.poll_tick_seq;
-  const auto exclude_list = build_exclude_list(rt);
+  const uint64_t cur_scroll_seq = rt.scroll_activity_seq.load(std::memory_order_acquire);
+  const ULONGLONG last_scroll = rt.last_scroll_ms.load(std::memory_order_relaxed);
+  const ULONGLONG now = GetTickCount64();
+  std::vector<HWND> exclude_list = build_exclude_list(rt);
+
   for (auto it = rt.companions.begin(); it != rt.companions.end();) {
     HWND owner = it->first;
     auto& comp = it->second;
@@ -1388,7 +2084,7 @@ void process_timer_on_worker(BackdropBlurRuntime& rt) {
       if (comp.active) {
         snapshot_dirty = true;
       }
-      hide_companion(comp);
+      hide_companion(rt, comp);
       ++it;
       continue;
     }
@@ -1398,29 +2094,97 @@ void process_timer_on_worker(BackdropBlurRuntime& rt) {
         SetWindowPos(comp.blur_hwnd, owner, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
       }
       if (comp.uses_d3d11) {
-        if (any_popover_active) {
-          // Never overwrite cached monitor texture while a visible DXGI popover is open (preserves WDA_NONE for screenshots).
-          ++it;
-          continue;
+        int32_t roi_l = comp.cached_roi_l;
+        int32_t roi_t = comp.cached_roi_t;
+        int32_t roi_w = comp.cached_roi_w;
+        int32_t roi_h = comp.cached_roi_h;
+        bool have_roi = comp.has_cached_roi && roi_w >= 4 && roi_h >= 4;
+        if (!have_roi) {
+          have_roi = compute_companion_capture_roi_bounds(
+              comp, comp.applied_rects, !comp.applied_multi_rect, roi_l, roi_t, roi_w, roi_h);
         }
-        uint64_t frame_gen = 0;
-        bool has_frame = false;
+
         const int32_t cx = comp.applied_x + comp.applied_w / 2;
         const int32_t cy = comp.applied_y + comp.applied_h / 2;
-        if (dock_pulse_due && !comp.applied_multi_rect) {
-          if (run_clean_dock_capture_pulse(rt, owner, comp.blur_hwnd, cx, cy, frame_gen)) {
-            has_frame = true;
-            comp.d3d_clean_captured = true;
-            dock_pulse_due = false;
+        bool full_dirty = false;
+        bool has_update = false;
+        const bool dxgi_ok = rt.liquid_d3d.poll_monitor_dirty_rects(
+            cx, cy, poll_tick, rt.scratch_dirty_rects, full_dirty, has_update);
+        const bool scroll_pending =
+            (comp.last_checked_scroll_seq != cur_scroll_seq) ||
+            (last_scroll != 0 && (now - last_scroll) <= 250);
+        comp.last_checked_scroll_seq = cur_scroll_seq;
+
+        const bool should_capture =
+            !comp.has_cached_roi ||
+            ((!comp.geom_anim.active || scroll_pending) &&
+             (!dxgi_ok ||
+              scroll_pending ||
+              (has_update &&
+               (full_dirty ||
+                !have_roi ||
+                rects_intersect_roi(rt.scratch_dirty_rects, roi_l, roi_t, roi_w, roi_h)))));
+
+        if (should_capture) {
+          bool handled = false;
+          if (have_roi &&
+              comp.mag_capturer.capture_roi(
+                  roi_l, roi_t, roi_w, roi_h, exclude_list, owner, comp.blur_hwnd)) {
+            if (comp.mag_capturer.host_hwnd &&
+                std::find(exclude_list.begin(), exclude_list.end(), comp.mag_capturer.host_hwnd) ==
+                    exclude_list.end()) {
+              exclude_list = build_exclude_list(rt);
+            }
+            comp.last_mag_capture_ms = now;
+            const uint64_t new_hash = compute_roi_hash(
+                comp.mag_capturer.pixels.data(),
+                comp.mag_capturer.captured_w,
+                comp.mag_capturer.captured_h,
+                comp.mag_capturer.captured_stride);
+            if (!comp.has_cached_roi || !comp.uses_mag_capture || new_hash != comp.last_roi_hash) {
+              bool anim_finished = false;
+              const gg::LiquidGlassRenderParams rparams = comp.geom_anim.active
+                  ? build_animated_liquid_glass_params(
+                        comp,
+                        comp.applied_rects,
+                        comp.applied_sigma,
+                        comp.applied_sat,
+                        comp.applied_x,
+                        comp.applied_y,
+                        comp.applied_w,
+                        comp.applied_h,
+                        query_qpc_now(),
+                        rt.qpc_freq,
+                        anim_finished)
+                  : build_liquid_glass_params(
+                        comp, comp.applied_rects, comp.applied_sigma, comp.applied_sat);
+              if (rt.liquid_d3d.render_roi_pixels_to_target(
+                      comp.d3d_target,
+                      comp.mag_capturer.pixels.data(),
+                      comp.mag_capturer.captured_w,
+                      comp.mag_capturer.captured_h,
+                      comp.mag_capturer.captured_stride,
+                      roi_l,
+                      roi_t,
+                      rparams)) {
+                comp.uses_mag_capture = true;
+                comp.has_cached_roi = true;
+                comp.cached_roi_l = roi_l;
+                comp.cached_roi_t = roi_t;
+                comp.cached_roi_w = comp.mag_capturer.captured_w;
+                comp.cached_roi_h = comp.mag_capturer.captured_h;
+                comp.last_roi_hash = new_hash;
+                rt.last_activity_ms.store(now, std::memory_order_relaxed);
+                handled = true;
+              }
+            } else {
+              // Background unchanged since previous capture: skip Present() so DXGI stays quiet.
+              handled = true;
+            }
           }
-        }
-        if (!has_frame &&
-            (!rt.liquid_d3d.poll_monitor_for_point(cx, cy, frame_gen, has_frame, poll_tick, dock_excl_ptr) ||
-             !has_frame)) {
-          need_fallback_resync = true;
-        } else if (frame_gen != comp.last_rendered_frame_gen) {
-          if (!render_companion_d3d11(
-                  rt, comp, comp.applied_rects, comp.applied_sigma, comp.applied_sat, frame_gen)) {
+          // Never overwrite a live companion with unexcluded DXGI monitor capture; keep cached frame
+          // on transient capture misses and only resync if no valid frame exists yet.
+          if (!handled && !comp.has_cached_roi) {
             need_fallback_resync = true;
           }
         }
@@ -1469,7 +2233,16 @@ void process_open_anim_on_worker(BackdropBlurRuntime& rt) {
     auto& comp = it->second;
 
     if (comp.uses_d3d11) {
+      const int64_t now_qpc = query_qpc_now();
       if (!req.has_anim) {
+        if (comp.geom_anim.active) {
+          comp.geom_anim.active = false;
+          if (comp.has_cached_roi) {
+            const gg::LiquidGlassRenderParams base_params = build_liquid_glass_params(
+                comp, comp.applied_rects, comp.applied_sigma, comp.applied_sat);
+            rt.liquid_d3d.rerender_cached_roi_to_target(comp.d3d_target, base_params);
+          }
+        }
         rt.liquid_d3d.play_open_animation(comp.d3d_target, 0.0f);
       } else {
         const float ox = std::clamp(req.anim.origin_x_norm, 0.0f, 1.0f);
@@ -1490,6 +2263,50 @@ void process_open_anim_on_worker(BackdropBlurRuntime& rt) {
         params.damping_y = std::clamp(req.anim.damping_y, 2.0f, 200.0f);
         params.mass_y = std::clamp(req.anim.mass_y, 0.1f, 10.0f);
         params.opacity_duration_sec = std::clamp(req.anim.opacity_duration_sec, 0.0f, 1.0f);
+
+        if (params.spring_enabled) {
+          comp.geom_anim = CompanionGeomAnim{};
+          comp.geom_anim.active = true;
+          comp.geom_anim.is_close = false;
+          comp.geom_anim.start_qpc = now_qpc;
+          comp.geom_anim.duration_sec = 0.82f;
+          comp.geom_anim.origin_x_norm = ox;
+          comp.geom_anim.origin_y_norm = oy;
+          comp.geom_anim.start_scale_x = params.initial_scale_x;
+          comp.geom_anim.start_scale_y = params.initial_scale_y;
+          comp.geom_anim.start_offset_y_px = params.initial_offset_y_px;
+          comp.geom_anim.stiffness_x = params.stiffness_x;
+          comp.geom_anim.damping_x = params.damping_x;
+          comp.geom_anim.mass_x = params.mass_x;
+          comp.geom_anim.stiffness_y = params.stiffness_y;
+          comp.geom_anim.damping_y = params.damping_y;
+          comp.geom_anim.mass_y = params.mass_y;
+
+          if (comp.has_cached_roi) {
+            bool anim_finished = false;
+            const gg::LiquidGlassRenderParams anim_params = build_animated_liquid_glass_params(
+                comp,
+                comp.applied_rects,
+                comp.applied_sigma,
+                comp.applied_sat,
+                comp.applied_x,
+                comp.applied_y,
+                comp.applied_w,
+                comp.applied_h,
+                now_qpc,
+                rt.qpc_freq,
+                anim_finished);
+            rt.liquid_d3d.rerender_cached_roi_to_target(comp.d3d_target, anim_params);
+          }
+        } else if (comp.geom_anim.active) {
+          comp.geom_anim.active = false;
+          if (comp.has_cached_roi) {
+            const gg::LiquidGlassRenderParams base_params = build_liquid_glass_params(
+                comp, comp.applied_rects, comp.applied_sigma, comp.applied_sat);
+            rt.liquid_d3d.rerender_cached_roi_to_target(comp.d3d_target, base_params);
+          }
+        }
+
         rt.liquid_d3d.play_jelly_open_animation(comp.d3d_target, params);
       }
     } else if (comp.root_visual) {
@@ -1517,6 +2334,7 @@ void process_open_anim_on_worker(BackdropBlurRuntime& rt) {
       rt.completed_anim_gen = target_gen;
     }
   }
+  update_anim_timer_locked(rt);
   rt.sync_cv.notify_all();
 }
 
@@ -1536,13 +2354,15 @@ void process_close_anim_on_worker(BackdropBlurRuntime& rt) {
 
     if (comp.uses_d3d11) {
       gg::LiquidGlassCloseAnimParams params{};
+      float ox = 0.5f;
+      float oy = 0.0f;
       if (!req.has_anim) {
         params.scale_enabled = false;
         params.duration_sec = 0.08f;
         params.opacity_duration_sec = 0.08f;
       } else {
-        const float ox = std::clamp(req.anim.origin_x_norm, 0.0f, 1.0f);
-        const float oy = std::clamp(req.anim.origin_y_norm, 0.0f, 1.0f);
+        ox = std::clamp(req.anim.origin_x_norm, 0.0f, 1.0f);
+        oy = std::clamp(req.anim.origin_y_norm, 0.0f, 1.0f);
         params.scale_enabled = req.anim.scale_enabled != 0;
         params.center_x = static_cast<float>(comp.applied_x - comp.alloc_x) +
                           ox * static_cast<float>((std::max)(1, comp.applied_w));
@@ -1553,6 +2373,21 @@ void process_close_anim_on_worker(BackdropBlurRuntime& rt) {
         params.target_offset_y_px = std::clamp(req.anim.target_offset_y_px, -120.0f, 120.0f);
         params.duration_sec = std::clamp(req.anim.duration_sec, 0.0f, 1.0f);
         params.opacity_duration_sec = std::clamp(req.anim.opacity_duration_sec, 0.0f, 1.0f);
+      }
+
+      if (params.scale_enabled && params.duration_sec > 0.005f) {
+        comp.geom_anim = CompanionGeomAnim{};
+        comp.geom_anim.active = true;
+        comp.geom_anim.is_close = true;
+        comp.geom_anim.start_qpc = query_qpc_now();
+        comp.geom_anim.duration_sec = params.duration_sec;
+        comp.geom_anim.origin_x_norm = ox;
+        comp.geom_anim.origin_y_norm = oy;
+        comp.geom_anim.target_scale_x = params.target_scale_x;
+        comp.geom_anim.target_scale_y = params.target_scale_y;
+        comp.geom_anim.target_offset_y_px = params.target_offset_y_px;
+      } else {
+        comp.geom_anim.active = false;
       }
       rt.liquid_d3d.play_jelly_close_animation(comp.d3d_target, params);
     } else if (comp.root_visual) {
@@ -1579,7 +2414,36 @@ void process_close_anim_on_worker(BackdropBlurRuntime& rt) {
       rt.completed_close_anim_gen = target_gen;
     }
   }
+  update_anim_timer_locked(rt);
   rt.sync_cv.notify_all();
+}
+
+void process_anim_timer_on_worker(BackdropBlurRuntime& rt) {
+  if (rt.init_failed || !rt.mag_initialized) return;
+  const int64_t now_qpc = query_qpc_now();
+  for (auto& [_, comp] : rt.companions) {
+    if (!comp.active || !comp.uses_d3d11 || !comp.geom_anim.active || !comp.has_cached_roi) {
+      continue;
+    }
+    bool finished = false;
+    const gg::LiquidGlassRenderParams rparams = build_animated_liquid_glass_params(
+        comp,
+        comp.applied_rects,
+        comp.applied_sigma,
+        comp.applied_sat,
+        comp.applied_x,
+        comp.applied_y,
+        comp.applied_w,
+        comp.applied_h,
+        now_qpc,
+        rt.qpc_freq,
+        finished);
+    rt.liquid_d3d.rerender_cached_roi_to_target(comp.d3d_target, rparams);
+    if (finished) {
+      comp.geom_anim.active = false;
+    }
+  }
+  update_anim_timer_locked(rt);
 }
 
 LRESULT CALLBACK blur_msg_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
@@ -1594,6 +2458,11 @@ LRESULT CALLBACK blur_msg_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lp
     case WM_GG_BLUR_CLOSE_ANIM:
       process_close_anim_on_worker(rt);
       return 0;
+    case WM_GG_BLUR_WAKE:
+      rt.wake_msg_queued.store(false, std::memory_order_release);
+      update_adaptive_timer_locked(rt);
+      process_timer_on_worker(rt);
+      return 0;
     case WM_GG_BLUR_DESTROY: {
       HWND owner = reinterpret_cast<HWND>(wparam);
       {
@@ -1602,6 +2471,7 @@ LRESULT CALLBACK blur_msg_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lp
         rt.applied_snapshots.erase(owner);
         rt.pending_open_anims.erase(owner);
         rt.pending_close_anims.erase(owner);
+        rt.cloaked_owners.erase(owner);
       }
       auto it = rt.companions.find(owner);
       if (it != rt.companions.end()) {
@@ -1609,15 +2479,79 @@ LRESULT CALLBACK blur_msg_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lp
         rt.companions.erase(it);
       }
       update_adaptive_timer_locked(rt);
+      update_anim_timer_locked(rt);
       rt.sync_cv.notify_all();
       return 0;
     }
     case WM_TIMER:
+      if (wparam == kBlurAnimTimerId) {
+        process_anim_timer_on_worker(rt);
+        return 0;
+      }
       if (wparam == kBlurRefreshTimerId) {
         process_timer_on_worker(rt);
         return 0;
       }
       break;
+    case WM_GG_BLUR_SAMPLE_TEST: {
+      auto* req = reinterpret_cast<TestSampleRequest*>(wparam);
+      if (!req || rt.init_failed || !rt.mag_initialized) return 0;
+      constexpr int32_t kBox = 16;
+      MagRoiCapturer cap;
+      const std::vector<HWND> empty_excl;
+      const auto& base_excl = req->exclude_hwnds ? *req->exclude_hwnds : empty_excl;
+      if (cap.capture_roi(
+              req->sx - kBox / 2,
+              req->sy - kBox / 2,
+              kBox,
+              kBox,
+              base_excl,
+              nullptr,
+              nullptr) &&
+          cap.captured_w > 0 && cap.captured_h > 0 &&
+          cap.pixels.size() >= static_cast<size_t>(cap.captured_h) * cap.captured_stride) {
+        const int32_t cx = cap.captured_w / 2;
+        const int32_t cy = cap.captured_h / 2;
+        const uint8_t* px = cap.pixels.data() +
+                            static_cast<size_t>(cy) * cap.captured_stride +
+                            static_cast<size_t>(cx) * 4u;
+        req->b = px[0];
+        req->g = px[1];
+        req->r = px[2];
+        req->ok = true;
+      }
+      cap.destroy();
+      return 0;
+    }
+    case WM_GG_BLUR_SAMPLE_STRIP_LUM: {
+      auto* req = reinterpret_cast<StripLuminanceRequest*>(wparam);
+      if (!req || rt.init_failed || !rt.mag_initialized || req->width < 4 || req->height < 4) {
+        return 0;
+      }
+      const std::vector<HWND> exclude_list = build_exclude_list(rt);
+      MagRoiCapturer& cap = rt.strip_luminance_capturers[req->monitor_index];
+      if (cap.capture_roi(
+              req->left,
+              req->top,
+              req->width,
+              req->height,
+              exclude_list,
+              nullptr,
+              nullptr) &&
+          cap.captured_w > 0 && cap.captured_h > 0 &&
+          cap.pixels.size() >= static_cast<size_t>(cap.captured_h) * cap.captured_stride) {
+        gg::compute_bgra_strip_zone_luminance(
+            cap.pixels.data(),
+            cap.captured_w,
+            cap.captured_h,
+            cap.captured_stride,
+            req->left_zone_width,
+            req->right_zone_width,
+            req->sample);
+        req->ok = true;
+      }
+      return 0;
+    }
     case WM_GG_BLUR_QUIT:
       PostQuitMessage(0);
       return 0;
@@ -1709,6 +2643,9 @@ void blur_worker_main() {
 
   HWND msg_hwnd = CreateWindowExW(
       0, kBlurMsgClassName, L"", 0, 0, 0, 0, 0, HWND_MESSAGE, nullptr, hinst, nullptr);
+  LARGE_INTEGER qpc_freq_li{};
+  QueryPerformanceFrequency(&qpc_freq_li);
+  rt.qpc_freq = static_cast<int64_t>(qpc_freq_li.QuadPart);
   const bool comp_ok = msg_hwnd != nullptr && init_composition_stack(rt);
 
   bool should_pump = false;
@@ -1716,6 +2653,7 @@ void blur_worker_main() {
     std::lock_guard<std::mutex> lk(rt.mtx);
     if (!rt.stop_requested) {
       rt.msg_hwnd = msg_hwnd;
+      rt.msg_hwnd_atomic.store(msg_hwnd, std::memory_order_release);
       should_pump = (msg_hwnd != nullptr);
     }
     rt.init_failed = !comp_ok;
@@ -1735,10 +2673,19 @@ void blur_worker_main() {
     destroy_companion(rt, comp);
   }
   rt.companions.clear();
+  for (auto& [_, cap] : rt.strip_luminance_capturers) {
+    cap.destroy();
+  }
+  rt.strip_luminance_capturers.clear();
   if (rt.current_timer_ms != 0 && msg_hwnd) {
     KillTimer(msg_hwnd, kBlurRefreshTimerId);
     rt.current_timer_ms = 0;
   }
+  if (rt.anim_timer_active && msg_hwnd) {
+    KillTimer(msg_hwnd, kBlurAnimTimerId);
+    rt.anim_timer_active = false;
+  }
+  rt.msg_hwnd_atomic.store(nullptr, std::memory_order_release);
   if (msg_hwnd) {
     DestroyWindow(msg_hwnd);
   }
@@ -1779,7 +2726,10 @@ void BackdropBlurRuntime::shutdown() {
     desired_specs.clear();
     pending_open_anims.clear();
     pending_close_anims.clear();
+    cloaked_owners.clear();
     sync_msg_queued.store(false, std::memory_order_release);
+    wake_msg_queued.store(false, std::memory_order_release);
+    msg_hwnd_atomic.store(nullptr, std::memory_order_release);
     msg_target = msg_hwnd;
     msg_hwnd = nullptr;
     if (started) {
@@ -1815,6 +2765,18 @@ void notify_backdrop_scene_activity() noexcept {
   blur_rt().last_activity_ms.store(GetTickCount64(), std::memory_order_relaxed);
 }
 
+void notify_backdrop_scroll_activity() noexcept {
+  auto& rt = blur_rt();
+  const ULONGLONG now = GetTickCount64();
+  rt.last_activity_ms.store(now, std::memory_order_relaxed);
+  rt.last_scroll_ms.store(now, std::memory_order_relaxed);
+  rt.scroll_activity_seq.fetch_add(1, std::memory_order_release);
+  HWND msg_target = rt.msg_hwnd_atomic.load(std::memory_order_acquire);
+  if (msg_target && !rt.wake_msg_queued.exchange(true, std::memory_order_acq_rel)) {
+    PostMessageW(msg_target, WM_GG_BLUR_WAKE, 0, 0);
+  }
+}
+
 void notify_owner_window_positioned(HWND owner_hwnd, bool visible) noexcept {
   (void)visible;
   if (!owner_hwnd) return;
@@ -1839,6 +2801,18 @@ void notify_owner_window_positioned(HWND owner_hwnd, bool visible) noexcept {
   }
 }
 
+void notify_owner_cloaked_state(HWND owner_hwnd, bool cloaked) noexcept {
+  if (!owner_hwnd) return;
+  auto& rt = blur_rt();
+  std::lock_guard<std::mutex> lk(rt.mtx);
+  if (rt.stop_requested) return;
+  if (cloaked) {
+    rt.cloaked_owners[owner_hwnd] = true;
+  } else {
+    rt.cloaked_owners.erase(owner_hwnd);
+  }
+}
+
 void destroy_window_backdrop_blur(HWND owner_hwnd) noexcept {
   if (!owner_hwnd) return;
   auto& rt = blur_rt();
@@ -1846,6 +2820,7 @@ void destroy_window_backdrop_blur(HWND owner_hwnd) noexcept {
   bool tracked = false;
   {
     std::lock_guard<std::mutex> lk(rt.mtx);
+    rt.cloaked_owners.erase(owner_hwnd);
     if (!rt.started || rt.stop_requested) return;
     tracked = rt.desired_specs.erase(owner_hwnd) > 0;
     msg_target = rt.msg_hwnd;
@@ -1868,6 +2843,135 @@ HWND get_backdrop_blur_hwnd(HWND owner_hwnd) noexcept {
     return nullptr;
   }
   return it->second.blur_hwnd;
+}
+
+bool sample_composited_rgb_for_test(
+    int32_t sx,
+    int32_t sy,
+    const std::vector<HWND>& exclude_hwnds,
+    int& out_r,
+    int& out_g,
+    int& out_b) {
+  ensure_runtime_started();
+  auto& rt = blur_rt();
+  HWND target = rt.msg_hwnd_atomic.load(std::memory_order_acquire);
+  if (!target || !IsWindow(target)) return false;
+  TestSampleRequest req{};
+  req.sx = sx;
+  req.sy = sy;
+  req.exclude_hwnds = &exclude_hwnds;
+  DWORD_PTR res = 0;
+  if (!SendMessageTimeoutW(
+          target, WM_GG_BLUR_SAMPLE_TEST, reinterpret_cast<WPARAM>(&req), 0,
+          SMTO_NORMAL, 2000, &res)) {
+    return false;
+  }
+  if (!req.ok) return false;
+  out_r = req.r;
+  out_g = req.g;
+  out_b = req.b;
+  return true;
+}
+
+void compute_bgra_strip_zone_luminance(
+    const uint8_t* bgra,
+    int32_t width,
+    int32_t height,
+    uint32_t stride,
+    int32_t left_zone_width_px,
+    int32_t right_zone_width_px,
+    StripLuminanceSample& out_sample) noexcept {
+  out_sample = StripLuminanceSample{0.5, 0.5, 0.5};
+  if (!bgra || width <= 0 || height <= 0 || stride < static_cast<uint32_t>(width) * 4u) {
+    return;
+  }
+
+  const int32_t step_x = (std::max)(int32_t{1}, width / 240);
+  const int32_t step_y = (std::max)(int32_t{1}, height / 12);
+  const int32_t min_zone = (std::min)(width, int32_t{48});
+  const int32_t left_limit = (left_zone_width_px > 0)
+      ? std::clamp(left_zone_width_px, min_zone, width)
+      : (std::max)(min_zone, (width * 42) / 100);
+  const int32_t right_start = (right_zone_width_px > 0)
+      ? std::clamp(width - right_zone_width_px, int32_t{0}, (std::max)(int32_t{0}, width - min_zone))
+      : (std::min)((std::max)(int32_t{0}, width - min_zone), (width * 62) / 100);
+
+  double overall_sum = 0.0;
+  size_t overall_count = 0;
+  double left_sum = 0.0;
+  size_t left_count = 0;
+  double right_sum = 0.0;
+  size_t right_count = 0;
+
+  for (int32_t y = 0; y < height; y += step_y) {
+    const uint8_t* row = bgra + static_cast<size_t>(y) * stride;
+    for (int32_t x = 0; x < width; x += step_x) {
+      const uint8_t* px = row + static_cast<size_t>(x) * 4u;
+      const double b = static_cast<double>(px[0]) / 255.0;
+      const double g = static_cast<double>(px[1]) / 255.0;
+      const double r = static_cast<double>(px[2]) / 255.0;
+      const double lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+
+      overall_sum += lum;
+      ++overall_count;
+      if (x < left_limit) {
+        left_sum += lum;
+        ++left_count;
+      }
+      if (x >= right_start) {
+        right_sum += lum;
+        ++right_count;
+      }
+    }
+  }
+
+  const double overall =
+      overall_count > 0 ? std::clamp(overall_sum / static_cast<double>(overall_count), 0.0, 1.0) : 0.5;
+  const double left =
+      left_count > 0 ? std::clamp(left_sum / static_cast<double>(left_count), 0.0, 1.0) : overall;
+  const double right =
+      right_count > 0 ? std::clamp(right_sum / static_cast<double>(right_count), 0.0, 1.0) : overall;
+  out_sample = StripLuminanceSample{overall, left, right};
+}
+
+bool sample_live_strip_luminance(
+    uint32_t monitor_index,
+    int32_t left_px,
+    int32_t top_px,
+    int32_t width_px,
+    int32_t height_px,
+    int32_t left_zone_width_px,
+    int32_t right_zone_width_px,
+    StripLuminanceSample& out_sample) noexcept {
+  out_sample = StripLuminanceSample{0.5, 0.5, 0.5};
+  if (width_px < 4 || height_px < 4) return false;
+  ensure_runtime_started();
+  auto& rt = blur_rt();
+  HWND target = rt.msg_hwnd_atomic.load(std::memory_order_acquire);
+  if (!target || !IsWindow(target)) return false;
+
+  StripLuminanceRequest req{};
+  req.monitor_index = monitor_index;
+  req.left = left_px;
+  req.top = top_px;
+  req.width = width_px;
+  req.height = height_px;
+  req.left_zone_width = left_zone_width_px;
+  req.right_zone_width = right_zone_width_px;
+  DWORD_PTR res = 0;
+  if (!SendMessageTimeoutW(
+          target,
+          WM_GG_BLUR_SAMPLE_STRIP_LUM,
+          reinterpret_cast<WPARAM>(&req),
+          0,
+          SMTO_ABORTIFHUNG,
+          500,
+          &res)) {
+    return false;
+  }
+  if (!req.ok) return false;
+  out_sample = req.sample;
+  return true;
 }
 
 }  // namespace gg
@@ -1902,7 +3006,7 @@ GgResult sync_backdrop_blur_spec(HWND owner, DesiredBlurSpec spec) {
   }
   if (should_wait && !init_failed) {
     std::unique_lock<std::mutex> lk(rt.mtx);
-    rt.sync_cv.wait_for(lk, std::chrono::milliseconds(120), [&rt, wait_gen]() {
+    rt.sync_cv.wait_for(lk, std::chrono::milliseconds(400), [&rt, wait_gen]() {
       return rt.completed_sync_gen >= wait_gen || rt.stop_requested;
     });
   }

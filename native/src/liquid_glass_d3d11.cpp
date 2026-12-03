@@ -221,6 +221,8 @@ struct RoiScratch {
   int32_t roi_h = 0;
   int32_t blur_w = 0;
   int32_t blur_h = 0;
+  bool blur_valid = false;
+  float blurred_sigma_px = -1.0f;
   DXGI_FORMAT sharp_fmt = DXGI_FORMAT_UNKNOWN;
   ComPtr<ID3D11Texture2D> sharp_tex;
   ComPtr<ID3D11ShaderResourceView> sharp_srv;
@@ -244,6 +246,8 @@ struct RoiScratch {
     roi_h = 0;
     blur_w = 0;
     blur_h = 0;
+    blur_valid = false;
+    blurred_sigma_px = -1.0f;
     sharp_fmt = DXGI_FORMAT_UNKNOWN;
   }
 };
@@ -261,6 +265,13 @@ struct MonitorDuplication {
   uint64_t frame_gen = 0;
   uint64_t last_polled_tick = 0;
   ULONGLONG retry_after_ms = 0;
+
+  uint64_t dirty_polled_tick = 0;
+  bool dirty_poll_ok = false;
+  bool dirty_has_update = false;
+  bool dirty_full = false;
+  std::vector<RECT> dirty_rects;
+  std::vector<uint8_t> meta_buf;
 };
 
 }  // namespace
@@ -275,6 +286,11 @@ struct LiquidGlassSurfaceTarget::Impl {
   ComPtr<IDCompositionVisual> dcomp_visual;
   ComPtr<IDCompositionEffectGroup> effect_group;
   RoiScratch roi;
+  bool has_cached_roi = false;
+  int32_t cached_roi_l = 0;
+  int32_t cached_roi_t = 0;
+  int32_t cached_roi_w = 0;
+  int32_t cached_roi_h = 0;
 };
 
 LiquidGlassSurfaceTarget::LiquidGlassSurfaceTarget() noexcept = default;
@@ -527,7 +543,7 @@ struct LiquidGlassD3D11Runtime::Impl {
     return mon.has_frame;
   }
 
-  bool ensure_monitor_duplication(MonitorDuplication& mon) noexcept {
+  bool ensure_monitor_duplication(MonitorDuplication& mon, UINT initial_acquire_timeout_ms = 80) noexcept {
     if (mon.dup) return true;
     const ULONGLONG now = GetTickCount64();
     if (now < mon.retry_after_ms) return false;
@@ -537,7 +553,138 @@ struct LiquidGlassD3D11Runtime::Impl {
       mon.retry_after_ms = now + 250;
       return false;
     }
-    acquire_monitor_frame(mon, 80);
+    if (initial_acquire_timeout_ms > 0) {
+      acquire_monitor_frame(mon, initial_acquire_timeout_ms);
+    }
+    return true;
+  }
+
+  bool poll_dirty_rects_only(
+      MonitorDuplication& mon,
+      uint64_t poll_tick,
+      std::vector<RECT>& out_dirty_rects,
+      bool& out_full_dirty,
+      bool& out_has_update) noexcept {
+    if (poll_tick != 0 && mon.dirty_polled_tick == poll_tick) {
+      out_dirty_rects = mon.dirty_rects;
+      out_full_dirty = mon.dirty_full;
+      out_has_update = mon.dirty_has_update;
+      return mon.dirty_poll_ok;
+    }
+
+    mon.dirty_polled_tick = poll_tick;
+    mon.dirty_poll_ok = false;
+    mon.dirty_has_update = false;
+    mon.dirty_full = false;
+    mon.dirty_rects.clear();
+
+    if (!ensure_monitor_duplication(mon, 0)) {
+      out_dirty_rects.clear();
+      out_full_dirty = false;
+      out_has_update = false;
+      return false;
+    }
+
+    DXGI_OUTDUPL_FRAME_INFO info{};
+    ComPtr<IDXGIResource> res;
+    HRESULT hr = mon.dup->AcquireNextFrame(0, &info, &res);
+    if (hr == DXGI_ERROR_WAIT_TIMEOUT) {
+      mon.dirty_poll_ok = true;
+      mon.dirty_has_update = false;
+      out_dirty_rects.clear();
+      out_full_dirty = false;
+      out_has_update = false;
+      return true;
+    }
+    if (FAILED(hr)) {
+      mon.dup.Reset();
+      mon.has_frame = false;
+      mon.retry_after_ms = GetTickCount64() + 250;
+      out_dirty_rects.clear();
+      out_full_dirty = false;
+      out_has_update = false;
+      return false;
+    }
+
+    if (info.LastPresentTime.QuadPart == 0) {
+      // Cursor-only update; desktop image pixels did not change.
+      mon.dup->ReleaseFrame();
+      mon.dirty_poll_ok = true;
+      mon.dirty_has_update = false;
+      out_dirty_rects.clear();
+      out_full_dirty = false;
+      out_has_update = false;
+      return true;
+    }
+
+    const int32_t mon_l = mon.desktop_rc.left;
+    const int32_t mon_t = mon.desktop_rc.top;
+    bool meta_failed = false;
+
+    if (info.TotalMetadataBufferSize > 0) {
+      if (mon.meta_buf.size() < info.TotalMetadataBufferSize) {
+        try {
+          mon.meta_buf.resize(info.TotalMetadataBufferSize);
+        } catch (...) {
+          meta_failed = true;
+        }
+      }
+      if (!meta_failed) {
+        UINT move_bytes = 0;
+        HRESULT mr = mon.dup->GetFrameMoveRects(
+            static_cast<UINT>(mon.meta_buf.size()),
+            reinterpret_cast<DXGI_OUTDUPL_MOVE_RECT*>(mon.meta_buf.data()),
+            &move_bytes);
+        if (SUCCEEDED(mr)) {
+          const size_t count = move_bytes / sizeof(DXGI_OUTDUPL_MOVE_RECT);
+          const auto* moves = reinterpret_cast<const DXGI_OUTDUPL_MOVE_RECT*>(mon.meta_buf.data());
+          for (size_t i = 0; i < count; ++i) {
+            RECT dst = moves[i].DestinationRect;
+            OffsetRect(&dst, mon_l, mon_t);
+            mon.dirty_rects.push_back(dst);
+
+            const int32_t w = moves[i].DestinationRect.right - moves[i].DestinationRect.left;
+            const int32_t h = moves[i].DestinationRect.bottom - moves[i].DestinationRect.top;
+            RECT src{
+                moves[i].SourcePoint.x + mon_l,
+                moves[i].SourcePoint.y + mon_t,
+                moves[i].SourcePoint.x + w + mon_l,
+                moves[i].SourcePoint.y + h + mon_t,
+            };
+            mon.dirty_rects.push_back(src);
+          }
+        } else {
+          meta_failed = true;
+        }
+
+        UINT dirty_bytes = 0;
+        HRESULT dr = mon.dup->GetFrameDirtyRects(
+            static_cast<UINT>(mon.meta_buf.size()),
+            reinterpret_cast<RECT*>(mon.meta_buf.data()),
+            &dirty_bytes);
+        if (SUCCEEDED(dr)) {
+          const size_t count = dirty_bytes / sizeof(RECT);
+          const auto* rects = reinterpret_cast<const RECT*>(mon.meta_buf.data());
+          for (size_t i = 0; i < count; ++i) {
+            RECT rc = rects[i];
+            OffsetRect(&rc, mon_l, mon_t);
+            mon.dirty_rects.push_back(rc);
+          }
+        } else {
+          meta_failed = true;
+        }
+      }
+    }
+
+    mon.dup->ReleaseFrame();
+    if (meta_failed || mon.dirty_rects.empty()) {
+      mon.dirty_full = true;
+    }
+    mon.dirty_poll_ok = true;
+    mon.dirty_has_update = true;
+    out_dirty_rects = mon.dirty_rects;
+    out_full_dirty = mon.dirty_full;
+    out_has_update = true;
     return true;
   }
 
@@ -627,7 +774,11 @@ struct LiquidGlassD3D11Runtime::Impl {
     if (!dst_rtv || params.width <= 0 || params.height <= 0 || roi.roi_w <= 0 || roi.roi_h <= 0) {
       return false;
     }
-    run_blur_passes(roi, params.sigma_px);
+    if (!roi.blur_valid || std::fabs(roi.blurred_sigma_px - params.sigma_px) > 0.02f) {
+      run_blur_passes(roi, params.sigma_px);
+      roi.blur_valid = true;
+      roi.blurred_sigma_px = params.sigma_px;
+    }
 
     LiquidGlassCB cb_data{};
     cb_data.origin_x = static_cast<float>(params.origin_x);
@@ -646,13 +797,13 @@ struct LiquidGlassD3D11Runtime::Impl {
     cb_data.tile_count = static_cast<float>(count);
     for (uint32_t i = 0; i < count; ++i) {
       const auto& r = params.rects[i];
-      const float hw = static_cast<float>(r.width) * 0.5f;
-      const float hh = static_cast<float>(r.height) * 0.5f;
-      cb_data.tiles[i][0] = static_cast<float>(r.screen_x) + hw;
-      cb_data.tiles[i][1] = static_cast<float>(r.screen_y) + hh;
+      const float hw = r.width * 0.5f;
+      const float hh = r.height * 0.5f;
+      cb_data.tiles[i][0] = r.screen_x + hw;
+      cb_data.tiles[i][1] = r.screen_y + hh;
       cb_data.tiles[i][2] = hw;
       cb_data.tiles[i][3] = hh;
-      cb_data.tile_radii[i][0] = static_cast<float>(r.radius_px);
+      cb_data.tile_radii[i][0] = r.radius_px;
     }
 
     const float clear_rgba[4] = {0.0f, 0.0f, 0.0f, 0.0f};
@@ -739,25 +890,55 @@ bool LiquidGlassD3D11Runtime::init(bool enable_duplication) noexcept {
         if (matches_primary) break;
       }
     }
-    if (!chosen_adapter) {
-      shutdown();
-      return false;
+
+    if (chosen_adapter) {
+      HRESULT hr = D3D11CreateDevice(
+          chosen_adapter.Get(),
+          D3D_DRIVER_TYPE_UNKNOWN,
+          nullptr,
+          flags,
+          levels,
+          ARRAYSIZE(levels),
+          D3D11_SDK_VERSION,
+          &impl_->device,
+          &out_fl,
+          &impl_->ctx);
+      if (FAILED(hr) || !impl_->device || !impl_->ctx) {
+        chosen_adapter.Reset();
+        impl_->device.Reset();
+        impl_->ctx.Reset();
+      }
     }
 
-    HRESULT hr = D3D11CreateDevice(
-        chosen_adapter.Get(),
-        D3D_DRIVER_TYPE_UNKNOWN,
-        nullptr,
-        flags,
-        levels,
-        ARRAYSIZE(levels),
-        D3D11_SDK_VERSION,
-        &impl_->device,
-        &out_fl,
-        &impl_->ctx);
-    if (FAILED(hr) || !impl_->device || !impl_->ctx) {
-      shutdown();
-      return false;
+    if (!impl_->device || !impl_->ctx) {
+      HRESULT hr = D3D11CreateDevice(
+          nullptr,
+          D3D_DRIVER_TYPE_HARDWARE,
+          nullptr,
+          flags,
+          levels,
+          ARRAYSIZE(levels),
+          D3D11_SDK_VERSION,
+          &impl_->device,
+          &out_fl,
+          &impl_->ctx);
+      if (FAILED(hr) || !impl_->device || !impl_->ctx) {
+        hr = D3D11CreateDevice(
+            nullptr,
+            D3D_DRIVER_TYPE_WARP,
+            nullptr,
+            flags,
+            levels,
+            ARRAYSIZE(levels),
+            D3D11_SDK_VERSION,
+            &impl_->device,
+            &out_fl,
+            &impl_->ctx);
+      }
+      if (FAILED(hr) || !impl_->device || !impl_->ctx) {
+        shutdown();
+        return false;
+      }
     }
 
     ComPtr<IDXGIDevice> dxgi_dev;
@@ -768,23 +949,22 @@ bool LiquidGlassD3D11Runtime::init(bool enable_duplication) noexcept {
       return false;
     }
 
-    for (UINT oi = 0;; ++oi) {
-      ComPtr<IDXGIOutput> out;
-      if (chosen_adapter->EnumOutputs(oi, &out) == DXGI_ERROR_NOT_FOUND) break;
-      DXGI_OUTPUT_DESC od{};
-      if (FAILED(out->GetDesc(&od)) || !od.AttachedToDesktop) continue;
-      ComPtr<IDXGIOutput1> out1;
-      if (FAILED(out.As(&out1)) || !out1) continue;
-      MonitorDuplication mon{};
-      mon.hmon = od.Monitor;
-      mon.desktop_rc = od.DesktopCoordinates;
-      mon.output1 = std::move(out1);
-      impl_->monitors.push_back(std::move(mon));
+    if (chosen_adapter) {
+      for (UINT oi = 0;; ++oi) {
+        ComPtr<IDXGIOutput> out;
+        if (chosen_adapter->EnumOutputs(oi, &out) == DXGI_ERROR_NOT_FOUND) break;
+        DXGI_OUTPUT_DESC od{};
+        if (FAILED(out->GetDesc(&od)) || !od.AttachedToDesktop) continue;
+        ComPtr<IDXGIOutput1> out1;
+        if (FAILED(out.As(&out1)) || !out1) continue;
+        MonitorDuplication mon{};
+        mon.hmon = od.Monitor;
+        mon.desktop_rc = od.DesktopCoordinates;
+        mon.output1 = std::move(out1);
+        impl_->monitors.push_back(std::move(mon));
+      }
     }
-    if (impl_->monitors.empty()) {
-      shutdown();
-      return false;
-    }
+    impl_->duplication_enabled = !impl_->monitors.empty();
   } else {
     HRESULT hr = D3D11CreateDevice(
         nullptr,
@@ -821,8 +1001,8 @@ bool LiquidGlassD3D11Runtime::init(bool enable_duplication) noexcept {
     return false;
   }
 
-  if (enable_duplication && !impl_->monitors.empty()) {
-    impl_->ensure_monitor_duplication(impl_->monitors[0]);
+  if (impl_->duplication_enabled && !impl_->monitors.empty()) {
+    impl_->ensure_monitor_duplication(impl_->monitors[0], 0);
   }
   impl_->ready = true;
   return true;
@@ -902,6 +1082,23 @@ bool LiquidGlassD3D11Runtime::force_refresh_monitor_full(
   return out_has_frame;
 }
 
+bool LiquidGlassD3D11Runtime::poll_monitor_dirty_rects(
+    int32_t screen_x,
+    int32_t screen_y,
+    uint64_t poll_tick,
+    std::vector<RECT>& out_dirty_rects,
+    bool& out_full_dirty,
+    bool& out_has_update) noexcept {
+  out_dirty_rects.clear();
+  out_full_dirty = false;
+  out_has_update = false;
+  if (!is_ready() || !impl_->duplication_enabled) return false;
+
+  auto* mon = impl_->find_monitor_for_point(screen_x, screen_y);
+  if (!mon) return false;
+  return impl_->poll_dirty_rects_only(*mon, poll_tick, out_dirty_rects, out_full_dirty, out_has_update);
+}
+
 bool LiquidGlassD3D11Runtime::create_surface_target(
     HWND hwnd,
     int32_t width,
@@ -945,7 +1142,7 @@ bool LiquidGlassD3D11Runtime::create_surface_target(
   if (FAILED(impl_->dcomp_device->CreateTargetForHwnd(hwnd, TRUE, &ti->dcomp_target)) ||
       FAILED(impl_->dcomp_device->CreateVisual(&ti->dcomp_visual)) ||
       FAILED(impl_->dcomp_device->CreateEffectGroup(&ti->effect_group)) ||
-      FAILED(ti->effect_group->SetOpacity(1.0f)) ||
+      FAILED(ti->effect_group->SetOpacity(0.0f)) ||
       FAILED(ti->dcomp_visual->SetEffect(ti->effect_group.Get())) ||
       FAILED(ti->dcomp_visual->SetContent(ti->swap_chain.Get())) ||
       FAILED(ti->dcomp_target->SetRoot(ti->dcomp_visual.Get())) ||
@@ -969,6 +1166,11 @@ void LiquidGlassD3D11Runtime::destroy_surface_target(LiquidGlassSurfaceTarget& t
   }
   target.impl->effect_group.Reset();
   target.impl->roi.reset();
+  target.impl->has_cached_roi = false;
+  target.impl->cached_roi_l = 0;
+  target.impl->cached_roi_t = 0;
+  target.impl->cached_roi_w = 0;
+  target.impl->cached_roi_h = 0;
   if (impl_ && impl_->dcomp_device) {
     impl_->dcomp_device->Commit();
   }
@@ -1142,58 +1344,29 @@ bool build_bezier_dcomp_animation(
   return true;
 }
 
-bool build_spring_dcomp_animation(
-    IDCompositionDevice* dcomp_device,
-    float x0,
-    float target,
-    float stiffness,
-    float damping,
-    float mass,
-    float duration_sec,
-    float step_sec,
-    ComPtr<IDCompositionAnimation>& out_anim) noexcept {
-  if (!dcomp_device || duration_sec <= 0.0f || step_sec <= 0.0f) return false;
-  ComPtr<IDCompositionAnimation> anim;
-  if (FAILED(dcomp_device->CreateAnimation(&anim)) || !anim) {
-    return false;
-  }
-
-  const int segments = (std::max)(1, static_cast<int>(std::round(duration_sec / step_sec)));
-  const float dt = duration_sec / static_cast<float>(segments);
-  const float inv_dt = 1.0f / dt;
-  const float inv_dt2 = inv_dt * inv_dt;
-
-  for (int i = 0; i < segments; ++i) {
-    const float t0 = static_cast<float>(i) * dt;
-    const float t1 = static_cast<float>(i + 1) * dt;
-    float p0 = 0.0f, v0 = 0.0f;
-    float p1 = 0.0f, v1 = 0.0f;
-    eval_damped_spring(x0, target, stiffness, damping, mass, t0, p0, v0);
-    eval_damped_spring(x0, target, stiffness, damping, mass, t1, p1, v1);
-
-    // Cubic Hermite on u in [0, 1], converted to DirectComposition local time s = u * dt:
-    // H(u) = c0 + a1*u + a2*u^2 + a3*u^3 where u = s / dt
-    const float dp = p1 - p0;
-    const float m0 = v0 * dt;
-    const float m1 = v1 * dt;
-    const float c0 = p0;
-    const float c1 = m0 * inv_dt;  // = v0
-    const float c2 = (3.0f * dp - 2.0f * m0 - m1) * inv_dt2;
-    const float c3 = (-2.0f * dp + m0 + m1) * (inv_dt2 * inv_dt);
-
-    if (FAILED(anim->AddCubic(static_cast<double>(t0), c0, c1, c2, c3))) {
-      return false;
-    }
-  }
-
-  if (FAILED(anim->End(static_cast<double>(duration_sec), target))) {
-    return false;
-  }
-  out_anim = std::move(anim);
-  return true;
-}
-
 }  // namespace
+
+void compute_scaled_liquid_glass_rects(
+    const std::vector<LiquidGlassTileRect>& base_rects,
+    float anchor_x,
+    float anchor_y,
+    float scale_x,
+    float scale_y,
+    float offset_y_px,
+    std::vector<LiquidGlassTileRect>& out_rects) noexcept {
+  out_rects.clear();
+  out_rects.reserve(base_rects.size());
+  const float min_scale = (std::min)(scale_x, scale_y);
+  for (const auto& r : base_rects) {
+    LiquidGlassTileRect scaled{};
+    scaled.screen_x = anchor_x + (r.screen_x - anchor_x) * scale_x;
+    scaled.screen_y = anchor_y + (r.screen_y - anchor_y) * scale_y + offset_y_px;
+    scaled.width = (std::max)(4.0f, r.width * scale_x);
+    scaled.height = (std::max)(4.0f, r.height * scale_y);
+    scaled.radius_px = (std::max)(0.0f, r.radius_px * min_scale);
+    out_rects.push_back(scaled);
+  }
+}
 
 void LiquidGlassD3D11Runtime::park_hidden_for_open(LiquidGlassSurfaceTarget& target) noexcept {
   if (!is_ready() || !impl_->dcomp_device || !target.impl || !target.impl->effect_group) {
@@ -1242,54 +1415,8 @@ void LiquidGlassD3D11Runtime::play_jelly_open_animation(
     }
   }
 
-  if (!params.spring_enabled) {
-    target.impl->dcomp_visual->SetTransform(static_cast<IDCompositionTransform*>(nullptr));
-    impl_->dcomp_device->Commit();
-    return;
-  }
-
-  constexpr float kSpringDurationSec = 0.82f;
-  constexpr float kSpringStepSec = 0.02f;
-
-  ComPtr<IDCompositionAnimation> sx_anim;
-  ComPtr<IDCompositionAnimation> sy_anim;
-  ComPtr<IDCompositionAnimation> ty_anim;
-  const bool sx_ok = build_spring_dcomp_animation(
-      impl_->dcomp_device.Get(), params.initial_scale_x, 1.0f,
-      params.stiffness_x, params.damping_x, params.mass_x,
-      kSpringDurationSec, kSpringStepSec, sx_anim);
-  const bool sy_ok = build_spring_dcomp_animation(
-      impl_->dcomp_device.Get(), params.initial_scale_y, 1.0f,
-      params.stiffness_y, params.damping_y, params.mass_y,
-      kSpringDurationSec, kSpringStepSec, sy_anim);
-  const bool ty_ok = build_spring_dcomp_animation(
-      impl_->dcomp_device.Get(), params.initial_offset_y_px, 0.0f,
-      params.stiffness_y, params.damping_y, params.mass_y,
-      kSpringDurationSec, kSpringStepSec, ty_anim);
-
-  ComPtr<IDCompositionScaleTransform> scale_xform;
-  ComPtr<IDCompositionTranslateTransform> trans_xform;
-  ComPtr<IDCompositionTransform> group_xform;
-
-  if (sx_ok && sy_ok && ty_ok &&
-      SUCCEEDED(impl_->dcomp_device->CreateScaleTransform(&scale_xform)) &&
-      SUCCEEDED(impl_->dcomp_device->CreateTranslateTransform(&trans_xform)) &&
-      SUCCEEDED(scale_xform->SetCenterX(params.center_x)) &&
-      SUCCEEDED(scale_xform->SetCenterY(params.center_y)) &&
-      SUCCEEDED(scale_xform->SetScaleX(sx_anim.Get())) &&
-      SUCCEEDED(scale_xform->SetScaleY(sy_anim.Get())) &&
-      SUCCEEDED(trans_xform->SetOffsetX(0.0f)) &&
-      SUCCEEDED(trans_xform->SetOffsetY(ty_anim.Get()))) {
-    IDCompositionTransform* xforms[2] = {scale_xform.Get(), trans_xform.Get()};
-    if (SUCCEEDED(impl_->dcomp_device->CreateTransformGroup(xforms, 2, &group_xform)) && group_xform) {
-      target.impl->dcomp_visual->SetTransform(group_xform.Get());
-    } else {
-      target.impl->dcomp_visual->SetTransform(static_cast<IDCompositionTransform*>(nullptr));
-    }
-  } else {
-    target.impl->dcomp_visual->SetTransform(static_cast<IDCompositionTransform*>(nullptr));
-  }
-
+  // Keep 1:1 identity transform so Liquid Glass refracts true world pixels while shader rects animate.
+  target.impl->dcomp_visual->SetTransform(static_cast<IDCompositionTransform*>(nullptr));
   impl_->dcomp_device->Commit();
 }
 
@@ -1318,46 +1445,78 @@ void LiquidGlassD3D11Runtime::play_jelly_close_animation(
     }
   }
 
-  if (!params.scale_enabled || params.duration_sec <= 0.005f) {
-    target.impl->dcomp_visual->SetTransform(static_cast<IDCompositionTransform*>(nullptr));
-    impl_->dcomp_device->Commit();
-    return;
-  }
-
-  constexpr float kCloseStepSec = 0.016f;
-  ComPtr<IDCompositionAnimation> sx_anim;
-  ComPtr<IDCompositionAnimation> sy_anim;
-  ComPtr<IDCompositionAnimation> ty_anim;
-  const bool sx_ok = build_bezier_dcomp_animation(
-      impl_->dcomp_device.Get(), 1.0f, params.target_scale_x,
-      0.36f, 0.02f, 0.24f, 1.0f, params.duration_sec, kCloseStepSec, sx_anim);
-  const bool sy_ok = build_bezier_dcomp_animation(
-      impl_->dcomp_device.Get(), 1.0f, params.target_scale_y,
-      0.36f, 0.02f, 0.24f, 1.0f, params.duration_sec, kCloseStepSec, sy_anim);
-  const bool ty_ok = build_bezier_dcomp_animation(
-      impl_->dcomp_device.Get(), 0.0f, params.target_offset_y_px,
-      0.36f, 0.02f, 0.24f, 1.0f, params.duration_sec, kCloseStepSec, ty_anim);
-
-  ComPtr<IDCompositionScaleTransform> scale_xform;
-  ComPtr<IDCompositionTranslateTransform> trans_xform;
-  ComPtr<IDCompositionTransform> group_xform;
-
-  if (sx_ok && sy_ok && ty_ok &&
-      SUCCEEDED(impl_->dcomp_device->CreateScaleTransform(&scale_xform)) &&
-      SUCCEEDED(impl_->dcomp_device->CreateTranslateTransform(&trans_xform)) &&
-      SUCCEEDED(scale_xform->SetCenterX(params.center_x)) &&
-      SUCCEEDED(scale_xform->SetCenterY(params.center_y)) &&
-      SUCCEEDED(scale_xform->SetScaleX(sx_anim.Get())) &&
-      SUCCEEDED(scale_xform->SetScaleY(sy_anim.Get())) &&
-      SUCCEEDED(trans_xform->SetOffsetX(0.0f)) &&
-      SUCCEEDED(trans_xform->SetOffsetY(ty_anim.Get()))) {
-    IDCompositionTransform* xforms[2] = {scale_xform.Get(), trans_xform.Get()};
-    if (SUCCEEDED(impl_->dcomp_device->CreateTransformGroup(xforms, 2, &group_xform)) && group_xform) {
-      target.impl->dcomp_visual->SetTransform(group_xform.Get());
-    }
-  }
-
+  target.impl->dcomp_visual->SetTransform(static_cast<IDCompositionTransform*>(nullptr));
   impl_->dcomp_device->Commit();
+}
+
+bool LiquidGlassD3D11Runtime::render_roi_pixels_to_target(
+    LiquidGlassSurfaceTarget& target,
+    const uint8_t* src_bgra,
+    int32_t src_w,
+    int32_t src_h,
+    uint32_t src_stride,
+    int32_t roi_l,
+    int32_t roi_t,
+    const LiquidGlassRenderParams& params) noexcept {
+  if (!is_ready() || !impl_->dcomp_device || !target.impl || !target.impl->rtv ||
+      !src_bgra || src_w < 4 || src_h < 4 || src_stride < static_cast<uint32_t>(src_w) * 4u ||
+      params.rects.empty() || params.width < 4 || params.height < 4) {
+    return false;
+  }
+
+  if (!impl_->ensure_roi_textures(target.impl->roi, src_w, src_h, DXGI_FORMAT_B8G8R8A8_UNORM)) {
+    return false;
+  }
+
+  impl_->ctx->UpdateSubresource(
+      target.impl->roi.sharp_tex.Get(),
+      0,
+      nullptr,
+      src_bgra,
+      src_stride,
+      0);
+  target.impl->roi.blur_valid = false;
+
+  target.impl->has_cached_roi = true;
+  target.impl->cached_roi_l = roi_l;
+  target.impl->cached_roi_t = roi_t;
+  target.impl->cached_roi_w = src_w;
+  target.impl->cached_roi_h = src_h;
+
+  if (!impl_->render_glass_pass(target.impl->roi, target.impl->rtv.Get(), params, roi_l, roi_t)) {
+    return false;
+  }
+
+  HRESULT pres_hr = target.impl->swap_chain->Present(0, 0);
+  if (FAILED(pres_hr)) {
+    return false;
+  }
+  return SUCCEEDED(impl_->dcomp_device->Commit());
+}
+
+bool LiquidGlassD3D11Runtime::rerender_cached_roi_to_target(
+    LiquidGlassSurfaceTarget& target,
+    const LiquidGlassRenderParams& params) noexcept {
+  if (!is_ready() || !impl_->dcomp_device || !target.impl || !target.impl->rtv ||
+      !target.impl->has_cached_roi || !target.impl->roi.sharp_srv ||
+      params.rects.empty() || params.width < 4 || params.height < 4) {
+    return false;
+  }
+
+  if (!impl_->render_glass_pass(
+          target.impl->roi,
+          target.impl->rtv.Get(),
+          params,
+          target.impl->cached_roi_l,
+          target.impl->cached_roi_t)) {
+    return false;
+  }
+
+  HRESULT pres_hr = target.impl->swap_chain->Present(0, 0);
+  if (FAILED(pres_hr)) {
+    return false;
+  }
+  return SUCCEEDED(impl_->dcomp_device->Commit());
 }
 
 bool LiquidGlassD3D11Runtime::render_to_target(
@@ -1380,10 +1539,10 @@ bool LiquidGlassD3D11Runtime::render_to_target(
   const int32_t mon_r = mon_l + mon->tex_w;
   const int32_t mon_b = mon_t + mon->tex_h;
 
-  int32_t min_l = params.rects[0].screen_x;
-  int32_t min_t = params.rects[0].screen_y;
-  int32_t max_r = min_l + params.rects[0].width;
-  int32_t max_b = min_t + params.rects[0].height;
+  float min_l = params.rects[0].screen_x;
+  float min_t = params.rects[0].screen_y;
+  float max_r = min_l + params.rects[0].width;
+  float max_b = min_t + params.rects[0].height;
   for (size_t i = 1; i < params.rects.size(); ++i) {
     min_l = (std::min)(min_l, params.rects[i].screen_x);
     min_t = (std::min)(min_t, params.rects[i].screen_y);
@@ -1391,10 +1550,10 @@ bool LiquidGlassD3D11Runtime::render_to_target(
     max_b = (std::max)(max_b, params.rects[i].screen_y + params.rects[i].height);
   }
 
-  const int32_t roi_l = (std::max)(mon_l, min_l - kRoiBlurMarginPx);
-  const int32_t roi_t = (std::max)(mon_t, min_t - kRoiBlurMarginPx);
-  const int32_t roi_r = (std::min)(mon_r, max_r + kRoiBlurMarginPx);
-  const int32_t roi_b = (std::min)(mon_b, max_b + kRoiBlurMarginPx);
+  const int32_t roi_l = (std::max)(mon_l, static_cast<int32_t>(std::floor(min_l)) - kRoiBlurMarginPx);
+  const int32_t roi_t = (std::max)(mon_t, static_cast<int32_t>(std::floor(min_t)) - kRoiBlurMarginPx);
+  const int32_t roi_r = (std::min)(mon_r, static_cast<int32_t>(std::ceil(max_r)) + kRoiBlurMarginPx);
+  const int32_t roi_b = (std::min)(mon_b, static_cast<int32_t>(std::ceil(max_b)) + kRoiBlurMarginPx);
   const int32_t roi_w = roi_r - roi_l;
   const int32_t roi_h = roi_b - roi_t;
   if (roi_w < 4 || roi_h < 4) {
@@ -1414,6 +1573,7 @@ bool LiquidGlassD3D11Runtime::render_to_target(
   box.back = 1;
   impl_->ctx->CopySubresourceRegion(
       target.impl->roi.sharp_tex.Get(), 0, 0, 0, 0, mon->desktop_tex.Get(), 0, &box);
+  target.impl->roi.blur_valid = false;
 
   if (!impl_->render_glass_pass(target.impl->roi, target.impl->rtv.Get(), params, roi_l, roi_t)) {
     return false;
@@ -1447,6 +1607,7 @@ bool LiquidGlassD3D11Runtime::render_offscreen_test(
       src_bgra,
       static_cast<UINT>(src_w) * 4u,
       0);
+  impl_->test_roi.blur_valid = false;
 
   D3D11_TEXTURE2D_DESC dst_desc{};
   dst_desc.Width = static_cast<UINT>(params.width);

@@ -165,6 +165,20 @@ export function MenuBarPane() {
 
         <div className="gg-set-row">
           <div className="gg-set-row-copy">
+            <span className="gg-set-row-title">{t("settings.menubar.trayIcons.title")}</span>
+            <span className="gg-set-row-desc">
+              {t("settings.menubar.trayIcons.desc")}
+            </span>
+          </div>
+          <PillSwitch
+            label={t("settings.menubar.trayIcons.aria")}
+            checked={store.showTrayIcons}
+            onChange={(next) => void store.persistShellPatch({ showTrayIcons: next })}
+          />
+        </div>
+
+        <div className="gg-set-row">
+          <div className="gg-set-row-copy">
             <span className="gg-set-row-title">{t("settings.menubar.spotlight.title")}</span>
             <span className="gg-set-row-desc">
               {t("settings.menubar.spotlight.desc")}

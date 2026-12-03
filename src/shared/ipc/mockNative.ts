@@ -33,9 +33,55 @@ import {
   SystemAppearance,
   SystemStatusSnapshot,
   TrackedWindow,
+  TrayIconAction,
+  TrayIconEntry,
+  TrayIconScreenRect,
   WindowCommandKind,
   WindowTrackerEvent,
 } from "./types";
+
+function svgDataUrl(svg: string): string {
+  return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
+}
+
+const MOCK_TRAY_ICONS: TrayIconEntry[] = [
+  {
+    id: "mock:discord",
+    ownerHwnd: 91001,
+    uid: 1,
+    pid: 24100,
+    tooltip: "Discord",
+    appName: "Discord",
+    exePath: "C:\\Users\\Alex\\AppData\\Local\\Discord\\app-1.0\\Discord.exe",
+    iconDataUrl: svgDataUrl(
+      '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><rect x="1" y="2" width="14" height="12" rx="4" fill="#5865F2"/><circle cx="6" cy="8" r="1.4" fill="#fff"/><circle cx="10" cy="8" r="1.4" fill="#fff"/></svg>'
+    ),
+  },
+  {
+    id: "mock:steam",
+    ownerHwnd: 91002,
+    uid: 1,
+    pid: 24200,
+    tooltip: "Steam",
+    appName: "Steam",
+    exePath: "C:\\Program Files (x86)\\Steam\\steam.exe",
+    iconDataUrl: svgDataUrl(
+      '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><circle cx="8" cy="8" r="7" fill="#1b2838"/><circle cx="10.2" cy="5.8" r="2.2" fill="none" stroke="#fff" stroke-width="1.4"/><circle cx="5.4" cy="10.4" r="1.7" fill="#fff"/><path d="M6.6 9.4l2.4-2.2" stroke="#fff" stroke-width="1.6" stroke-linecap="round"/></svg>'
+    ),
+  },
+  {
+    id: "mock:nvidia",
+    ownerHwnd: 91003,
+    uid: 1,
+    pid: 24300,
+    tooltip: "NVIDIA Settings",
+    appName: "NVIDIA App",
+    exePath: "C:\\Program Files\\NVIDIA Corporation\\NVIDIA App\\CEF\\NVIDIA Overlay.exe",
+    iconDataUrl: svgDataUrl(
+      '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><rect x="1" y="1" width="14" height="14" rx="3" fill="#76B900"/><path d="M3.5 8.5c2-3 6.5-3 8.5 0-2 2.5-6.5 2.5-8.5 0zm3.5 0a1 1 0 102 0 1 1 0 00-2 0z" fill="#fff"/></svg>'
+    ),
+  },
+];
 
 function renderMockWallpaperDataUrl(blurRadius: number): string {
   const safeBlur = Math.max(0, Math.min(48, blurRadius));
@@ -191,6 +237,9 @@ export function createMockNativeBridge(): NativeBridge {
     showDisplay: false,
     showSpotlight: true,
     showControlCenter: true,
+    showTrayIcons: true,
+    collapseTrayIcons: false,
+    hiddenTrayIcons: [],
     statusItemOrder: [...DEFAULT_STATUS_ITEM_ORDER],
     wallpaperId: "golden-gate-sunlit",
     language: "en",
@@ -292,6 +341,8 @@ export function createMockNativeBridge(): NativeBridge {
   const settingsPaneListeners = new Set<(pane: SettingsPaneId) => void>();
   const powerDialogListeners = new Set<(payload: PowerDialogPayload) => void>();
   const gameDockOverlayListeners = new Set<(active: boolean) => void>();
+  const trayIconsListeners = new Set<(generation: number) => void>();
+  let trayGeneration = 1;
 
   let mockWindows: TrackedWindow[] = [
     {
@@ -819,6 +870,16 @@ export function createMockNativeBridge(): NativeBridge {
       return monitorIndex === 1 ? 0.22 : 0.72;
     },
 
+    async sampleMonitorTopLuminanceZones(
+      monitorIndex: number,
+      _stripHeightPx: number,
+      _leftWidthPx?: number,
+      _rightWidthPx?: number
+    ) {
+      const lum = monitorIndex === 1 ? 0.22 : 0.72;
+      return { overall: lum, left: lum, right: lum };
+    },
+
     async querySystemStatus(): Promise<SystemStatusSnapshot> {
       return structuredClone(mockSystemStatus);
     },
@@ -1120,6 +1181,34 @@ export function createMockNativeBridge(): NativeBridge {
 
     async quitGgshell(): Promise<void> {
       // No-op in web sandbox.
+    },
+
+    async enumerateTrayIcons(): Promise<TrayIconEntry[]> {
+      return MOCK_TRAY_ICONS.map((item) => ({ ...item }));
+    },
+
+    async interactTrayIcon(
+      _id: string,
+      _action: TrayIconAction,
+      _screenX: number,
+      _screenY: number,
+      _rect: TrayIconScreenRect
+    ): Promise<void> {
+      // No-op in web sandbox.
+    },
+
+    async refreshTrayIcons(): Promise<void> {
+      trayGeneration += 1;
+      for (const listener of trayIconsListeners) {
+        listener(trayGeneration);
+      }
+    },
+
+    async onTrayIconsChanged(cb: (generation: number) => void): Promise<() => void> {
+      trayIconsListeners.add(cb);
+      return () => {
+        trayIconsListeners.delete(cb);
+      };
     },
   };
 }

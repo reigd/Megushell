@@ -9,6 +9,7 @@ import {
 } from "../shared/ipc/types";
 import { clampUnit, type ResolvedTheme, type ThemePreference } from "./glass.tokens";
 import type { MenuBarAutohideMode } from "./menubar.tokens";
+import { normalizeHiddenTrayIcons } from "../menubar/trayFilter";
 
 export function normalizeAppLanguage(raw?: unknown): AppLanguage {
   if (raw === "uk" || raw === "ru" || raw === "en") return raw;
@@ -59,6 +60,9 @@ export interface AppearanceState {
   showDisplay: boolean;
   showSpotlight: boolean;
   showControlCenter: boolean;
+  showTrayIcons: boolean;
+  collapseTrayIcons: boolean;
+  hiddenTrayIcons: string[];
   statusItemOrder: MovableStatusItemId[];
   wallpaperId: string;
   language: AppLanguage;
@@ -91,6 +95,9 @@ export interface AppearanceState {
   setShowDisplay: (enabled: boolean) => void;
   setShowSpotlight: (enabled: boolean) => void;
   setShowControlCenter: (enabled: boolean) => void;
+  setShowTrayIcons: (enabled: boolean) => void;
+  setCollapseTrayIcons: (enabled: boolean) => void;
+  setHiddenTrayIcons: (keys: string[]) => void;
   setStatusItemOrder: (order: MovableStatusItemId[]) => void;
   setWallpaperId: (id: string) => void;
   setLanguage: (language: AppLanguage) => void;
@@ -135,6 +142,9 @@ function extractShellSettings(s: AppearanceState): ShellSettings {
     showDisplay: s.showDisplay,
     showSpotlight: s.showSpotlight,
     showControlCenter: s.showControlCenter,
+    showTrayIcons: s.showTrayIcons,
+    collapseTrayIcons: s.collapseTrayIcons,
+    hiddenTrayIcons: normalizeHiddenTrayIcons(s.hiddenTrayIcons),
     statusItemOrder: normalizeStatusOrder(s.statusItemOrder),
     wallpaperId: s.wallpaperId,
     language: normalizeAppLanguage(s.language),
@@ -168,6 +178,9 @@ export const useAppearanceStore = create<AppearanceState>((set, get) => ({
   showDisplay: false,
   showSpotlight: true,
   showControlCenter: true,
+  showTrayIcons: true,
+  collapseTrayIcons: false,
+  hiddenTrayIcons: [],
   statusItemOrder: [...DEFAULT_STATUS_ITEM_ORDER],
   wallpaperId: "golden-gate-sunlit",
   language: DEFAULT_APP_LANGUAGE,
@@ -200,6 +213,10 @@ export const useAppearanceStore = create<AppearanceState>((set, get) => ({
   setShowDisplay: (showDisplay) => set({ showDisplay }),
   setShowSpotlight: (showSpotlight) => set({ showSpotlight }),
   setShowControlCenter: (showControlCenter) => set({ showControlCenter }),
+  setShowTrayIcons: (showTrayIcons) => set({ showTrayIcons }),
+  setCollapseTrayIcons: (collapseTrayIcons) => set({ collapseTrayIcons }),
+  setHiddenTrayIcons: (hiddenTrayIcons) =>
+    set({ hiddenTrayIcons: normalizeHiddenTrayIcons(hiddenTrayIcons) }),
   setStatusItemOrder: (statusItemOrder) => set({ statusItemOrder: normalizeStatusOrder(statusItemOrder) }),
   setWallpaperId: (wallpaperId) => set({ wallpaperId }),
   setLanguage: (language) => set({ language: normalizeAppLanguage(language) }),
@@ -233,6 +250,9 @@ export const useAppearanceStore = create<AppearanceState>((set, get) => ({
       showDisplay: settings.showDisplay ?? false,
       showSpotlight: settings.showSpotlight ?? true,
       showControlCenter: settings.showControlCenter ?? true,
+      showTrayIcons: settings.showTrayIcons ?? true,
+      collapseTrayIcons: settings.collapseTrayIcons ?? false,
+      hiddenTrayIcons: normalizeHiddenTrayIcons(settings.hiddenTrayIcons),
       statusItemOrder: normalizeStatusOrder(settings.statusItemOrder),
       wallpaperId: settings.wallpaperId || prev.wallpaperId,
       language: normalizeAppLanguage(settings.language ?? prev.language),
@@ -243,6 +263,7 @@ export const useAppearanceStore = create<AppearanceState>((set, get) => ({
     const nextDto: ShellSettings = {
       ...extractShellSettings(prev),
       ...patch,
+      hiddenTrayIcons: normalizeHiddenTrayIcons(patch.hiddenTrayIcons ?? prev.hiddenTrayIcons),
       statusItemOrder: normalizeStatusOrder(patch.statusItemOrder ?? prev.statusItemOrder),
       language: normalizeAppLanguage(patch.language ?? prev.language),
     };
@@ -270,6 +291,9 @@ export const useAppearanceStore = create<AppearanceState>((set, get) => ({
       showDisplay: nextDto.showDisplay ?? false,
       showSpotlight: nextDto.showSpotlight ?? true,
       showControlCenter: nextDto.showControlCenter ?? true,
+      showTrayIcons: nextDto.showTrayIcons ?? true,
+      collapseTrayIcons: nextDto.collapseTrayIcons ?? false,
+      hiddenTrayIcons: nextDto.hiddenTrayIcons,
       statusItemOrder: nextDto.statusItemOrder,
       wallpaperId: nextDto.wallpaperId,
       language: nextDto.language,
@@ -321,6 +345,9 @@ export const useAppearanceStore = create<AppearanceState>((set, get) => ({
         showDisplay: shell.showDisplay ?? false,
         showSpotlight: shell.showSpotlight ?? true,
         showControlCenter: shell.showControlCenter ?? true,
+        showTrayIcons: shell.showTrayIcons ?? true,
+        collapseTrayIcons: shell.collapseTrayIcons ?? false,
+        hiddenTrayIcons: normalizeHiddenTrayIcons(shell.hiddenTrayIcons),
         statusItemOrder: normalizeStatusOrder(shell.statusItemOrder),
         wallpaperId: shell.wallpaperId || "golden-gate-sunlit",
         language: normalizeAppLanguage(shell.language),

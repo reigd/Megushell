@@ -40,6 +40,7 @@ describe("CustomizationPane & Settings tab", () => {
       showMenuBarBackground: false,
       useCustomMenuBarLogo: false,
       showMenuBarHoverPill: false,
+      collapseTrayIcons: false,
       reduceMotion: true,
       language: "en",
     });
@@ -287,5 +288,104 @@ describe("CustomizationPane & Settings tab", () => {
     );
 
     expect(container.querySelector('[role="menubar"]')?.className).toContain("has-hover-pill");
+  });
+
+  it("renders 'System tray drawer' with Apple on left, GGShell logo on right, persists collapseTrayIcons, and switches MenuBarStrip between inline tray icons and Apple-style tray drawer button", async () => {
+    render(<CustomizationPane />);
+
+    expect(screen.getByText("System tray drawer")).toBeTruthy();
+    const sw = screen.getByTestId("customization-menubar-tray-drawer-switch");
+    const appleLogo = screen.getByTestId("menubar-tray-drawer-apple-logo");
+    const appLogo = screen.getByTestId("menubar-tray-drawer-app-logo");
+
+    expect(sw.getAttribute("aria-label")).toBe("System tray drawer");
+    expect(sw.getAttribute("aria-checked")).toBe("false");
+    expect(appleLogo.className).toContain("is-active");
+    expect(appLogo.className).not.toContain("is-active");
+
+    fireEvent.click(sw);
+
+    await waitFor(async () => {
+      expect(sw.getAttribute("aria-checked")).toBe("true");
+      expect(appleLogo.className).not.toContain("is-active");
+      expect(appLogo.className).toContain("is-active");
+      const saved = await getNativeBridge().getShellSettings();
+      expect(saved.collapseTrayIcons).toBe(true);
+    });
+
+    const baseSettings = useAppearanceStore.getState().toShellSettingsDto();
+    const status = {
+      hasBattery: true,
+      onAcPower: true,
+      isCharging: true,
+      batteryPercent: 87,
+      batterySecondsRemaining: 14700,
+      networkKind: "wifi" as const,
+      wifiSignal: 88,
+      networkName: "Studio-5G",
+      ipv4: "192.168.1.42",
+      volumeLevel: 0.64,
+      volumeMuted: false,
+      audioDevices: [],
+      username: "Alex",
+      osPrefers24h: false,
+      inputSourceCode: "RU",
+    };
+    const menus = buildMenuBarMenus({
+      frontWindow: null,
+      allWindows: [],
+      recentItems: [],
+      status,
+      themePreference: "light",
+    });
+    const trayIcons = [
+      {
+        id: "tray:discord",
+        ownerHwnd: 101,
+        uid: 1,
+        pid: 5001,
+        tooltip: "Discord",
+        appName: "Discord",
+        exePath: "C:\\Apps\\Discord.exe",
+        iconDataUrl: "data:image/png;base64,AAAA",
+      },
+    ];
+
+    const { container, rerender } = render(
+      <MenuBarStrip
+        menus={menus}
+        settings={{ ...baseSettings, showTrayIcons: true, collapseTrayIcons: false }}
+        theme="light"
+        wallpaperTopLuminance={0.72}
+        status={status}
+        now={new Date(2026, 11, 3, 2, 23)}
+        activeTrigger={null}
+        trayIcons={trayIcons}
+        onTriggerClick={vi.fn()}
+      />,
+    );
+
+    expect(container.querySelector(".gg-mb-tray-group")).toBeTruthy();
+    expect(container.querySelector('[data-trigger-key="tray-drawer"]')).toBeNull();
+
+    rerender(
+      <MenuBarStrip
+        menus={menus}
+        settings={{ ...baseSettings, showTrayIcons: true, collapseTrayIcons: true }}
+        theme="light"
+        wallpaperTopLuminance={0.72}
+        status={status}
+        now={new Date(2026, 11, 3, 2, 23)}
+        activeTrigger={null}
+        trayIcons={trayIcons}
+        onTriggerClick={vi.fn()}
+      />,
+    );
+
+    expect(container.querySelector(".gg-mb-tray-group")).toBeNull();
+    const drawerBtn = container.querySelector('[data-trigger-key="tray-drawer"]') as HTMLElement;
+    const inputBtn = container.querySelector('[data-trigger-key="input-source"]') as HTMLElement;
+    expect(drawerBtn).toBeTruthy();
+    expect(drawerBtn.nextElementSibling).toBe(inputBtn);
   });
 });

@@ -15,6 +15,7 @@ import {
   formatShortcutGlyphs,
   resolveAdaptiveMenuBarTone,
   resolveMenuBarAppearance,
+  resolveMenuBarZoneTones,
 } from "./menubar.tokens";
 import {
   buildJellyCloseTransition,
@@ -206,6 +207,69 @@ describe("menubar.tokens & motion.tokens", () => {
     expect(brightDay.inkMode).toBe("dark-ink");
     expect(darkNight.inkMode).toBe("light-ink");
     expect(opaqueBgLight.inkMode).toBe("dark-ink");
+  });
+
+  it("applies hysteresis and supports unified vs split left/right menu bar zone tones", () => {
+    const holdDark = resolveMenuBarAppearance({
+      wallpaperTopLuminance: 0.49,
+      showBackground: false,
+      theme: "dark",
+      previousInkMode: "dark-ink",
+    });
+    expect(holdDark.tone.inkMode).toBe("dark-ink");
+
+    const switchToLight = resolveMenuBarAppearance({
+      wallpaperTopLuminance: 0.46,
+      showBackground: false,
+      theme: "dark",
+      previousInkMode: "dark-ink",
+    });
+    expect(switchToLight.tone.inkMode).toBe("light-ink");
+
+    const holdLight = resolveMenuBarAppearance({
+      wallpaperTopLuminance: 0.55,
+      showBackground: false,
+      theme: "light",
+      previousInkMode: "light-ink",
+    });
+    expect(holdLight.tone.inkMode).toBe("light-ink");
+
+    const switchToDark = resolveMenuBarAppearance({
+      wallpaperTopLuminance: 0.56,
+      showBackground: false,
+      theme: "light",
+      previousInkMode: "light-ink",
+    });
+    expect(switchToDark.tone.inkMode).toBe("dark-ink");
+
+    const unified = resolveMenuBarZoneTones({
+      overallLuminance: 0.52,
+      leftLuminance: 0.48,
+      rightLuminance: 0.58,
+      showBackground: false,
+      theme: "dark",
+    });
+    expect(unified.leftTone.inkMode).toBe(unified.rightTone.inkMode);
+
+    const split = resolveMenuBarZoneTones({
+      overallLuminance: 0.52,
+      leftLuminance: 0.08,
+      rightLuminance: 0.95,
+      showBackground: false,
+      theme: "dark",
+    });
+    expect(split.leftTone.inkMode).toBe("light-ink");
+    expect(split.rightTone.inkMode).toBe("dark-ink");
+
+    const bgUnified = resolveMenuBarZoneTones({
+      overallLuminance: 0.52,
+      leftLuminance: 0.08,
+      rightLuminance: 0.95,
+      showBackground: true,
+      theme: "dark",
+    });
+    expect(bgUnified.leftTone.inkMode).toBe("light-ink");
+    expect(bgUnified.rightTone.inkMode).toBe("light-ink");
   });
 
   it("renders a completely transparent menu bar by default and applies Liquid Glass when background is enabled", () => {

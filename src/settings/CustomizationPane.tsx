@@ -118,6 +118,42 @@ export function CustomizationPane() {
             </span>
           </div>
         </div>
+
+        <div className="gg-set-row">
+          <div className="gg-set-row-copy">
+            <span className="gg-set-row-title">{t("settings.customization.menubarTrayDrawer.title")}</span>
+            <span className="gg-set-row-desc">
+              {t("settings.customization.menubarTrayDrawer.desc")}
+            </span>
+          </div>
+
+          <div className="gg-branded-switch-wrap">
+            <span
+              className={`gg-branded-switch-side ${!store.collapseTrayIcons ? "is-active" : ""}`.trim()}
+              data-testid="menubar-tray-drawer-apple-logo"
+              title={t("settings.customization.menubarTrayDrawer.appleTitle")}
+              aria-hidden="true"
+            >
+              <AppleLogoSlot size={16} />
+            </span>
+
+            <PillSwitch
+              label={t("settings.customization.menubarTrayDrawer.title")}
+              testId="customization-menubar-tray-drawer-switch"
+              checked={store.collapseTrayIcons}
+              onChange={(next) => void store.persistShellPatch({ collapseTrayIcons: next })}
+            />
+
+            <span
+              className={`gg-branded-switch-side ${store.collapseTrayIcons ? "is-active" : ""}`.trim()}
+              data-testid="menubar-tray-drawer-app-logo"
+              title={t("settings.customization.menubarTrayDrawer.ggshellTitle")}
+              aria-hidden="true"
+            >
+              <GgshellAppLogoIcon size={18} />
+            </span>
+          </div>
+        </div>
       </div>
     </div>
   );

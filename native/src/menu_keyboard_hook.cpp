@@ -270,17 +270,20 @@ LRESULT CALLBACK ll_mouse_proc(int nCode, WPARAM wParam, LPARAM lParam) {
           wParam == WM_LBUTTONUP ||
           wParam == WM_RBUTTONUP ||
           wParam == WM_MBUTTONUP;
+      const bool is_wheel = (wParam == WM_MOUSEWHEEL || wParam == WM_MOUSEHWHEEL);
       const bool is_nav =
           wParam == WM_MOUSEMOVE ||
           is_down ||
           is_up ||
-          wParam == WM_MOUSEWHEEL ||
-          wParam == WM_MOUSEHWHEEL;
+          is_wheel;
+
+      if (is_wheel) {
+        gg::notify_backdrop_scroll_activity();
+      } else if (wParam == WM_MOUSEMOVE || is_down) {
+        gg::notify_backdrop_scene_activity();
+      }
 
       if (is_nav && r.passthrough_wanted.load(std::memory_order_acquire)) {
-        if (wParam == WM_MOUSEMOVE || wParam == WM_MOUSEWHEEL || wParam == WM_MOUSEHWHEEL || is_down) {
-          gg::notify_backdrop_scene_activity();
-        }
         const bool any_held =
             (((GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0) ||
              ((GetAsyncKeyState(VK_RBUTTON) & 0x8000) != 0) ||

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { AppWindow, Globe, LayoutPanelTop, SlidersHorizontal, Sparkles } from "lucide-react";
+import { AppWindow, Globe, Layers, LayoutPanelTop, SlidersHorizontal, Sparkles } from "lucide-react";
 import { resolveEffectiveTheme, useAppearanceStore } from "../design/appearanceStore";
 import { useI18n, type MessageKey } from "../shared/i18n";
 import { getNativeBridge } from "../shared/ipc/bridge";
@@ -12,11 +12,13 @@ import { CustomizationPane } from "./CustomizationPane";
 import { DesktopDockPane } from "./DesktopDockPane";
 import { LanguagePane } from "./LanguagePane";
 import { MenuBarPane } from "./MenuBarPane";
+import { TrayPane } from "./TrayPane";
 
 const NAV_ITEMS: Array<{ id: SettingsPaneId; labelKey: MessageKey }> = [
   { id: "appearance", labelKey: "settings.nav.appearance" },
   { id: "dock", labelKey: "settings.nav.dock" },
   { id: "menubar", labelKey: "settings.nav.menubar" },
+  { id: "tray", labelKey: "settings.nav.tray" },
   { id: "customization", labelKey: "settings.nav.customization" },
   { id: "language", labelKey: "settings.nav.language" },
 ];
@@ -51,6 +53,13 @@ function SidebarSquircleIcon({ id }: { id: SettingsPaneId }) {
     return (
       <span className="gg-set-squircle is-menubar" aria-hidden="true">
         <LayoutPanelTop size={14} strokeWidth={2.1} />
+      </span>
+    );
+  }
+  if (id === "tray") {
+    return (
+      <span className="gg-set-squircle is-tray" aria-hidden="true">
+        <Layers size={14} strokeWidth={2.1} />
       </span>
     );
   }
@@ -94,6 +103,8 @@ export function SettingsShellView({
       />
     ) : pane === "menubar" ? (
       <MenuBarPane />
+    ) : pane === "tray" ? (
+      <TrayPane />
     ) : pane === "language" ? (
       <LanguagePane />
     ) : (
@@ -200,6 +211,7 @@ function parseInitialPane(): SettingsPaneId {
   if (
     raw === "dock" ||
     raw === "menubar" ||
+    raw === "tray" ||
     raw === "customization" ||
     raw === "language" ||
     raw === "appearance"

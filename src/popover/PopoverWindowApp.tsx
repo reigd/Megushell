@@ -24,6 +24,8 @@ import type {
   ShellPopoverPayload,
   SystemActionKind,
   SystemStatusSnapshot,
+  TrayIconAction,
+  TrayIconEntry,
 } from "../shared/ipc/types";
 
 const FALLBACK_STATUS: SystemStatusSnapshot = {
@@ -53,14 +55,7 @@ const FALLBACK_STATUS: SystemStatusSnapshot = {
   nearbyShareMode: 0,
 };
 
-const isFloatingGlassPopover = (kind?: ShellPopoverKind | null): boolean =>
-  kind === "control-center" ||
-  kind === "calendar" ||
-  kind === "spotlight" ||
-  kind === "network" ||
-  kind === "sound" ||
-  kind === "input-source" ||
-  kind === "menubar-menu";
+const isFloatingGlassPopover = (kind?: ShellPopoverKind | null): boolean => Boolean(kind);
 
 function computeMenuPanelAnchorMetrics(payload: ShellPopoverPayload) {
   const allMenus = (payload.menuSnapshot as TopMenuDefinition[] | undefined) ?? [];
@@ -91,10 +86,29 @@ function computeMenuPanelAnchorMetrics(payload: ShellPopoverPayload) {
   };
 }
 
+function computeDockOriginNorm(dockPayload: DockContextMenuPayload) {
+  return {
+    originXNorm:
+      dockPayload.position === "left" ? 0 : dockPayload.position === "right" ? 1 : 0.5,
+    originYNorm: dockPayload.position === "bottom" ? 1 : 0.5,
+    dpr: dockPayload._hostRect?.scale || window.devicePixelRatio || 1,
+  };
+}
+
 function computePopoverOpenAnimSpec(
   shellPayload: ShellPopoverPayload | null,
+  dockPayload: DockContextMenuPayload | null,
   reduceMotion: boolean
 ): PopoverOpenAnimSpec | undefined {
+  if (dockPayload) {
+    const { originXNorm, originYNorm, dpr } = computeDockOriginNorm(dockPayload);
+    return resolveJellyNativeOpenAnim("menu", {
+      originXNorm,
+      originYNorm,
+      dpr,
+      reduceMotion,
+    });
+  }
   if (!shellPayload || !isFloatingGlassPopover(shellPayload.kind)) {
     return undefined;
   }
@@ -118,8 +132,18 @@ function computePopoverOpenAnimSpec(
 
 function computePopoverCloseAnimSpec(
   shellPayload: ShellPopoverPayload | null,
+  dockPayload: DockContextMenuPayload | null,
   reduceMotion: boolean
 ): PopoverCloseAnimSpec | undefined {
+  if (dockPayload) {
+    const { originXNorm, originYNorm, dpr } = computeDockOriginNorm(dockPayload);
+    return resolveJellyNativeCloseAnim("menu", {
+      originXNorm,
+      originYNorm,
+      dpr,
+      reduceMotion,
+    });
+  }
   if (!shellPayload || !isFloatingGlassPopover(shellPayload.kind)) {
     return undefined;
   }
@@ -149,6 +173,7 @@ export function PopoverWindowApp() {
   const [shellPayload, setShellPayload] = useState<ShellPopoverPayload | null>(null);
   const [altHeld, setAltHeld] = useState(false);
   const [liveStatus, setLiveStatus] = useState<SystemStatusSnapshot>(FALLBACK_STATUS);
+  const [liveTrayIcons, setLiveTrayIcons] = useState<TrayIconEntry[]>([]);
   const [revealedSeq, setRevealedSeq] = useState<number | null>(null);
   const [isClosing, setIsClosing] = useState(false);
 
@@ -158,6 +183,7 @@ export function PopoverWindowApp() {
   const lastBlurRectsSigRef = useRef<string>("");
   const ccCssRectsRef = useRef<FloatingGlassTileRect[]>([]);
   const revealedSeqRef = useRef<number | null>(null);
+  const nativeRevealedSeqRef = useRef<number | null>(null);
   const isClosingRef = useRef<boolean>(false);
   const closingSeqRef = useRef<number | null>(null);
   const closeTimerRef = useRef<number | null>(null);
@@ -182,10 +208,14 @@ export function PopoverWindowApp() {
     [bridge]
   );
 
-  const syncControlCenterBlurAndRects = useCallback(
-    (cssRects: FloatingGlassTileRect[], payload: ShellPopoverPayload | null): Promise<void> => {
+  const syncPopoverBlurAndRects = useCallback(
+    (
+      cssRects: FloatingGlassTileRect[],
+      hostRect: ShellPopoverPayload["_hostRect"] | DockContextMenuPayload["_hostRect"] | undefined,
+      active: boolean
+    ): Promise<void> => {
       if (!bridge.isNative) return Promise.resolve();
-      if (!payload || !isFloatingGlassPopover(payload.kind)) {
+      if (!active) {
         if (lastBlurRectsSigRef.current !== "disabled") {
           lastBlurRectsSigRef.current = "disabled";
           return bridge
@@ -200,9 +230,9 @@ export function PopoverWindowApp() {
         return Promise.resolve();
       }
 
-      const dpr = payload._hostRect?.scale || window.devicePixelRatio || 1;
-      const hostLeft = payload._hostRect?.left ?? 0;
-      const hostTop = payload._hostRect?.top ?? 0;
+      const dpr = hostRect?.scale || window.devicePixelRatio || 1;
+      const hostLeft = hostRect?.left ?? 0;
+      const hostTop = hostRect?.top ?? 0;
       const localRects: RegionRect[] = cssRects.map((r) => ({
         x: Math.max(0, Math.floor(r.left * dpr)),
         y: Math.max(0, Math.floor(r.top * dpr)),
@@ -256,9 +286,13 @@ export function PopoverWindowApp() {
       if (seq !== null && revealedSeqRef.current !== seq) {
         return;
       }
-      void syncControlCenterBlurAndRects(rects, shellPayloadRef.current);
+      const curShell = shellPayloadRef.current;
+      const curDock = dockPayloadRef.current;
+      const active = Boolean(curDock) || Boolean(curShell && isFloatingGlassPopover(curShell.kind));
+      const hostRect = curDock?._hostRect ?? curShell?._hostRect;
+      void syncPopoverBlurAndRects(rects, hostRect, active);
     },
-    [syncControlCenterBlurAndRects]
+    [syncPopoverBlurAndRects]
   );
 
   const dismiss = useCallback(() => {
@@ -282,7 +316,7 @@ export function PopoverWindowApp() {
     setIsClosing(true);
     pushClickThroughRects([]);
 
-    const closeAnim = computePopoverCloseAnimSpec(curShell, reduceMotion);
+    const closeAnim = computePopoverCloseAnimSpec(curShell, curDock, reduceMotion);
     void bridge.beginCloseShellPopover(seq ?? undefined, closeAnim).catch(() => {});
 
     const isMenu = Boolean(curDock) || curShell?.kind === "menubar-menu";
@@ -300,6 +334,8 @@ export function PopoverWindowApp() {
       }
       isClosingRef.current = false;
       closingSeqRef.current = null;
+      revealedSeqRef.current = null;
+      nativeRevealedSeqRef.current = null;
       setIsClosing(false);
       setRevealedSeq(null);
       setDockPayload(null);
@@ -330,6 +366,8 @@ export function PopoverWindowApp() {
       }
       isClosingRef.current = false;
       closingSeqRef.current = null;
+      revealedSeqRef.current = null;
+      nativeRevealedSeqRef.current = null;
       setIsClosing(false);
       setRevealedSeq(null);
     };
@@ -341,6 +379,7 @@ export function PopoverWindowApp() {
         openedAtRef.current = performance.now();
         lastRectSigRef.current = "";
         lastBlurRectsSigRef.current = "";
+        ccCssRectsRef.current = [];
         setShellPayload(null);
         setDockPayload(next);
       })
@@ -356,6 +395,7 @@ export function PopoverWindowApp() {
         openedAtRef.current = performance.now();
         lastRectSigRef.current = "";
         lastBlurRectsSigRef.current = "";
+        ccCssRectsRef.current = [];
         setDockPayload(null);
         setShellPayload(next);
         setAltHeld(Boolean(next.altHeld));
@@ -497,23 +537,53 @@ export function PopoverWindowApp() {
     }
   }, [dockPayload, shellPayload]);
 
-  // Keep native multi-rect backdrop blur synced with floating glass popovers (Control Center / Calendar)
   useEffect(() => {
-    if (!shellPayload || !isFloatingGlassPopover(shellPayload.kind)) {
+    setLiveTrayIcons(shellPayload?.trayIcons ?? []);
+    if (shellPayload?.kind !== "tray-drawer") return;
+    let alive = true;
+    let unlisten: (() => void) | null = null;
+    void bridge
+      .onTrayIconsChanged(() => {
+        if (!alive) return;
+        void bridge
+          .enumerateTrayIcons()
+          .then((icons) => {
+            if (alive) setLiveTrayIcons(icons);
+          })
+          .catch(() => {});
+      })
+      .then((fn) => {
+        if (!alive) fn();
+        else unlisten = fn;
+      });
+    return () => {
+      alive = false;
+      if (unlisten) unlisten();
+    };
+  }, [bridge, shellPayload?.kind, shellPayload?.trayIcons]);
+
+  // Keep native multi-rect backdrop blur synced with floating glass popovers and Dock context menus
+  useEffect(() => {
+    const active = Boolean(dockPayload) || Boolean(shellPayload && isFloatingGlassPopover(shellPayload.kind));
+    if (!active) {
       ccCssRectsRef.current = [];
-      void syncControlCenterBlurAndRects([], null);
+      void syncPopoverBlurAndRects([], undefined, false);
       return;
     }
-    const seq = shellPayload._revealSeq ?? null;
+    const seq = dockPayload?._revealSeq ?? shellPayload?._revealSeq ?? null;
     if (seq !== null && revealedSeqRef.current !== seq) {
       return;
     }
     if (ccCssRectsRef.current.length > 0) {
-      void syncControlCenterBlurAndRects(ccCssRectsRef.current, shellPayload);
+      void syncPopoverBlurAndRects(
+        ccCssRectsRef.current,
+        dockPayload?._hostRect ?? shellPayload?._hostRect,
+        true
+      );
     }
-  }, [shellPayload, syncControlCenterBlurAndRects]);
+  }, [dockPayload, shellPayload, syncPopoverBlurAndRects]);
 
-  // Reveal cloaked popover HWND after React commits + WebView2 prepares the first frame
+  // Stage 1: While cloaked, wait for layout rects, sync native backdrop blur, then arm React openReady
   useEffect(() => {
     if (
       !bridge.isNative ||
@@ -524,28 +594,83 @@ export function PopoverWindowApp() {
       return;
     }
     let alive = true;
-    const openAnim = computePopoverOpenAnimSpec(shellPayload, store.reduceMotion);
-    const triggerReveal = () => {
-      if (!alive) return;
+    let rafId = 0;
+    let layoutWaitCount = 0;
+    const armReactOpen = () => {
+      if (!alive || isClosingRef.current || activeRevealSeqRef.current !== activeRevealSeq) return;
       revealedSeqRef.current = activeRevealSeq;
-      void bridge.revealPopoverWindow(activeRevealSeq, openAnim).catch(() => {});
       setRevealedSeq(activeRevealSeq);
     };
-    const raf1 = window.requestAnimationFrame(() => {
-      if (!alive) return;
-      if (isFloatingGlassPopover(shellPayload?.kind) && ccCssRectsRef.current.length > 0) {
-        void syncControlCenterBlurAndRects(ccCssRectsRef.current, shellPayload).finally(
-          triggerReveal
-        );
-      } else {
-        triggerReveal();
+    const trySyncThenArm = () => {
+      if (!alive || isClosingRef.current || activeRevealSeqRef.current !== activeRevealSeq) return;
+      const active = Boolean(dockPayload) || isFloatingGlassPopover(shellPayload?.kind);
+      if (active && ccCssRectsRef.current.length === 0 && layoutWaitCount < 2) {
+        layoutWaitCount += 1;
+        rafId = window.requestAnimationFrame(trySyncThenArm);
+        return;
       }
+      if (active && ccCssRectsRef.current.length > 0) {
+        void syncPopoverBlurAndRects(
+          ccCssRectsRef.current,
+          dockPayload?._hostRect ?? shellPayload?._hostRect,
+          true
+        ).finally(armReactOpen);
+      } else {
+        armReactOpen();
+      }
+    };
+    rafId = window.requestAnimationFrame(trySyncThenArm);
+    return () => {
+      alive = false;
+      window.cancelAnimationFrame(rafId);
+    };
+  }, [
+    activeRevealSeq,
+    bridge,
+    dockPayload,
+    isClosing,
+    shellPayload,
+    syncPopoverBlurAndRects,
+  ]);
+
+  // Stage 2: After React commits openReady = true, wait two frames so motion/react starts
+  // and WebView2 prepares its first visible frame before uncloaking + starting DComp animation.
+  useEffect(() => {
+    if (
+      !bridge.isNative ||
+      isClosing ||
+      activeRevealSeq === null ||
+      revealedSeq !== activeRevealSeq ||
+      nativeRevealedSeqRef.current === activeRevealSeq
+    ) {
+      return;
+    }
+    let alive = true;
+    let raf1 = 0;
+    let raf2 = 0;
+    const openAnim = computePopoverOpenAnimSpec(shellPayload, dockPayload, store.reduceMotion);
+    raf1 = window.requestAnimationFrame(() => {
+      if (!alive || isClosingRef.current || activeRevealSeqRef.current !== activeRevealSeq) return;
+      raf2 = window.requestAnimationFrame(() => {
+        if (!alive || isClosingRef.current || activeRevealSeqRef.current !== activeRevealSeq) return;
+        nativeRevealedSeqRef.current = activeRevealSeq;
+        void bridge.revealPopoverWindow(activeRevealSeq, openAnim).catch(() => {});
+      });
     });
     return () => {
       alive = false;
       window.cancelAnimationFrame(raf1);
+      window.cancelAnimationFrame(raf2);
     };
-  }, [activeRevealSeq, bridge, isClosing, shellPayload, store.reduceMotion, syncControlCenterBlurAndRects]);
+  }, [
+    activeRevealSeq,
+    bridge,
+    dockPayload,
+    isClosing,
+    revealedSeq,
+    shellPayload,
+    store.reduceMotion,
+  ]);
 
   useEffect(() => {
     return () => {
@@ -619,12 +744,15 @@ export function PopoverWindowApp() {
       const nextMenu = menus[nextIdx];
       if (!nextMenu) return;
 
+      const { _revealSeq: _ignoredSeq, _hostRect: _ignoredHostRect, ...restPayload } = shellPayload;
       const nextPayload: ShellPopoverPayload = {
-        ...shellPayload,
+        ...restPayload,
         menuKey: nextMenu.key as TopMenuKey,
         showHelpSearch: false,
       };
-      setShellPayload(nextPayload);
+      if (!bridge.isNative) {
+        setShellPayload(nextPayload);
+      }
       void bridge.openShellPopover(nextPayload);
       void bridge.setMenuInteractionWatch(true, false);
     },
@@ -642,14 +770,7 @@ export function PopoverWindowApp() {
     const reportDockPanelRects = (
       cssRects: Array<{ left: number; top: number; width: number; height: number; radius: number }>
     ) => {
-      const nativeRects: RegionRect[] = cssRects.map((r) => ({
-        x: Math.max(0, Math.floor(r.left * dpr)),
-        y: Math.max(0, Math.floor(r.top * dpr)),
-        width: Math.ceil(r.width * dpr),
-        height: Math.ceil(r.height * dpr),
-        radius: Math.round(r.radius * dpr),
-      }));
-      pushClickThroughRects(nativeRects);
+      handleCcFloatingRects(cssRects);
     };
 
     if (dockPayload.position === "bottom") {
@@ -694,6 +815,7 @@ export function PopoverWindowApp() {
               openReady={!bridge.isNative || revealedSeq === activeRevealSeq}
               closing={isClosing}
               backdrop={dockPayload._backdrop ?? null}
+              glassBackdropMode={bridge.isNative ? "native-transparent" : "dom-refraction"}
               positionMode="fixed"
               flipped={shouldFlip}
               onPanelRectsChange={reportDockPanelRects}
@@ -733,6 +855,7 @@ export function PopoverWindowApp() {
           openReady={!bridge.isNative || revealedSeq === activeRevealSeq}
           closing={isClosing}
           backdrop={dockPayload._backdrop ?? null}
+          glassBackdropMode={bridge.isNative ? "native-transparent" : "dom-refraction"}
           positionMode="fixed"
           flipped={shouldFlipSide}
           onPanelRectsChange={reportDockPanelRects}
@@ -867,6 +990,8 @@ export function PopoverWindowApp() {
             status={liveStatus}
             settings={store.toShellSettingsDto()}
             overflowItems={shellPayload.overflowItems}
+            overflowTrayIcons={shellPayload.overflowTrayIcons}
+            trayIcons={liveTrayIcons}
             trackedWindows={shellPayload.trackedWindows}
             recentItems={shellPayload.recentItems}
             menus={(shellPayload.menuSnapshot as TopMenuDefinition[] | undefined) ?? []}
@@ -933,13 +1058,41 @@ export function PopoverWindowApp() {
                 spotlight: "spotlight",
               };
               const nextKind = kindMap[id];
+              const { _revealSeq: _ignoredSeq, _hostRect: _ignoredHostRect, ...restPayload } =
+                shellPayload;
               const nextPayload: ShellPopoverPayload = {
-                ...shellPayload,
+                ...restPayload,
                 kind: nextKind,
               };
-              setShellPayload(nextPayload);
+              if (!bridge.isNative) {
+                setShellPayload(nextPayload);
+              }
               void bridge.openShellPopover(nextPayload);
               void bridge.setMenuInteractionWatch(true, nextKind === "spotlight");
+            }}
+            onTrayIconInteract={(
+              icon: TrayIconEntry,
+              action: TrayIconAction,
+              buttonEl: HTMLButtonElement,
+              clientX: number,
+              clientY: number
+            ) => {
+              const hostLeft = shellPayload._hostRect?.left ?? 0;
+              const hostTop = shellPayload._hostRect?.top ?? 0;
+              const r = buttonEl.getBoundingClientRect();
+              const screenX = Math.round(hostLeft + clientX * dpr);
+              const screenY = Math.round(hostTop + clientY * dpr);
+              const rect = {
+                left: Math.round(hostLeft + r.left * dpr),
+                top: Math.round(hostTop + r.top * dpr),
+                right: Math.round(hostLeft + r.right * dpr),
+                bottom: Math.round(hostTop + r.bottom * dpr),
+              };
+              dismiss();
+              void bridge.interactTrayIcon(icon.id, action, screenX, screenY, rect).catch(() => {});
+            }}
+            onRefreshTrayIcons={() => {
+              void bridge.refreshTrayIcons().catch(() => {});
             }}
             onUpdateShellSettings={(patch) => void store.persistShellPatch(patch)}
             onOpenSystemAction={(action: SystemActionKind) => {

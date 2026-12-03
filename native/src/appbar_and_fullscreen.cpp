@@ -23,8 +23,13 @@ constexpr UINT WM_GG_APPBAR_CALLBACK = WM_APP + 200;
 constexpr UINT WM_GG_APPBAR_SET = WM_APP + 201;
 constexpr UINT WM_GG_APPBAR_REMOVE = WM_APP + 202;
 constexpr UINT WM_GG_APPBAR_REMOVE_ALL = WM_APP + 203;
+constexpr UINT_PTR kPostApplyClampTimerId = 0x4741;
 
 using MonKey = std::tuple<int32_t, int32_t, int32_t, int32_t>;
+
+std::atomic<bool> g_has_active_top_appbar{false};
+std::mutex g_top_res_mtx;
+std::map<MonKey, int32_t> g_top_reserved_bottom;
 
 MonKey mon_key_from_rect(const RECT& r) {
   return std::make_tuple(
@@ -57,6 +62,7 @@ struct AppBarRuntime {
   std::condition_variable cv;
   std::thread ui_thread;
   DWORD thread_id = 0;
+  UINT wm_taskbar_created = 0;
   bool ready = false;
   bool in_abn_poschanged = false;
   std::map<uint32_t, AppBarEntry> bars;
@@ -95,7 +101,47 @@ RECT recompute_spi_work_area(const RECT& base_work, UINT edge, const RECT& req) 
   return w;
 }
 
+void sync_top_reservations_from_bars(const std::map<uint32_t, AppBarEntry>& bars) {
+  std::map<MonKey, int32_t> next;
+  for (const auto& [id, entry] : bars) {
+    (void)id;
+    if (entry.edge != ABE_TOP) continue;
+    HMONITOR hmon = MonitorFromRect(&entry.requested, MONITOR_DEFAULTTONEAREST);
+    MONITORINFO mi{};
+    mi.cbSize = sizeof(mi);
+    if (!GetMonitorInfoW(hmon, &mi)) continue;
+    const MonKey key = mon_key_from_rect(mi.rcMonitor);
+    const int32_t top_bottom = static_cast<int32_t>(
+        entry.applied.bottom > entry.applied.top ? entry.applied.bottom : entry.requested.bottom);
+    auto it = next.find(key);
+    if (it == next.end()) {
+      next.emplace(key, top_bottom);
+    } else {
+      it->second = (std::max)(it->second, top_bottom);
+    }
+  }
+  std::lock_guard<std::mutex> lk(g_top_res_mtx);
+  g_top_reserved_bottom.swap(next);
+  g_has_active_top_appbar.store(!g_top_reserved_bottom.empty(), std::memory_order_release);
+}
+
+bool verify_appbar_edge_applied(UINT edge, const RECT& req_rc, const RECT& work_rc) noexcept {
+  switch (edge) {
+    case ABE_TOP:
+      return work_rc.top >= req_rc.bottom - 1;
+    case ABE_BOTTOM:
+      return work_rc.bottom <= req_rc.top + 1;
+    case ABE_LEFT:
+      return work_rc.left >= req_rc.right - 1;
+    case ABE_RIGHT:
+      return work_rc.right <= req_rc.left + 1;
+    default:
+      return true;
+  }
+}
+
 void apply_appbar_pos(AppBarEntry& entry) {
+  gg::ScopedYieldShadowTray yield_tray;
   APPBARDATA abd{};
   abd.cbSize = sizeof(abd);
   abd.hWnd = entry.hwnd;
@@ -130,8 +176,8 @@ void apply_appbar_pos(AppBarEntry& entry) {
       nullptr,
       abd.rc.left,
       abd.rc.top,
-      1,
-      1,
+      (std::max)(1L, abd.rc.right - abd.rc.left),
+      (std::max)(1L, abd.rc.bottom - abd.rc.top),
       SWP_NOZORDER | SWP_NOACTIVATE);
 }
 
@@ -148,10 +194,13 @@ void notify_desktop_workarea_changed() {
 
 void remove_non_spi_entry(AppBarEntry& entry) {
   if (!entry.spi_fallback && entry.hwnd) {
-    APPBARDATA abd{};
-    abd.cbSize = sizeof(abd);
-    abd.hWnd = entry.hwnd;
-    SHAppBarMessage(ABM_REMOVE, &abd);
+    {
+      gg::ScopedYieldShadowTray yield_tray;
+      APPBARDATA abd{};
+      abd.cbSize = sizeof(abd);
+      abd.hWnd = entry.hwnd;
+      SHAppBarMessage(ABM_REMOVE, &abd);
+    }
     DestroyWindow(entry.hwnd);
     entry.hwnd = nullptr;
   }
@@ -181,6 +230,59 @@ HRESULT reapply_spi_fallback_monitor_locked(AppBarRuntime& r, const MonKey& key)
   return S_OK;
 }
 
+void apply_spi_fallback_for_entry_locked(
+    AppBarRuntime& r,
+    uint32_t id,
+    UINT edge,
+    const RECT& rc,
+    RECT& out_rc,
+    HRESULT& out_hr) {
+  std::optional<MonKey> prev_spi_mon;
+  auto it = r.bars.find(id);
+  if (it != r.bars.end()) {
+    if (!it->second.spi_fallback) {
+      remove_non_spi_entry(it->second);
+      r.bars.erase(it);
+    } else {
+      prev_spi_mon = it->second.fallback_mon;
+    }
+  }
+
+  HMONITOR hmon = MonitorFromRect(&rc, MONITOR_DEFAULTTONEAREST);
+  MONITORINFO mi{};
+  mi.cbSize = sizeof(mi);
+  if (!GetMonitorInfoW(hmon, &mi)) {
+    out_hr = HRESULT_FROM_WIN32(GetLastError());
+    return;
+  }
+
+  const MonKey key = mon_key_from_rect(mi.rcMonitor);
+  if (r.fallback_base_work.find(key) == r.fallback_base_work.end()) {
+    r.fallback_base_work.emplace(key, mi.rcWork);
+  }
+
+  AppBarEntry entry{};
+  entry.id = id;
+  entry.edge = edge;
+  entry.requested = rc;
+  entry.applied = rc;
+  entry.spi_fallback = true;
+  entry.fallback_mon = key;
+  r.bars[id] = entry;
+
+  if (prev_spi_mon.has_value() && *prev_spi_mon != key) {
+    reapply_spi_fallback_monitor_locked(r, *prev_spi_mon);
+  }
+
+  const HRESULT apply_hr = reapply_spi_fallback_monitor_locked(r, key);
+  if (FAILED(apply_hr)) {
+    out_hr = apply_hr;
+    return;
+  }
+  out_rc = rc;
+  out_hr = S_OK;
+}
+
 void remove_all_bars_locked(AppBarRuntime& r) {
   std::set<MonKey> affected;
   for (auto& [id, entry] : r.bars) {
@@ -194,6 +296,7 @@ void remove_all_bars_locked(AppBarRuntime& r) {
   for (const auto& key : affected) {
     reapply_spi_fallback_monitor_locked(r, key);
   }
+  sync_top_reservations_from_bars(r.bars);
 }
 
 LRESULT CALLBACK appbar_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
@@ -207,64 +310,55 @@ LRESULT CALLBACK appbar_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpar
           break;
         }
       }
+      sync_top_reservations_from_bars(r.bars);
       r.in_abn_poschanged = false;
     }
     return 0;
   }
 
   if (hwnd == r.msg_target) {
+    if (r.wm_taskbar_created != 0 && msg == r.wm_taskbar_created) {
+      std::set<MonKey> spi_mons;
+      for (auto& [id, entry] : r.bars) {
+        (void)id;
+        if (entry.spi_fallback) {
+          spi_mons.insert(entry.fallback_mon);
+        } else if (entry.hwnd && IsWindow(entry.hwnd)) {
+          {
+            gg::ScopedYieldShadowTray yield_tray;
+            APPBARDATA abd{};
+            abd.cbSize = sizeof(abd);
+            abd.hWnd = entry.hwnd;
+            abd.uCallbackMessage = WM_GG_APPBAR_CALLBACK;
+            SHAppBarMessage(ABM_NEW, &abd);
+          }
+          apply_appbar_pos(entry);
+        }
+      }
+      for (const auto& key : spi_mons) {
+        reapply_spi_fallback_monitor_locked(r, key);
+      }
+      sync_top_reservations_from_bars(r.bars);
+      if (g_has_active_top_appbar.load(std::memory_order_acquire)) {
+        gg::clamp_all_windows_below_top_appbars();
+      }
+      return 0;
+    }
+
     switch (msg) {
       case WM_GG_APPBAR_SET: {
         auto* req = reinterpret_cast<SetAppBarReq*>(lparam);
-        const bool has_explorer_tray = (FindWindowW(L"Shell_TrayWnd", nullptr) != nullptr);
+        const bool has_explorer_tray = (gg::find_explorer_shell_tray_hwnd() != nullptr);
         auto it = r.bars.find(req->id);
 
         if (!has_explorer_tray) {
           // Shell mode (no explorer.exe) or isolated desktop: manage work area directly via SPI_SETWORKAREA.
-          std::optional<MonKey> prev_spi_mon;
-          if (it != r.bars.end()) {
-            if (!it->second.spi_fallback) {
-              remove_non_spi_entry(it->second);
-              r.bars.erase(it);
-              it = r.bars.end();
-            } else {
-              prev_spi_mon = it->second.fallback_mon;
-            }
+          apply_spi_fallback_for_entry_locked(r, req->id, req->edge, req->rc, req->out_rc, req->hr_ok);
+          sync_top_reservations_from_bars(r.bars);
+          if (SUCCEEDED(req->hr_ok) && req->edge == ABE_TOP) {
+            gg::clamp_all_windows_below_top_appbars();
+            SetTimer(r.msg_target, kPostApplyClampTimerId, 180, nullptr);
           }
-
-          HMONITOR hmon = MonitorFromRect(&req->rc, MONITOR_DEFAULTTONEAREST);
-          MONITORINFO mi{};
-          mi.cbSize = sizeof(mi);
-          if (!GetMonitorInfoW(hmon, &mi)) {
-            req->hr_ok = HRESULT_FROM_WIN32(GetLastError());
-            return 0;
-          }
-
-          const MonKey key = mon_key_from_rect(mi.rcMonitor);
-          if (r.fallback_base_work.find(key) == r.fallback_base_work.end()) {
-            r.fallback_base_work.emplace(key, mi.rcWork);
-          }
-
-          AppBarEntry entry{};
-          entry.id = req->id;
-          entry.edge = req->edge;
-          entry.requested = req->rc;
-          entry.applied = req->rc;
-          entry.spi_fallback = true;
-          entry.fallback_mon = key;
-          r.bars[req->id] = entry;
-
-          if (prev_spi_mon.has_value() && *prev_spi_mon != key) {
-            reapply_spi_fallback_monitor_locked(r, *prev_spi_mon);
-          }
-
-          const HRESULT apply_hr = reapply_spi_fallback_monitor_locked(r, key);
-          if (FAILED(apply_hr)) {
-            req->hr_ok = apply_hr;
-            return 0;
-          }
-          req->out_rc = req->rc;
-          req->hr_ok = S_OK;
           return 0;
         }
 
@@ -295,13 +389,23 @@ LRESULT CALLBACK appbar_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpar
           }
           SetLayeredWindowAttributes(bar_hwnd, 0, 0, LWA_ALPHA);
 
-          APPBARDATA abd{};
-          abd.cbSize = sizeof(abd);
-          abd.hWnd = bar_hwnd;
-          abd.uCallbackMessage = WM_GG_APPBAR_CALLBACK;
-          if (!SHAppBarMessage(ABM_NEW, &abd)) {
+          BOOL abm_ok = FALSE;
+          {
+            gg::ScopedYieldShadowTray yield_tray;
+            APPBARDATA abd{};
+            abd.cbSize = sizeof(abd);
+            abd.hWnd = bar_hwnd;
+            abd.uCallbackMessage = WM_GG_APPBAR_CALLBACK;
+            abm_ok = SHAppBarMessage(ABM_NEW, &abd);
+          }
+          if (!abm_ok) {
             DestroyWindow(bar_hwnd);
-            req->hr_ok = E_FAIL;
+            apply_spi_fallback_for_entry_locked(r, req->id, req->edge, req->rc, req->out_rc, req->hr_ok);
+            sync_top_reservations_from_bars(r.bars);
+            if (SUCCEEDED(req->hr_ok) && req->edge == ABE_TOP) {
+              gg::clamp_all_windows_below_top_appbars();
+              SetTimer(r.msg_target, kPostApplyClampTimerId, 180, nullptr);
+            }
             return 0;
           }
           AppBarEntry entry{};
@@ -318,6 +422,19 @@ LRESULT CALLBACK appbar_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpar
         apply_appbar_pos(it->second);
         req->out_rc = it->second.applied;
         req->hr_ok = S_OK;
+
+        HMONITOR hmon = MonitorFromRect(&req->rc, MONITOR_DEFAULTTONEAREST);
+        MONITORINFO mi{};
+        mi.cbSize = sizeof(mi);
+        if (GetMonitorInfoW(hmon, &mi) && !verify_appbar_edge_applied(req->edge, req->rc, mi.rcWork)) {
+          apply_spi_fallback_for_entry_locked(r, req->id, req->edge, req->rc, req->out_rc, req->hr_ok);
+        }
+
+        sync_top_reservations_from_bars(r.bars);
+        if (SUCCEEDED(req->hr_ok) && req->edge == ABE_TOP) {
+          gg::clamp_all_windows_below_top_appbars();
+          SetTimer(r.msg_target, kPostApplyClampTimerId, 180, nullptr);
+        }
         return 0;
       }
       case WM_GG_APPBAR_REMOVE: {
@@ -334,10 +451,38 @@ LRESULT CALLBACK appbar_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpar
             reapply_spi_fallback_monitor_locked(r, key);
           }
         }
+        sync_top_reservations_from_bars(r.bars);
         return 0;
       }
       case WM_GG_APPBAR_REMOVE_ALL: {
         remove_all_bars_locked(r);
+        return 0;
+      }
+      case WM_TIMER: {
+        if (wparam == kPostApplyClampTimerId) {
+          KillTimer(hwnd, kPostApplyClampTimerId);
+          gg::clamp_all_windows_below_top_appbars();
+          return 0;
+        }
+        break;
+      }
+      case WM_DISPLAYCHANGE: {
+        std::set<MonKey> spi_mons;
+        for (auto& [id, entry] : r.bars) {
+          (void)id;
+          if (entry.spi_fallback) {
+            spi_mons.insert(entry.fallback_mon);
+          } else if (entry.hwnd && IsWindow(entry.hwnd)) {
+            apply_appbar_pos(entry);
+          }
+        }
+        for (const auto& key : spi_mons) {
+          reapply_spi_fallback_monitor_locked(r, key);
+        }
+        sync_top_reservations_from_bars(r.bars);
+        if (g_has_active_top_appbar.load(std::memory_order_acquire)) {
+          gg::clamp_all_windows_below_top_appbars();
+        }
         return 0;
       }
       default:
@@ -370,10 +515,13 @@ void appbar_thread_main() {
       GetModuleHandleW(nullptr),
       nullptr);
 
+  const UINT created_msg = RegisterWindowMessageW(L"TaskbarCreated");
+
   {
     std::lock_guard<std::mutex> lk(ab_rt().mtx);
     ab_rt().msg_target = target;
     ab_rt().thread_id = GetCurrentThreadId();
+    ab_rt().wm_taskbar_created = created_msg;
     ab_rt().ready = true;
   }
   ab_rt().cv.notify_all();
@@ -579,7 +727,11 @@ void classify_window_coverage(
     const int mh = target.rcMonitor.bottom - target.rcMonitor.top;
     client_covers_mon = (cw >= mw - kEdgeTol * 2) && (ch >= mh - kEdgeTol * 2);
   }
-  bool is_true_fs = covers_mon && (borderless || covers_above_work_top || client_covers_mon);
+  const bool truly_frameless = (style & (WS_CAPTION | WS_THICKFRAME)) == 0;
+  bool is_true_fs =
+      covers_mon &&
+      ((!zoomed && (borderless || covers_above_work_top || client_covers_mon)) ||
+       truly_frameless);
 
   const int work_w = (std::max)(1, static_cast<int>(target.rcWork.right - target.rcWork.left));
   const int work_h = (std::max)(1, static_cast<int>(target.rcWork.bottom - target.rcWork.top));
@@ -659,6 +811,137 @@ bool is_last_detected_fullscreen_for_hwnd(HWND fg_hwnd) noexcept {
     return false;
   }
   return reinterpret_cast<uintptr_t>(fg_hwnd) == g_last_fs_fg_hwnd.load(std::memory_order_acquire);
+}
+
+ClampedWindowTarget compute_clamped_window_rect(
+    const RECT& win_rc,
+    const RECT& frame_rc,
+    const RECT& mon_rc,
+    const RECT& work_rc,
+    int32_t top_limit,
+    bool is_zoomed,
+    bool is_resizable) noexcept {
+  ClampedWindowTarget out{};
+  if (top_limit <= mon_rc.top || frame_rc.top >= top_limit || frame_rc.top < mon_rc.top - 16) {
+    return out;
+  }
+
+  const int32_t inset_l = static_cast<int32_t>(frame_rc.left - win_rc.left);
+  const int32_t inset_t = static_cast<int32_t>(frame_rc.top - win_rc.top);
+  const int32_t inset_r = static_cast<int32_t>(win_rc.right - frame_rc.right);
+  const int32_t inset_b = static_cast<int32_t>(win_rc.bottom - frame_rc.bottom);
+
+  const int32_t eff_left = static_cast<int32_t>(work_rc.left);
+  const int32_t eff_right = static_cast<int32_t>(work_rc.right);
+  const int32_t eff_top = (std::max)(static_cast<int32_t>(work_rc.top), top_limit);
+  const int32_t eff_bottom = static_cast<int32_t>(work_rc.bottom);
+
+  if (is_zoomed) {
+    out.should_move = true;
+    out.x = eff_left - inset_l;
+    out.y = eff_top - inset_t;
+    out.width = (std::max)(int32_t{200}, (eff_right - eff_left) + inset_l + inset_r);
+    out.height = (std::max)(int32_t{160}, (eff_bottom - eff_top) + inset_t + inset_b);
+    return out;
+  }
+
+  const int32_t delta_y = eff_top - static_cast<int32_t>(frame_rc.top);
+  int32_t new_w = static_cast<int32_t>(win_rc.right - win_rc.left);
+  int32_t new_h = static_cast<int32_t>(win_rc.bottom - win_rc.top);
+  if (is_resizable && (static_cast<int32_t>(frame_rc.bottom) + delta_y) > eff_bottom) {
+    const int32_t overflow = (static_cast<int32_t>(frame_rc.bottom) + delta_y) - eff_bottom;
+    new_h = (std::max)(int32_t{200}, new_h - overflow);
+  }
+
+  out.should_move = true;
+  out.x = static_cast<int32_t>(win_rc.left);
+  out.y = static_cast<int32_t>(win_rc.top) + delta_y;
+  out.width = new_w;
+  out.height = new_h;
+  return out;
+}
+
+void clamp_window_below_top_appbar(HWND hwnd) noexcept {
+  if (!g_has_active_top_appbar.load(std::memory_order_acquire)) return;
+  if (!hwnd || !IsWindow(hwnd) || !IsWindowVisible(hwnd) || IsIconic(hwnd)) return;
+  if (GetAncestor(hwnd, GA_ROOT) != hwnd) return;
+
+  DWORD pid = 0;
+  GetWindowThreadProcessId(hwnd, &pid);
+  if (pid == 0 || pid == GetCurrentProcessId()) return;
+  if (is_desktop_or_shell_class(hwnd) || is_excluded_overlay_process(pid, hwnd)) return;
+
+  const LONG_PTR ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+  if (ex & (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE)) return;
+  if ((ex & (WS_EX_LAYERED | WS_EX_TRANSPARENT)) == (WS_EX_LAYERED | WS_EX_TRANSPARENT)) return;
+  if (ex & WS_EX_LAYERED) {
+    BYTE alpha = 255;
+    DWORD flags = 0;
+    if (GetLayeredWindowAttributes(hwnd, nullptr, &alpha, &flags) && (flags & LWA_ALPHA) && alpha == 0) {
+      return;
+    }
+  }
+  DWORD cloaked = 0;
+  if (SUCCEEDED(DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED, &cloaked, sizeof(cloaked))) && cloaked != 0) {
+    return;
+  }
+  if (GetWindow(hwnd, GW_OWNER) != nullptr && (ex & WS_EX_APPWINDOW) == 0) return;
+
+  const LONG style = GetWindowLongW(hwnd, GWL_STYLE);
+  const bool has_chrome = ((style & WS_CAPTION) == WS_CAPTION) || ((style & WS_THICKFRAME) != 0);
+  if (!has_chrome) return;
+
+  HMONITOR hmon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+  MONITORINFO mi{};
+  mi.cbSize = sizeof(mi);
+  if (!hmon || !GetMonitorInfoW(hmon, &mi)) return;
+
+  int32_t top_limit = 0;
+  {
+    const MonKey key = mon_key_from_rect(mi.rcMonitor);
+    std::lock_guard<std::mutex> lk(g_top_res_mtx);
+    auto it = g_top_reserved_bottom.find(key);
+    if (it == g_top_reserved_bottom.end()) return;
+    top_limit = it->second;
+  }
+
+  RECT win_rc{};
+  if (!GetWindowRect(hwnd, &win_rc)) return;
+  RECT frame_rc{};
+  if (FAILED(DwmGetWindowAttribute(hwnd, DWMWA_EXTENDED_FRAME_BOUNDS, &frame_rc, sizeof(frame_rc)))) {
+    frame_rc = win_rc;
+  }
+
+  const MonBounds target_bounds{hmon, mi.rcMonitor, mi.rcWork};
+  bool is_fs = false;
+  bool is_max = false;
+  classify_window_coverage(hwnd, frame_rc, target_bounds, &is_fs, &is_max);
+  if (is_fs) return;
+
+  const bool zoomed = (IsZoomed(hwnd) != FALSE);
+  const bool resizable = (style & WS_THICKFRAME) != 0;
+  const ClampedWindowTarget target = compute_clamped_window_rect(
+      win_rc, frame_rc, mi.rcMonitor, mi.rcWork, top_limit, zoomed, resizable);
+  if (!target.should_move) return;
+
+  SetWindowPos(
+      hwnd,
+      nullptr,
+      target.x,
+      target.y,
+      target.width,
+      target.height,
+      SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS);
+}
+
+void clamp_all_windows_below_top_appbars() noexcept {
+  if (!g_has_active_top_appbar.load(std::memory_order_acquire)) return;
+  EnumWindows(
+      [](HWND hwnd, LPARAM) -> BOOL {
+        clamp_window_below_top_appbar(hwnd);
+        return TRUE;
+      },
+      0);
 }
 }  // namespace gg
 

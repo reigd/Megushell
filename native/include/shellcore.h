@@ -375,10 +375,22 @@ typedef struct GgRecentItem {
   int64_t modified_ms;
 } GgRecentItem;
 
+typedef struct GgTopLuminanceZones {
+  double overall;
+  double left;
+  double right;
+} GgTopLuminanceZones;
+
 GgResult gg_sample_monitor_top_luminance(
     uint32_t monitor_index,
     int32_t strip_height_px,
     double* out_luminance);
+GgResult gg_sample_monitor_top_luminance_zones(
+    uint32_t monitor_index,
+    int32_t strip_height_px,
+    int32_t left_width_px,
+    int32_t right_width_px,
+    GgTopLuminanceZones* out_zones);
 GgResult gg_set_menu_outside_click_watch(
     uint8_t enabled,
     const intptr_t* exclude_hwnds,
@@ -406,6 +418,38 @@ GgResult gg_enumerate_open_explorer_folders(
     uint32_t* out_count);
 void gg_free_recent_items(GgRecentItem* ptr);
 GgResult gg_open_system_action(const char* action_utf8, const char* arg_utf8);
+
+// Windows System Tray (Shell_NotifyIcon) mirroring
+typedef struct GgTrayIconInfo {
+  char id[96];
+  intptr_t owner_hwnd;
+  uint32_t uid;
+  uint32_t pid;
+  uint32_t callback_message;
+  uint32_t version;
+  char tooltip[260];
+  char app_name[128];
+  char exe_path[520];
+  uint8_t* icon_png;
+  uint32_t icon_png_len;
+} GgTrayIconInfo;
+
+typedef void (*GgTrayChangedCallback)(uint64_t generation, void* user_data);
+
+GgResult gg_start_tray_monitor(GgTrayChangedCallback cb, void* user_data);
+void gg_stop_tray_monitor(void);
+GgResult gg_enumerate_tray_icons(GgTrayIconInfo** out_icons, uint32_t* out_count);
+void gg_free_tray_icons(GgTrayIconInfo* icons, uint32_t count);
+GgResult gg_tray_icon_interact(
+    const char* id_utf8,
+    uint32_t action,  // 0 = left, 1 = double-left, 2 = right, 3 = middle
+    int32_t screen_x,
+    int32_t screen_y,
+    int32_t rect_left,
+    int32_t rect_top,
+    int32_t rect_right,
+    int32_t rect_bottom);
+GgResult gg_tray_refresh_icons(void);
 
 #ifdef __cplusplus
 }
