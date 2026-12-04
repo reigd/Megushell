@@ -139,6 +139,11 @@ bool is_system_background_helper(std::wstring_view exe_lower) {
       L"\\nvidia overlay.exe",
       L"\\crashpad_handler.exe",
       L"\\opera_crashreporter.exe",
+      L"\\steamwebhelper.exe",
+      L"\\steamerrorreporter.exe",
+      L"\\steamerrorreporter64.exe",
+      L"\\gameoverlayui.exe",
+      L"\\gameoverlayui64.exe",
       L"\\node.exe",
       L"\\cmd.exe",
       L"\\powershell.exe",
@@ -458,13 +463,21 @@ GgResult gg_inspect_drop_path(const char* path_utf8, GgResolvedDropApp* out_app)
       args_utf8 = gg::wide_to_utf8(args_w);
       icon_source_utf8 = full_utf8;
     } else if (ext_lower == L".exe") {
+      const std::wstring canonical_w = gg::resolve_canonical_owner_exe(raw_path.wstring(), L"");
+      std::string resolved_full_utf8 = full_utf8;
+      if (!canonical_w.empty() && _wcsicmp(canonical_w.c_str(), raw_path.c_str()) != 0) {
+        raw_path = std::filesystem::path(canonical_w);
+        const auto u8_canonical = raw_path.u8string();
+        resolved_full_utf8.assign(
+            reinterpret_cast<const char*>(u8_canonical.data()), u8_canonical.size());
+      }
       const std::wstring path_lower = to_lower_w(raw_path.wstring());
       if (ends_with_ci(path_lower, L"\\explorer.exe")) {
         return gg::ok_result();
       }
       label_utf8 = derive_display_name(raw_path);
-      exe_utf8 = full_utf8;
-      icon_source_utf8 = full_utf8;
+      exe_utf8 = resolved_full_utf8;
+      icon_source_utf8 = resolved_full_utf8;
     } else if (ext_lower == L".appref-ms") {
       const auto u8_stem = raw_path.stem().u8string();
       label_utf8.assign(reinterpret_cast<const char*>(u8_stem.data()), u8_stem.size());

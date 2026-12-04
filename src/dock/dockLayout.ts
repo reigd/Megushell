@@ -27,6 +27,12 @@ export function normalizePathKey(value: string): string {
   return value.trim().replace(/^"+|"+$/g, "").replace(/\//g, "\\").toLowerCase();
 }
 
+export function canonicalizeHelperExePath(exePath: string): string {
+  const clean = exePath.trim().replace(/^"+|"+$/g, "").replace(/\//g, "\\");
+  if (!clean) return "";
+  return clean.replace(/\\bin(?:\\cef(?:\\[^\\]+)?)?\\steamwebhelper\.exe$/i, "\\steam.exe");
+}
+
 export function normalizeAumidKey(value: string): string {
   return value.trim().toLowerCase();
 }
@@ -48,7 +54,7 @@ export function isExplorerWindow(win: TrackedWindow): boolean {
 export function canonicalAppKey(exePath: string, aumid: string): string {
   const normAumid = normalizeAumidKey(aumid);
   if (normAumid) return `aumid:${normAumid}`;
-  const normExe = normalizePathKey(exePath);
+  const normExe = normalizePathKey(canonicalizeHelperExePath(exePath));
   if (normExe) return `exe:${normExe}`;
   return "";
 }
@@ -62,8 +68,8 @@ export function matchesPinIdentity(
   const candAumid = normalizeAumidKey(aumid);
   if (pinAumid && candAumid && pinAumid === candAumid) return true;
 
-  const pinExe = normalizePathKey(pin.exePath);
-  const candExe = normalizePathKey(exePath);
+  const pinExe = normalizePathKey(canonicalizeHelperExePath(pin.exePath));
+  const candExe = normalizePathKey(canonicalizeHelperExePath(exePath));
   if (pinExe && candExe && pinExe === candExe) return true;
 
   return false;
@@ -102,9 +108,13 @@ export function isLikelyPinnableAppPath(rawPath: string): boolean {
 }
 
 export function deriveAppNameFromPath(exePath: string, aumid: string, fallbackTitle: string): string {
-  if (exePath.trim().length > 0) {
-    const file = exePath.replace(/\//g, "\\").split("\\").pop() ?? "";
+  const canonicalExe = canonicalizeHelperExePath(exePath);
+  if (canonicalExe.length > 0) {
+    const file = canonicalExe.split("\\").pop() ?? "";
     const stripped = file.replace(/\.(exe|lnk)$/i, "").trim();
+    if (stripped.toLowerCase() === "steamwebhelper") {
+      return "Steam";
+    }
     if (stripped.length > 0) {
       return stripped.charAt(0).toUpperCase() + stripped.slice(1);
     }
@@ -237,14 +247,15 @@ export function buildDockEntries({
 
   for (const w of windows) {
     if (usedWindowHwnds.has(w.hwnd)) continue;
-    const key = canonicalAppKey(w.exePath, w.aumid) || `hwnd:${w.hwnd}`;
+    const canonicalExe = canonicalizeHelperExePath(w.exePath) || w.exePath;
+    const key = canonicalAppKey(canonicalExe, w.aumid) || `hwnd:${w.hwnd}`;
     let group = unpinnedGroups.get(key);
     if (!group) {
       group = {
         key,
-        exePath: w.exePath,
+        exePath: canonicalExe,
         aumid: w.aumid,
-        label: deriveAppNameFromPath(w.exePath, w.aumid, w.title),
+        label: deriveAppNameFromPath(canonicalExe, w.aumid, w.title),
         windows: [],
         bg: [],
       };

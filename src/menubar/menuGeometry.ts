@@ -210,7 +210,10 @@ export interface MenuBarAutohideState {
 }
 
 /**
- * Resolves macOS 4-mode menu bar auto-hide & D3D-exclusive fullscreen safety contract.
+ * Resolves macOS 4-mode menu bar auto-hide & fullscreen game overlay contract.
+ * During any fullscreen game (borderless or D3D exclusive), the Menu Bar hides
+ * automatically until explicitly summoned with Ctrl+`]` (`gameOverlayReveal`),
+ * matching the Dock's behavior.
  */
 export function resolveMenuBarAutohideState(params: {
   mode: MenuBarAutohideMode;
@@ -218,18 +221,26 @@ export function resolveMenuBarAutohideState(params: {
   isD3dExclusive: boolean;
   isHoveredTopEdge: boolean;
   isMenuOpen: boolean;
+  gameOverlayReveal?: boolean;
 }): MenuBarAutohideState {
-  const { mode, isFullscreen, isD3dExclusive, isHoveredTopEdge, isMenuOpen } = params;
+  const {
+    mode,
+    isFullscreen,
+    isD3dExclusive,
+    isHoveredTopEdge,
+    isMenuOpen,
+    gameOverlayReveal = false,
+  } = params;
 
-  if (isD3dExclusive) {
+  if (isFullscreen || isD3dExclusive) {
     return {
-      visible: false,
+      visible: gameOverlayReveal,
       allowEdgeReveal: false,
       reserveTopAppBar: false,
     };
   }
 
-  if (mode === "never") {
+  if (mode === "never" || mode === "fullscreen") {
     return {
       visible: true,
       allowEdgeReveal: false,
@@ -237,39 +248,9 @@ export function resolveMenuBarAutohideState(params: {
     };
   }
 
-  if (mode === "fullscreen") {
-    if (!isFullscreen) {
-      return {
-        visible: true,
-        allowEdgeReveal: false,
-        reserveTopAppBar: true,
-      };
-    }
-    return {
-      visible: isMenuOpen || isHoveredTopEdge,
-      allowEdgeReveal: true,
-      reserveTopAppBar: false,
-    };
-  }
-
-  if (mode === "desktop") {
-    if (isFullscreen) {
-      return {
-        visible: true,
-        allowEdgeReveal: false,
-        reserveTopAppBar: false,
-      };
-    }
-    return {
-      visible: isMenuOpen || isHoveredTopEdge,
-      allowEdgeReveal: true,
-      reserveTopAppBar: false,
-    };
-  }
-
-  // "always"
+  // "desktop" or "always"
   return {
-    visible: isMenuOpen || isHoveredTopEdge,
+    visible: isMenuOpen || isHoveredTopEdge || gameOverlayReveal,
     allowEdgeReveal: true,
     reserveTopAppBar: false,
   };
@@ -292,7 +273,7 @@ export function resolveMenuBarClickThroughRects(params: {
   const { autohideState, isFullscreen, isD3dExclusive, gameOverlayReveal, fullWidth, barHeightPx, scale } =
     params;
 
-  if (isFullscreen && !gameOverlayReveal) {
+  if ((isFullscreen || isD3dExclusive) && !gameOverlayReveal) {
     return [];
   }
   if (autohideState.visible || gameOverlayReveal) {

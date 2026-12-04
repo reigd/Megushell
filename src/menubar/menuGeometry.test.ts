@@ -154,7 +154,7 @@ describe("menuGeometry & builders", () => {
     expect(quitShellRow?.action).toEqual({ type: "quit-shell" });
   });
 
-  it("evaluates all 4 autohide modes and disables reveal on D3D exclusive games", () => {
+  it("evaluates all 4 autohide modes on desktop and hides during fullscreen games until Ctrl+]", () => {
     expect(
       resolveMenuBarAutohideState({
         mode: "fullscreen",
@@ -167,23 +167,13 @@ describe("menuGeometry & builders", () => {
 
     expect(
       resolveMenuBarAutohideState({
-        mode: "fullscreen",
-        isFullscreen: true,
-        isD3dExclusive: false,
-        isHoveredTopEdge: true,
-        isMenuOpen: false,
-      })
-    ).toEqual({ visible: true, allowEdgeReveal: true, reserveTopAppBar: false });
-
-    expect(
-      resolveMenuBarAutohideState({
         mode: "never",
-        isFullscreen: true,
-        isD3dExclusive: true,
-        isHoveredTopEdge: true,
+        isFullscreen: false,
+        isD3dExclusive: false,
+        isHoveredTopEdge: false,
         isMenuOpen: false,
       })
-    ).toEqual({ visible: false, allowEdgeReveal: false, reserveTopAppBar: false });
+    ).toEqual({ visible: true, allowEdgeReveal: false, reserveTopAppBar: true });
 
     expect(
       resolveMenuBarAutohideState({
@@ -194,6 +184,64 @@ describe("menuGeometry & builders", () => {
         isMenuOpen: false,
       })
     ).toEqual({ visible: false, allowEdgeReveal: true, reserveTopAppBar: false });
+
+    expect(
+      resolveMenuBarAutohideState({
+        mode: "always",
+        isFullscreen: false,
+        isD3dExclusive: false,
+        isHoveredTopEdge: true,
+        isMenuOpen: false,
+      })
+    ).toEqual({ visible: true, allowEdgeReveal: true, reserveTopAppBar: false });
+
+    // All 4 modes hide automatically during fullscreen games (even with hover) until Ctrl+].
+    for (const mode of ["never", "fullscreen", "desktop", "always"] as const) {
+      expect(
+        resolveMenuBarAutohideState({
+          mode,
+          isFullscreen: true,
+          isD3dExclusive: false,
+          isHoveredTopEdge: true,
+          isMenuOpen: false,
+          gameOverlayReveal: false,
+        })
+      ).toEqual({ visible: false, allowEdgeReveal: false, reserveTopAppBar: false });
+
+      expect(
+        resolveMenuBarAutohideState({
+          mode,
+          isFullscreen: true,
+          isD3dExclusive: false,
+          isHoveredTopEdge: false,
+          isMenuOpen: false,
+          gameOverlayReveal: true,
+        })
+      ).toEqual({ visible: true, allowEdgeReveal: false, reserveTopAppBar: false });
+    }
+
+    // D3D exclusive games stay hidden before Ctrl+] and reveal cleanly on Ctrl+].
+    expect(
+      resolveMenuBarAutohideState({
+        mode: "never",
+        isFullscreen: true,
+        isD3dExclusive: true,
+        isHoveredTopEdge: true,
+        isMenuOpen: false,
+        gameOverlayReveal: false,
+      })
+    ).toEqual({ visible: false, allowEdgeReveal: false, reserveTopAppBar: false });
+
+    expect(
+      resolveMenuBarAutohideState({
+        mode: "never",
+        isFullscreen: true,
+        isD3dExclusive: true,
+        isHoveredTopEdge: false,
+        isMenuOpen: false,
+        gameOverlayReveal: true,
+      })
+    ).toEqual({ visible: true, allowEdgeReveal: false, reserveTopAppBar: false });
   });
 
   it("formats frontmost app name and clock options deterministically", () => {
@@ -422,18 +470,20 @@ describe("menuGeometry & builders", () => {
       })
     ).toEqual([{ x: 0, y: 0, width: fullWidth, height: barHeightPx, radius: 0 }]);
 
-    // During fullscreen games, Menu Bar is click-through until Ctrl+] (`gameOverlayReveal`),
-    // even when visually kept on screen in "never" mode.
-    const neverGame = resolveMenuBarAutohideState({
+    // During fullscreen games, Menu Bar hides and stays click-through until Ctrl+] (`gameOverlayReveal`),
+    // regardless of menuBarAutohide ("never" included).
+    const neverGameHidden = resolveMenuBarAutohideState({
       mode: "never",
       isFullscreen: true,
       isD3dExclusive: false,
       isHoveredTopEdge: false,
       isMenuOpen: false,
+      gameOverlayReveal: false,
     });
+    expect(neverGameHidden.visible).toBe(false);
     expect(
       resolveMenuBarClickThroughRects({
-        autohideState: neverGame,
+        autohideState: neverGameHidden,
         isFullscreen: true,
         isD3dExclusive: false,
         gameOverlayReveal: false,
@@ -442,9 +492,18 @@ describe("menuGeometry & builders", () => {
         scale,
       })
     ).toEqual([]);
+    const neverGameRevealed = resolveMenuBarAutohideState({
+      mode: "never",
+      isFullscreen: true,
+      isD3dExclusive: false,
+      isHoveredTopEdge: false,
+      isMenuOpen: false,
+      gameOverlayReveal: true,
+    });
+    expect(neverGameRevealed.visible).toBe(true);
     expect(
       resolveMenuBarClickThroughRects({
-        autohideState: neverGame,
+        autohideState: neverGameRevealed,
         isFullscreen: true,
         isD3dExclusive: false,
         gameOverlayReveal: true,
@@ -454,18 +513,19 @@ describe("menuGeometry & builders", () => {
       })
     ).toEqual([{ x: 0, y: 0, width: fullWidth, height: barHeightPx, radius: 0 }]);
 
-    // D3D exclusive games stay click-through before Ctrl+].
-    const d3dState = resolveMenuBarAutohideState({
+    // D3D exclusive games stay hidden and click-through before Ctrl+], and become interactive on Ctrl+].
+    const d3dHidden = resolveMenuBarAutohideState({
       mode: "never",
-      isFullscreen: true,
+      isFullscreen: false,
       isD3dExclusive: true,
       isHoveredTopEdge: true,
       isMenuOpen: false,
+      gameOverlayReveal: false,
     });
     expect(
       resolveMenuBarClickThroughRects({
-        autohideState: d3dState,
-        isFullscreen: true,
+        autohideState: d3dHidden,
+        isFullscreen: false,
         isD3dExclusive: true,
         gameOverlayReveal: false,
         fullWidth,
@@ -473,6 +533,25 @@ describe("menuGeometry & builders", () => {
         scale,
       })
     ).toEqual([]);
+    const d3dRevealed = resolveMenuBarAutohideState({
+      mode: "never",
+      isFullscreen: false,
+      isD3dExclusive: true,
+      isHoveredTopEdge: false,
+      isMenuOpen: false,
+      gameOverlayReveal: true,
+    });
+    expect(
+      resolveMenuBarClickThroughRects({
+        autohideState: d3dRevealed,
+        isFullscreen: false,
+        isD3dExclusive: true,
+        gameOverlayReveal: true,
+        fullWidth,
+        barHeightPx,
+        scale,
+      })
+    ).toEqual([{ x: 0, y: 0, width: fullWidth, height: barHeightPx, radius: 0 }]);
 
     // "always" autohide on desktop exposes thin top edge hover trigger strip.
     const alwaysDesktop = resolveMenuBarAutohideState({

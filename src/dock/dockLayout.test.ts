@@ -4,6 +4,7 @@ import {
   TRASH_SLOT_ID,
   buildContextMenuPayload,
   buildDockEntries,
+  canonicalizeHelperExePath,
   computeDockClickThroughRects,
   computeDockDragShifts,
   computeDockMagnificationShifts,
@@ -837,5 +838,79 @@ describe("Dock click rules & drag behavior", () => {
     });
     expect(cornerDetach.liftProgress).toBe(1);
     expect(cornerDetach.visualCrossLiftPx).toBeCloseTo(4, 3);
+  });
+
+  it("canonicalizes steamwebhelper.exe to steam.exe for unpinned running windows, pinned matches, and labels", () => {
+    expect(
+      canonicalizeHelperExePath("D:\\Aps\\Steam\\bin\\cef\\cef.win64\\steamwebhelper.exe")
+    ).toBe("D:\\Aps\\Steam\\steam.exe");
+    expect(
+      canonicalizeHelperExePath("C:/Program Files (x86)/Steam/bin/cef/cef.win7x64/steamwebhelper.exe")
+    ).toBe("C:\\Program Files (x86)\\Steam\\steam.exe");
+    expect(
+      canonicalizeHelperExePath("D:\\Aps\\Steam\\bin\\steamwebhelper.exe")
+    ).toBe("D:\\Aps\\Steam\\steam.exe");
+    expect(
+      canonicalizeHelperExePath("D:\\Aps\\Opera\\opera.exe")
+    ).toBe("D:\\Aps\\Opera\\opera.exe");
+
+    const baseCfg = makeBaseConfig();
+    const unpinnedEntries = buildDockEntries({
+      config: { ...baseCfg, pinnedApps: [], recentApps: [] },
+      windows: [
+        makeWindow({
+          hwnd: 701,
+          pid: 15944,
+          title: "Steam",
+          exePath: "D:\\Aps\\Steam\\bin\\cef\\cef.win64\\steamwebhelper.exe",
+        }),
+      ],
+      backgroundProcesses: [
+        { pid: 16108, exePath: "D:\\Aps\\Steam\\steam.exe", name: "Steam" },
+      ],
+    });
+    const steamUnpinned = unpinnedEntries.find(
+      (e): e is Extract<typeof e, { type: "item" }> =>
+        e.type === "item" && e.item.section === "running"
+    );
+    expect(steamUnpinned).toBeDefined();
+    expect(steamUnpinned!.item.label).toBe("Steam");
+    expect(steamUnpinned!.item.exePath).toBe("D:\\Aps\\Steam\\steam.exe");
+    expect(steamUnpinned!.item.pids).toContain(15944);
+    expect(steamUnpinned!.item.pids).toContain(16108);
+
+    const pinnedEntries = buildDockEntries({
+      config: {
+        ...baseCfg,
+        pinnedApps: [
+          {
+            id: "exe:d:\\aps\\steam\\steam.exe",
+            label: "Steam",
+            exePath: "D:\\Aps\\Steam\\steam.exe",
+            aumid: "",
+            args: "",
+            iconFullBleed: true,
+          },
+        ],
+        recentApps: [],
+      },
+      windows: [
+        makeWindow({
+          hwnd: 702,
+          pid: 15944,
+          title: "Steam",
+          exePath: "D:\\Aps\\Steam\\bin\\cef\\cef.win64\\steamwebhelper.exe",
+        }),
+      ],
+      backgroundProcesses: [],
+    });
+    const steamPinned = pinnedEntries.filter(
+      (e): e is Extract<typeof e, { type: "item" }> =>
+        e.type === "item" && e.item.exePath.toLowerCase().endsWith("\\steam.exe")
+    );
+    expect(steamPinned).toHaveLength(1);
+    expect(steamPinned[0]!.item.section).toBe("pinned");
+    expect(steamPinned[0]!.item.indicator).toBe("running");
+    expect(steamPinned[0]!.item.windows).toHaveLength(1);
   });
 });

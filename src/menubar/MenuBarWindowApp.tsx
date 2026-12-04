@@ -318,6 +318,9 @@ export function MenuBarWindowApp() {
         if (!alive) return;
         gameOverlayRevealRef.current = active;
         setGameOverlayReveal(active);
+        if (active && bridge.isNative && monitorIndex === 0) {
+          void bridge.ensureMenuBarOverlayWindows(true, MENUBAR_METRICS.height).catch(() => {});
+        }
         if (!active && activeTriggerRef.current !== null) {
           openSeqRef.current += 1;
           activeTriggerRef.current = null;
@@ -536,19 +539,50 @@ export function MenuBarWindowApp() {
     [frontWindow, isFullscreen, recentItems, status, store.language, store.themePreference, windows]
   );
 
+  const isGameFullscreen = isFullscreen || isD3dExclusive;
+
   const autohideState = resolveMenuBarAutohideState({
     mode: store.menuBarAutohide,
     isFullscreen,
     isD3dExclusive,
     isHoveredTopEdge: edgeHovered,
-    isMenuOpen: activeTrigger !== null || gameOverlayReveal,
+    isMenuOpen: activeTrigger !== null,
+    gameOverlayReveal,
   });
+
+  useEffect(() => {
+    if (!autohideState.allowEdgeReveal) {
+      if (edgeHideTimerRef.current !== null) {
+        window.clearTimeout(edgeHideTimerRef.current);
+        edgeHideTimerRef.current = null;
+      }
+      setEdgeHovered(false);
+    }
+  }, [autohideState.allowEdgeReveal]);
+
+  useEffect(() => {
+    return () => {
+      if (edgeHideTimerRef.current !== null) {
+        window.clearTimeout(edgeHideTimerRef.current);
+        edgeHideTimerRef.current = null;
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    if (isGameFullscreen && !gameOverlayReveal && activeTriggerRef.current !== null) {
+      openSeqRef.current += 1;
+      activeTriggerRef.current = null;
+      setActiveTrigger(null);
+      void bridge.requestCloseShellPopover().catch(() => {});
+    }
+  }, [bridge, gameOverlayReveal, isGameFullscreen]);
 
   const transparentLiveActive =
     !settings.showMenuBarBackground &&
     !settings.reduceTransparency &&
     autohideState.visible &&
-    !isFullscreen;
+    !isGameFullscreen;
   transparentLiveActiveRef.current = transparentLiveActive;
 
   useEffect(() => {
@@ -628,7 +662,7 @@ export function MenuBarWindowApp() {
       reduceTransparency: settings.reduceTransparency,
     });
     const blurRadius = appearance.mode === "background" ? appearance.blurSigmaPx : 0;
-    const sig = `${monitorIndex}:${blurRadius}:${isFullscreen ? 1 : 0}`;
+    const sig = `${monitorIndex}:${blurRadius}:${isGameFullscreen ? 1 : 0}`;
     if (sig === lastWallpaperSigRef.current) return;
     let alive = true;
     void bridge
@@ -645,7 +679,7 @@ export function MenuBarWindowApp() {
   }, [
     bridge,
     effectiveTheme,
-    isFullscreen,
+    isGameFullscreen,
     monitorIndex,
     settings.liquidGlass,
     settings.reduceTransparency,
@@ -666,7 +700,7 @@ export function MenuBarWindowApp() {
     const fullWidth = Math.max(64, monitor.right - monitor.left);
     const barHeightPx = Math.round(MENUBAR_METRICS.height * scale);
     const enabled =
-      !isFullscreen &&
+      !isGameFullscreen &&
       autohideState.visible &&
       appearance.mode === "background" &&
       appearance.blurSigmaPx > 0.1;
@@ -700,7 +734,7 @@ export function MenuBarWindowApp() {
     autohideState.visible,
     bridge,
     effectiveTheme,
-    isFullscreen,
+    isGameFullscreen,
     monitor,
     settings.liquidGlass,
     settings.reduceTransparency,
@@ -955,7 +989,13 @@ export function MenuBarWindowApp() {
   return (
     <div
       className={effectiveTheme === "dark" ? "gg-theme-dark" : "gg-theme-light"}
-      style={{ width: "100vw", height: "100vh", position: "relative", background: "transparent" }}
+      style={{
+        width: "100vw",
+        height: "100vh",
+        position: "relative",
+        background: "transparent",
+        overflow: "hidden",
+      }}
       onMouseEnter={() => {
         if (edgeHideTimerRef.current !== null) {
           window.clearTimeout(edgeHideTimerRef.current);
@@ -983,7 +1023,7 @@ export function MenuBarWindowApp() {
         now={now}
         activeTrigger={activeTrigger}
         hiddenByAutohide={!autohideState.visible}
-        staticWallpaperUrl={isFullscreen ? staticWallpaperUrl : null}
+        staticWallpaperUrl={isGameFullscreen ? staticWallpaperUrl : null}
         monitorHeightLogical={monitorHeightLogical}
         trayIcons={trayIcons}
         onZoneWidthsChange={handleZoneWidthsChange}

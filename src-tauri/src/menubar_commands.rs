@@ -1340,6 +1340,7 @@ pub fn ensure_menubar_overlay_windows_internal(
     }
 
     if visible {
+        crate::commands::ensure_game_dock_hotkey_registered(app);
         ensure_tray_monitor_started(app);
     }
 

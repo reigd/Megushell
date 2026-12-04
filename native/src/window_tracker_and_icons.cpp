@@ -11,9 +11,11 @@
 #include <wincodec.h>
 #include <wrl/client.h>
 
+#include <algorithm>
 #include <atomic>
 #include <condition_variable>
 #include <cstdlib>
+#include <cwctype>
 #include <filesystem>
 #include <mutex>
 #include <string>
@@ -28,7 +30,83 @@ namespace {
 bool ends_with_ci(std::wstring_view haystack, std::wstring_view suffix) {
   if (haystack.size() < suffix.size()) return false;
   const std::wstring_view tail = haystack.substr(haystack.size() - suffix.size());
-  return _wcsicmp(tail.data(), suffix.data()) == 0;
+  return _wcsnicmp(tail.data(), suffix.data(), suffix.size()) == 0;
+}
+
+std::wstring to_lower_w(std::wstring_view in) {
+  std::wstring out(in);
+  for (wchar_t& ch : out) {
+    ch = static_cast<wchar_t>(std::towlower(ch));
+  }
+  return out;
+}
+
+bool ends_with_ci_sv(std::wstring_view haystack, std::wstring_view suffix) noexcept {
+  if (haystack.size() < suffix.size()) return false;
+  const std::wstring_view tail = haystack.substr(haystack.size() - suffix.size());
+  return _wcsnicmp(tail.data(), suffix.data(), suffix.size()) == 0;
+}
+
+bool contains_ci_sv(std::wstring_view haystack, std::wstring_view needle) {
+  if (needle.empty()) return true;
+  if (haystack.size() < needle.size()) return false;
+  const std::wstring h_lower = to_lower_w(haystack);
+  const std::wstring n_lower = to_lower_w(needle);
+  return h_lower.find(n_lower) != std::wstring::npos;
+}
+
+std::wstring extract_exe_from_relaunch_command(std::wstring_view cmd) {
+  while (!cmd.empty() && std::iswspace(cmd.front())) {
+    cmd.remove_prefix(1);
+  }
+  if (cmd.empty()) return {};
+
+  std::wstring raw_token;
+  if (cmd.front() == L'"') {
+    cmd.remove_prefix(1);
+    const size_t end_quote = cmd.find(L'"');
+    if (end_quote == std::wstring_view::npos) return {};
+    raw_token.assign(cmd.substr(0, end_quote));
+  } else {
+    const std::wstring cmd_lower = to_lower_w(cmd);
+    size_t exe_pos = std::wstring::npos;
+    size_t search_from = 0;
+    while ((search_from = cmd_lower.find(L".exe", search_from)) != std::wstring::npos) {
+      const size_t after = search_from + 4;
+      if (after == cmd_lower.size() || std::iswspace(cmd_lower[after])) {
+        exe_pos = after;
+        break;
+      }
+      search_from = after;
+    }
+    if (exe_pos != std::wstring::npos) {
+      raw_token.assign(cmd.substr(0, exe_pos));
+    } else {
+      size_t ws = 0;
+      while (ws < cmd.size() && !std::iswspace(cmd[ws])) {
+        ++ws;
+      }
+      raw_token.assign(cmd.substr(0, ws));
+    }
+  }
+
+  if (raw_token.empty()) return {};
+
+  if (raw_token.find(L'%') != std::wstring::npos) {
+    WCHAR expanded[MAX_PATH * 4]{};
+    const DWORD n = ExpandEnvironmentStringsW(
+        raw_token.c_str(), expanded, static_cast<DWORD>(std::size(expanded)));
+    if (n > 0 && n < std::size(expanded)) {
+      raw_token.assign(expanded);
+    }
+  }
+
+  if (!ends_with_ci_sv(raw_token, L".exe")) return {};
+
+  std::error_code ec;
+  const std::filesystem::path candidate(raw_token);
+  if (!std::filesystem::is_regular_file(candidate, ec)) return {};
+  return candidate.wstring();
 }
 
 std::wstring query_process_exe_path(DWORD pid) {
@@ -53,21 +131,36 @@ std::wstring query_process_aumid(DWORD pid) {
   return buf;
 }
 
-std::wstring query_window_prop_aumid(HWND hwnd) {
+void query_window_app_user_model_props(
+    HWND hwnd,
+    std::wstring& out_aumid,
+    std::wstring& out_relaunch_cmd) {
+  out_aumid.clear();
+  out_relaunch_cmd.clear();
+
   ComPtr<IPropertyStore> store;
   if (FAILED(SHGetPropertyStoreForWindow(hwnd, IID_PPV_ARGS(&store))) || !store) {
-    return {};
+    return;
   }
-  PROPVARIANT pv;
-  PropVariantInit(&pv);
-  std::wstring out;
-  if (SUCCEEDED(store->GetValue(PKEY_AppUserModel_ID, &pv))) {
-    if (pv.vt == VT_LPWSTR && pv.pwszVal) {
-      out = pv.pwszVal;
+
+  auto read_str = [&](REFPROPERTYKEY key, std::wstring& dst) {
+    PROPVARIANT pv;
+    PropVariantInit(&pv);
+    if (SUCCEEDED(store->GetValue(key, &pv))) {
+      if (pv.vt == VT_LPWSTR && pv.pwszVal) {
+        dst = pv.pwszVal;
+      } else {
+        WCHAR tmp[1024]{};
+        if (SUCCEEDED(PropVariantToString(pv, tmp, static_cast<UINT>(std::size(tmp))))) {
+          dst = tmp;
+        }
+      }
+      PropVariantClear(&pv);
     }
-    PropVariantClear(&pv);
-  }
-  return out;
+  };
+
+  read_str(PKEY_AppUserModel_ID, out_aumid);
+  read_str(PKEY_AppUserModel_RelaunchCommand, out_relaunch_cmd);
 }
 
 struct ChildUwpSearch {
@@ -501,6 +594,54 @@ bool is_buried_under_normal_window(HWND hwnd) noexcept {
 
 }  // namespace
 
+namespace gg {
+
+std::wstring resolve_canonical_owner_exe(
+    std::wstring_view raw_exe,
+    std::wstring_view relaunch_cmd) {
+  if (raw_exe.empty()) return {};
+
+  const std::filesystem::path raw_path(raw_exe);
+  const std::wstring fname_lower = to_lower_w(raw_path.filename().wstring());
+  const bool is_steam_helper = (fname_lower == L"steamwebhelper.exe");
+  const bool is_generic_helper = (fname_lower.find(L"helper") != std::wstring::npos);
+
+  if (is_steam_helper || is_generic_helper) {
+    if (!relaunch_cmd.empty() &&
+        !contains_ci_sv(relaunch_cmd, L"--app-id=") &&
+        !contains_ci_sv(relaunch_cmd, L"--profile-directory=")) {
+      const std::wstring candidate = extract_exe_from_relaunch_command(relaunch_cmd);
+      if (!candidate.empty()) {
+        const std::wstring cand_fname_lower =
+            to_lower_w(std::filesystem::path(candidate).filename().wstring());
+        if (!ends_with_ci_sv(cand_fname_lower, L"_proxy.exe") &&
+            (candidate.size() != raw_exe.size() ||
+             _wcsnicmp(candidate.data(), raw_exe.data(), raw_exe.size()) != 0)) {
+          return candidate;
+        }
+      }
+    }
+
+    if (is_steam_helper) {
+      std::error_code ec;
+      std::filesystem::path dir = raw_path.parent_path();
+      for (int depth = 0; depth < 4 && !dir.empty(); ++depth) {
+        const std::filesystem::path candidate = dir / L"steam.exe";
+        if (std::filesystem::is_regular_file(candidate, ec)) {
+          return candidate.wstring();
+        }
+        const std::filesystem::path parent = dir.parent_path();
+        if (parent == dir) break;
+        dir = parent;
+      }
+    }
+  }
+
+  return std::wstring(raw_exe);
+}
+
+}  // namespace gg
+
 extern "C" {
 
 void gg_free_windows(GgWindowInfo* ptr) {
@@ -538,7 +679,9 @@ GgResult gg_enumerate_windows(GgWindowInfo** out_windows, uint32_t* out_count) {
           if (pid == 0 || pid == c->self_pid) return TRUE;
 
           std::wstring exe = query_process_exe_path(pid);
-          std::wstring aumid = query_window_prop_aumid(hwnd);
+          std::wstring aumid;
+          std::wstring relaunch_cmd;
+          query_window_app_user_model_props(hwnd, aumid, relaunch_cmd);
           uint8_t is_uwp = 0;
 
           if (ends_with_ci(exe, L"\\ApplicationFrameHost.exe")) {
@@ -557,6 +700,14 @@ GgResult gg_enumerate_windows(GgWindowInfo** out_windows, uint32_t* out_count) {
           if (aumid.empty()) {
             aumid = query_process_aumid(pid);
             if (!aumid.empty()) is_uwp = 1;
+          }
+
+          if (!is_uwp && !exe.empty()) {
+            std::wstring canonical_exe = gg::resolve_canonical_owner_exe(exe, relaunch_cmd);
+            if (!canonical_exe.empty() && _wcsicmp(canonical_exe.c_str(), exe.c_str()) != 0) {
+              exe = std::move(canonical_exe);
+              aumid.clear();
+            }
           }
 
           if (ends_with_ci(exe, L"\\searchhost.exe") ||

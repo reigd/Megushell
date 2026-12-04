@@ -1041,7 +1041,58 @@ fn seed_initial_dock_config(icon_cache_dir: &Path) -> DockPersistedConfigDto {
     }
 }
 
+fn resolve_steam_helper_owner_exe(exe_path: &str) -> Option<String> {
+    let trimmed = exe_path.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let file_name = trimmed.rsplit(['\\', '/']).next().unwrap_or("");
+    if !file_name.eq_ignore_ascii_case("steamwebhelper.exe") {
+        return None;
+    }
+    let mut dir = Path::new(trimmed).parent();
+    for _ in 0..4 {
+        let Some(current) = dir else {
+            break;
+        };
+        let candidate = current.join("steam.exe");
+        if candidate.is_file() {
+            return Some(candidate.to_string_lossy().into_owned());
+        }
+        dir = current.parent();
+    }
+    None
+}
+
+fn repair_helper_exe_record(
+    id: &mut String,
+    label: &mut String,
+    exe_path: &mut String,
+    aumid: &mut String,
+    icon_data_url: &mut Option<String>,
+) -> bool {
+    let Some(canonical) = resolve_steam_helper_owner_exe(exe_path) else {
+        return false;
+    };
+    *exe_path = canonical;
+    let label_lower = label.trim().to_ascii_lowercase();
+    if label_lower.is_empty()
+        || label_lower == "steamwebhelper"
+        || label_lower == "steam client webhelper"
+    {
+        *label = "Steam".to_string();
+    }
+    aumid.clear();
+    *icon_data_url = None;
+    let id_lower = id.to_ascii_lowercase();
+    if id_lower.starts_with("exe:") && id_lower.ends_with("steamwebhelper.exe") {
+        *id = format!("exe:{}", exe_path.replace('/', "\\").to_lowercase());
+    }
+    true
+}
+
 pub(crate) fn normalize_and_migrate_dock_config(parsed: &mut DockPersistedConfigDto) -> bool {
+    let mut changed = false;
     parsed.settings.icon_size = parsed.settings.icon_size.clamp(32.0, 128.0);
     parsed.settings.magnified_size = parsed.settings.magnified_size.clamp(32.0, 128.0);
     if parsed.version < DOCK_CONFIG_VERSION {
@@ -1050,9 +1101,56 @@ pub(crate) fn normalize_and_migrate_dock_config(parsed: &mut DockPersistedConfig
         if (parsed.settings.magnified_size - 96.0).abs() < 0.5 {
             parsed.settings.magnified_size = 104.0;
         }
-        return true;
+        changed = true;
     }
-    false
+
+    let mut repaired_any = false;
+    for pin in &mut parsed.pinned_apps {
+        if repair_helper_exe_record(
+            &mut pin.id,
+            &mut pin.label,
+            &mut pin.exe_path,
+            &mut pin.aumid,
+            &mut pin.icon_data_url,
+        ) {
+            repaired_any = true;
+        }
+    }
+    for rec in &mut parsed.recent_apps {
+        if repair_helper_exe_record(
+            &mut rec.id,
+            &mut rec.label,
+            &mut rec.exe_path,
+            &mut rec.aumid,
+            &mut rec.icon_data_url,
+        ) {
+            repaired_any = true;
+        }
+    }
+
+    if repaired_any {
+        let mut seen_pins = std::collections::HashSet::new();
+        parsed.pinned_apps.retain(|pin| {
+            let norm = pin.exe_path.trim().replace('/', "\\").to_lowercase();
+            if norm.is_empty() {
+                true
+            } else {
+                seen_pins.insert(norm)
+            }
+        });
+        let mut seen_recents = std::collections::HashSet::new();
+        parsed.recent_apps.retain(|rec| {
+            let norm = rec.exe_path.trim().replace('/', "\\").to_lowercase();
+            if norm.is_empty() {
+                true
+            } else {
+                seen_recents.insert(norm)
+            }
+        });
+        changed = true;
+    }
+
+    changed
 }
 
 pub(crate) fn read_persisted_dock_settings_fast(app_data_dir: &Path) -> DockSettingsStateDto {
@@ -2367,12 +2465,17 @@ unsafe extern "C" fn on_native_game_dock_hotkey(user_data: *mut std::ffi::c_void
         return;
     }
     let handle = &*(user_data as *const AppHandle);
-    let Some(dock_win) = handle.get_webview_window("dock") else {
+    let dock_hwnd = handle
+        .get_webview_window("dock")
+        .and_then(|win| hwnd_from_webview(&win).ok())
+        .unwrap_or(0);
+    let has_menubar = handle
+        .webview_windows()
+        .keys()
+        .any(|label| label.starts_with("menubar-"));
+    if dock_hwnd == 0 && !has_menubar {
         return;
-    };
-    let Ok(dock_hwnd) = hwnd_from_webview(&dock_win) else {
-        return;
-    };
+    }
 
     let mut active = 0u8;
     let mut saved_hwnd = 0isize;
@@ -2382,10 +2485,10 @@ unsafe extern "C" fn on_native_game_dock_hotkey(user_data: *mut std::ffi::c_void
         if let Some(st) = handle.try_state::<AppState>() {
             let _ = hide_and_cloak_popover(handle, &st);
         }
-        // SAFETY: `dock_hwnd` belongs to the active Dock window.
+        // SAFETY: `dock_hwnd` is either the active Dock HWND or 0 when MenuBar runs standalone.
         let _ = unsafe { ffi::gg_set_game_dock_overlay(0, dock_hwnd, 1) };
     } else {
-        // SAFETY: `dock_hwnd` belongs to the active Dock window.
+        // SAFETY: `dock_hwnd` is either the active Dock HWND or 0 when MenuBar runs standalone.
         let _ = unsafe { ffi::gg_set_game_dock_overlay(1, dock_hwnd, 0) };
     }
 }
@@ -2705,5 +2808,73 @@ mod tests {
         assert!(should_reveal_popover_for_seq(&state, seq2));
         assert!(!state.popover_cloaked.load(Ordering::Acquire));
         assert!(!should_reveal_popover_for_seq(&state, seq2));
+    }
+
+    #[test]
+    fn dock_config_migration_repairs_steamwebhelper_pins_and_recents() {
+        let dir = std::env::temp_dir().join(format!("ggshell-steam-mig-{}", std::process::id()));
+        let steam_dir = dir.join("Steam");
+        let cef_dir = steam_dir.join("bin").join("cef").join("cef.win64");
+        std::fs::create_dir_all(&cef_dir).expect("create temp steam dirs");
+        let steam_exe = steam_dir.join("steam.exe");
+        let helper_exe = cef_dir.join("steamwebhelper.exe");
+        std::fs::write(&steam_exe, b"MZ").expect("write dummy steam.exe");
+        std::fs::write(&helper_exe, b"MZ").expect("write dummy steamwebhelper.exe");
+
+        let steam_str = steam_exe.to_string_lossy().into_owned();
+        let helper_str = helper_exe.to_string_lossy().into_owned();
+        let helper_id = format!("exe:{}", helper_str.replace('/', "\\").to_lowercase());
+
+        let mut cfg = DockPersistedConfigDto {
+            version: DOCK_CONFIG_VERSION,
+            pinned_apps: vec![
+                DockPinRecordDto {
+                    id: helper_id.clone(),
+                    label: "Steamwebhelper".into(),
+                    exe_path: helper_str.clone(),
+                    aumid: "legacy.aumid".into(),
+                    args: String::new(),
+                    icon_key: None,
+                    icon_data_url: Some("data:image/png;base64,OLD".into()),
+                    icon_full_bleed: true,
+                },
+                DockPinRecordDto {
+                    id: format!("exe:{}", steam_str.replace('/', "\\").to_lowercase()),
+                    label: "Steam".into(),
+                    exe_path: steam_str.clone(),
+                    aumid: String::new(),
+                    args: String::new(),
+                    icon_key: None,
+                    icon_data_url: Some("data:image/png;base64,STEAM".into()),
+                    icon_full_bleed: true,
+                },
+            ],
+            recent_apps: vec![DockRecentRecordDto {
+                id: helper_id,
+                label: "Steam Client WebHelper".into(),
+                exe_path: helper_str,
+                aumid: String::new(),
+                args: String::new(),
+                icon_key: None,
+                icon_data_url: Some("data:image/png;base64,OLDREC".into()),
+                icon_full_bleed: true,
+                last_used_ms: 1700000000000.0,
+            }],
+            settings: DockSettingsStateDto::default(),
+        };
+
+        assert!(normalize_and_migrate_dock_config(&mut cfg));
+        assert_eq!(cfg.pinned_apps.len(), 1);
+        assert_eq!(cfg.pinned_apps[0].exe_path, steam_str);
+        assert_eq!(cfg.pinned_apps[0].label, "Steam");
+        assert!(cfg.pinned_apps[0].aumid.is_empty());
+        assert!(cfg.pinned_apps[0].icon_data_url.is_none());
+
+        assert_eq!(cfg.recent_apps.len(), 1);
+        assert_eq!(cfg.recent_apps[0].exe_path, steam_str);
+        assert_eq!(cfg.recent_apps[0].label, "Steam");
+        assert!(cfg.recent_apps[0].icon_data_url.is_none());
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

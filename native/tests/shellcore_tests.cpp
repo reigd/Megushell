@@ -79,6 +79,9 @@ ClampedWindowTarget compute_clamped_window_rect(
     bool is_zoomed,
     bool is_resizable) noexcept;
 void clamp_all_windows_below_top_appbars() noexcept;
+std::wstring resolve_canonical_owner_exe(
+    std::wstring_view raw_exe,
+    std::wstring_view relaunch_cmd);
 }
 
 namespace {
@@ -1559,6 +1562,76 @@ TEST(ShellCoreS6, EnumeratesWindowsAndExtracts256pxIconPng) {
   in.close();
 
   std::filesystem::remove_all(cache_dir, ec);
+}
+
+TEST(ShellCoreS6, ResolveCanonicalOwnerExeMapsSteamHelperAndPreservesRegularApps) {
+  std::error_code ec;
+  const auto root =
+      std::filesystem::temp_directory_path() / L"ggshell_steam_helper_test_\u0418\u0433\u0440\u044b";
+  std::filesystem::remove_all(root, ec);
+
+  const auto steam_dir = root / L"Steam App";
+  const auto cef_dir = steam_dir / L"bin" / L"cef" / L"cef.win64";
+  std::filesystem::create_directories(cef_dir, ec);
+  ASSERT_FALSE(ec);
+
+  const auto steam_exe = steam_dir / L"steam.exe";
+  const auto helper_exe = cef_dir / L"steamwebhelper.exe";
+  const auto generic_app = root / L"MyApp.exe";
+  const auto generic_helper = root / L"myhelper.exe";
+  const auto chrome_exe = root / L"chrome.exe";
+  const auto chrome_proxy = root / L"chrome_proxy.exe";
+
+  for (const auto& f : {steam_exe, helper_exe, generic_app, generic_helper, chrome_exe, chrome_proxy}) {
+    std::ofstream ofs(f, std::ios::binary);
+    ASSERT_TRUE(ofs.is_open());
+    ofs << "MZ";
+  }
+
+  // 1. steamwebhelper.exe without relaunch command resolves up to steam.exe
+  EXPECT_EQ(
+      gg::resolve_canonical_owner_exe(helper_exe.wstring(), L""),
+      steam_exe.wstring());
+
+  // 2. Quoted relaunch command with spaces and arguments
+  const std::wstring quoted_cmd = L"\"" + steam_exe.wstring() + L"\" -silent";
+  EXPECT_EQ(
+      gg::resolve_canonical_owner_exe(helper_exe.wstring(), quoted_cmd),
+      steam_exe.wstring());
+
+  // 3. Unquoted relaunch command with spaces and arguments
+  const std::wstring unquoted_cmd = steam_exe.wstring() + L" -silent";
+  EXPECT_EQ(
+      gg::resolve_canonical_owner_exe(helper_exe.wstring(), unquoted_cmd),
+      steam_exe.wstring());
+
+  // 4. Generic *helper.exe with valid relaunch command redirects to owner app
+  const std::wstring generic_cmd = L"\"" + generic_app.wstring() + L"\" --open";
+  EXPECT_EQ(
+      gg::resolve_canonical_owner_exe(generic_helper.wstring(), generic_cmd),
+      generic_app.wstring());
+
+  // 5. Non-helper / browser PWA proxy must NOT be redirected
+  const std::wstring pwa_cmd = L"\"" + chrome_proxy.wstring() + L"\" --profile-directory=Default --app-id=abc";
+  EXPECT_EQ(
+      gg::resolve_canonical_owner_exe(chrome_exe.wstring(), pwa_cmd),
+      chrome_exe.wstring());
+  EXPECT_EQ(
+      gg::resolve_canonical_owner_exe(generic_helper.wstring(), pwa_cmd),
+      generic_helper.wstring());
+
+  // 6. Drop-path inspection of steamwebhelper.exe resolves to steam.exe with label "Steam"
+  const auto u8_helper = helper_exe.u8string();
+  const std::string helper_utf8(reinterpret_cast<const char*>(u8_helper.data()), u8_helper.size());
+  const auto u8_steam = steam_exe.u8string();
+  const std::string steam_utf8(reinterpret_cast<const char*>(u8_steam.data()), u8_steam.size());
+  GgResolvedDropApp dropped{};
+  ASSERT_EQ(gg_inspect_drop_path(helper_utf8.c_str(), &dropped).code, 0);
+  EXPECT_EQ(dropped.is_pinnable_app, 1);
+  EXPECT_STREQ(dropped.label, "Steam");
+  EXPECT_STREQ(dropped.exe_path, steam_utf8.c_str());
+
+  std::filesystem::remove_all(root, ec);
 }
 
 TEST(ShellCoreM2, IconFullBleedClassifierAndDockHelpersWorkSafely) {

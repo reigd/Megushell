@@ -227,4 +227,8 @@ ClampedWindowTarget compute_clamped_window_rect(
 void clamp_window_below_top_appbar(HWND hwnd) noexcept;
 void clamp_all_windows_below_top_appbars() noexcept;
 
+std::wstring resolve_canonical_owner_exe(
+    std::wstring_view raw_exe,
+    std::wstring_view relaunch_cmd);
+
 }  // namespace gg

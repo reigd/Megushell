@@ -355,7 +355,7 @@ describe("MenuBarStrip Show Desktop corner", () => {
     expect(container.querySelector(".gg-mb-static-tint")).toBeNull();
   });
 
-  it("keeps MenuBar visible with static desktop wallpaper and click-through passthrough during games until Ctrl+]", async () => {
+  it("hides MenuBar with click-through passthrough during fullscreen games even in never mode and smoothly reveals it on Ctrl+]", async () => {
     const baseBridge = createMockNativeBridge();
     const initialSettings = {
       ...(await baseBridge.getShellSettings()),
@@ -366,6 +366,7 @@ describe("MenuBarStrip Show Desktop corner", () => {
     const overlayListeners = new Set<(active: boolean) => void>();
     const setClickThroughSpy = vi.fn().mockResolvedValue(undefined);
     const syncBlurSpy = vi.fn().mockResolvedValue(undefined);
+    const ensureMenuBarWindowsSpy = vi.fn().mockResolvedValue([0]);
 
     const mockBridge = {
       ...baseBridge,
@@ -399,6 +400,7 @@ describe("MenuBarStrip Show Desktop corner", () => {
       }),
       setWindowClickThroughRects: setClickThroughSpy,
       syncWindowBackdropBlur: syncBlurSpy,
+      ensureMenuBarOverlayWindows: ensureMenuBarWindowsSpy,
       setMenuBarAppBar: vi.fn().mockResolvedValue([]),
       getGameDockOverlayState: vi.fn().mockResolvedValue(false),
       onGameDockOverlayChanged: vi.fn().mockImplementation(async (cb: (active: boolean) => void) => {
@@ -419,7 +421,7 @@ describe("MenuBarStrip Show Desktop corner", () => {
 
     const strip = container.querySelector(".gg-mb-strip") as HTMLElement;
     expect(strip).toBeTruthy();
-    expect(strip.className).not.toContain("is-autohidden");
+    expect(strip.className).toContain("is-autohidden");
     expect(container.querySelector(".gg-mb-static-wallpaper")).toBeTruthy();
 
     // Live DXGI blur stays disabled while game is fullscreen
@@ -429,20 +431,111 @@ describe("MenuBarStrip Show Desktop corner", () => {
     // Click-through is empty [] during game so cursor never touches MenuBar
     expect(setClickThroughSpy).toHaveBeenLastCalledWith("menubar-0", []);
 
-    // Pressing Ctrl+] turns gameOverlayReveal=true -> MenuBar becomes interactive
+    // Pressing Ctrl+] turns gameOverlayReveal=true -> MenuBar slides into view and becomes interactive
     await act(async () => {
       for (const fn of overlayListeners) fn(true);
       await new Promise((r) => setTimeout(r, 20));
     });
+    expect(strip.className).not.toContain("is-autohidden");
+    expect(ensureMenuBarWindowsSpy).toHaveBeenCalledWith(true, 24);
     const lastInteractiveCall = setClickThroughSpy.mock.calls[setClickThroughSpy.mock.calls.length - 1];
     expect(lastInteractiveCall?.[0]).toBe("menubar-0");
     expect(lastInteractiveCall?.[1]?.length).toBeGreaterThan(0);
 
-    // Pressing Ctrl+] again restores passthrough [] while MenuBar remains visible
+    // Pressing Ctrl+] again slides MenuBar back out and restores passthrough []
     await act(async () => {
       for (const fn of overlayListeners) fn(false);
       await new Promise((r) => setTimeout(r, 20));
     });
+    expect(strip.className).toContain("is-autohidden");
+    expect(setClickThroughSpy).toHaveBeenLastCalledWith("menubar-0", []);
+
+    spyBridge.mockRestore();
+  });
+
+  it("hides MenuBar in D3D exclusive games and reveals it interactively when Ctrl+] triggers", async () => {
+    const baseBridge = createMockNativeBridge();
+    const initialSettings = {
+      ...(await baseBridge.getShellSettings()),
+      menuBarAutohide: "never" as const,
+      showMenuBarBackground: true,
+      reduceTransparency: false,
+    };
+    const overlayListeners = new Set<(active: boolean) => void>();
+    const setClickThroughSpy = vi.fn().mockResolvedValue(undefined);
+    const syncBlurSpy = vi.fn().mockResolvedValue(undefined);
+    const ensureMenuBarWindowsSpy = vi.fn().mockResolvedValue([0]);
+
+    const mockBridge = {
+      ...baseBridge,
+      isNative: true,
+      getShellSettings: vi.fn().mockResolvedValue(initialSettings),
+      getMonitors: vi.fn().mockResolvedValue([
+        {
+          index: 0,
+          devicePath: "\\\\.\\DISPLAY1",
+          left: 0,
+          top: 0,
+          right: 1920,
+          bottom: 1080,
+          workLeft: 0,
+          workTop: 0,
+          workRight: 1920,
+          workBottom: 1032,
+          dpiX: 96,
+          dpiY: 96,
+          isPrimary: true,
+          wallpaperPosition: 0,
+          bgColorRgb: 0,
+        },
+      ]),
+      getFullscreenState: vi.fn().mockResolvedValue({
+        isFullscreen: true,
+        isMaximized: false,
+        isD3dExclusive: true,
+        qunsCode: 3,
+        foregroundHwnd: 8888,
+      }),
+      setWindowClickThroughRects: setClickThroughSpy,
+      syncWindowBackdropBlur: syncBlurSpy,
+      ensureMenuBarOverlayWindows: ensureMenuBarWindowsSpy,
+      setMenuBarAppBar: vi.fn().mockResolvedValue([]),
+      getGameDockOverlayState: vi.fn().mockResolvedValue(false),
+      onGameDockOverlayChanged: vi.fn().mockImplementation(async (cb: (active: boolean) => void) => {
+        overlayListeners.add(cb);
+        return () => overlayListeners.delete(cb);
+      }),
+    };
+    const spyBridge = vi.spyOn(bridgeModule, "getNativeBridge").mockReturnValue(mockBridge);
+
+    const { container } = render(<MenuBarWindowApp />);
+    const flushAsync = async () => {
+      await act(async () => {
+        await new Promise((r) => setTimeout(r, 20));
+      });
+    };
+    await flushAsync();
+    await flushAsync();
+
+    const strip = container.querySelector(".gg-mb-strip") as HTMLElement;
+    expect(strip).toBeTruthy();
+    expect(strip.className).toContain("is-autohidden");
+    expect(setClickThroughSpy).toHaveBeenLastCalledWith("menubar-0", []);
+
+    await act(async () => {
+      for (const fn of overlayListeners) fn(true);
+      await new Promise((r) => setTimeout(r, 20));
+    });
+    expect(strip.className).not.toContain("is-autohidden");
+    const lastInteractiveCall = setClickThroughSpy.mock.calls[setClickThroughSpy.mock.calls.length - 1];
+    expect(lastInteractiveCall?.[0]).toBe("menubar-0");
+    expect(lastInteractiveCall?.[1]?.length).toBeGreaterThan(0);
+
+    await act(async () => {
+      for (const fn of overlayListeners) fn(false);
+      await new Promise((r) => setTimeout(r, 20));
+    });
+    expect(strip.className).toContain("is-autohidden");
     expect(setClickThroughSpy).toHaveBeenLastCalledWith("menubar-0", []);
 
     spyBridge.mockRestore();
