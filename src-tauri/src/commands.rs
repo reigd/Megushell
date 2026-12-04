@@ -8,6 +8,9 @@ use std::path::Path;
 use std::sync::atomic::Ordering;
 use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
 
+pub(crate) const DISABLE_BROWSER_CONTEXT_MENU_SCRIPT: &str =
+    "window.addEventListener('contextmenu', function(e) { e.preventDefault(); }, true);";
+
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SystemAppearanceDto {
@@ -78,6 +81,14 @@ pub struct BackdropBlurRectsSpecDto {
     pub rects: Vec<RegionRectDto>,
     pub blur_sigma: f32,
     pub saturation: f32,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct RecycleBinStateDto {
+    pub has_items: bool,
+    pub item_count: u64,
+    pub total_size_bytes: u64,
 }
 
 #[derive(Debug, Serialize)]
@@ -311,7 +322,7 @@ fn schedule_glass_gpu_idle_release() {
 }
 
 #[tauri::command]
-pub fn set_window_click_through_rects(
+pub async fn set_window_click_through_rects(
     app: AppHandle,
     window_label: String,
     rects: Vec<RegionRectDto>,
@@ -331,14 +342,22 @@ pub fn set_window_click_through_rects(
         })
         .collect();
     let count = u32::try_from(native_rects.len()).unwrap_or(0);
-    let ptr = if count == 0 {
-        std::ptr::null()
-    } else {
-        native_rects.as_ptr()
-    };
-    // SAFETY: `hwnd` belongs to an active Tauri window and `ptr` has `count` elements.
-    let res = unsafe { ffi::gg_set_window_click_through_rects(hwnd, ptr, count) };
-    if window_label == "dock" && count > 0 {
+    let label_is_dock = window_label == "dock";
+
+    tauri::async_runtime::spawn_blocking(move || {
+        let ptr = if count == 0 {
+            std::ptr::null()
+        } else {
+            native_rects.as_ptr()
+        };
+        // SAFETY: `hwnd` belongs to an active Tauri window and `ptr` has `count` elements.
+        let res = unsafe { ffi::gg_set_window_click_through_rects(hwnd, ptr, count) };
+        ffi::check_result(res)
+    })
+    .await
+    .map_err(|e| AppError::Invalid(format!("worker join failed: {e}")))??;
+
+    if label_is_dock && count > 0 {
         let dock_win = win.clone();
         let _ = win.run_on_main_thread(move || {
             let _ = dock_win;
@@ -346,7 +365,7 @@ pub fn set_window_click_through_rects(
             let _ = unsafe { ffi::gg_sync_webview_drop_targets(hwnd) };
         });
     }
-    ffi::check_result(res)
+    Ok(())
 }
 
 #[tauri::command]
@@ -369,21 +388,21 @@ pub async fn sync_window_backdrop_blur(
     } else {
         1.0
     };
-    // SAFETY: `hwnd` belongs to an active Tauri window; scalars clamped above.
-    let res = unsafe {
-        ffi::gg_sync_window_backdrop_blur(
-            hwnd,
-            u8::from(spec.enabled),
-            spec.x,
-            spec.y,
-            spec.width.max(0),
-            spec.height.max(0),
-            spec.radius.max(0),
-            sigma,
-            saturation,
-        )
-    };
-    ffi::check_result(res)
+    let enabled = u8::from(spec.enabled);
+    let x = spec.x;
+    let y = spec.y;
+    let w = spec.width.max(0);
+    let h = spec.height.max(0);
+    let r = spec.radius.max(0);
+    tauri::async_runtime::spawn_blocking(move || {
+        // SAFETY: `hwnd` belongs to an active Tauri window; scalars clamped above.
+        let res = unsafe {
+            ffi::gg_sync_window_backdrop_blur(hwnd, enabled, x, y, w, h, r, sigma, saturation)
+        };
+        ffi::check_result(res)
+    })
+    .await
+    .map_err(|e| AppError::Invalid(format!("worker join failed: {e}")))?
 }
 
 #[tauri::command]
@@ -420,23 +439,21 @@ pub async fn sync_window_backdrop_blur_rects(
         })
         .collect();
     let count = u32::try_from(native_rects.len()).unwrap_or(0);
-    let ptr = if count == 0 {
-        std::ptr::null()
-    } else {
-        native_rects.as_ptr()
-    };
-    // SAFETY: `hwnd` belongs to an active Tauri window; `ptr` points to `count` rects.
-    let res = unsafe {
-        ffi::gg_sync_window_backdrop_blur_rects(
-            hwnd,
-            u8::from(spec.enabled && count > 0),
-            ptr,
-            count,
-            sigma,
-            saturation,
-        )
-    };
-    ffi::check_result(res)
+    let enabled = u8::from(spec.enabled && count > 0);
+    tauri::async_runtime::spawn_blocking(move || {
+        let ptr = if count == 0 {
+            std::ptr::null()
+        } else {
+            native_rects.as_ptr()
+        };
+        // SAFETY: `hwnd` belongs to an active Tauri window; `ptr` points to `count` rects.
+        let res = unsafe {
+            ffi::gg_sync_window_backdrop_blur_rects(hwnd, enabled, ptr, count, sigma, saturation)
+        };
+        ffi::check_result(res)
+    })
+    .await
+    .map_err(|e| AppError::Invalid(format!("worker join failed: {e}")))?
 }
 
 #[tauri::command]
@@ -470,6 +487,7 @@ pub async fn toggle_overlay_spike(
                 "overlay-spike",
                 WebviewUrl::App("index.html?window=overlay-spike".into()),
             )
+            .initialization_script(DISABLE_BROWSER_CONTEXT_MENU_SCRIPT)
             .title("GGShell Overlay Spike")
             .inner_size(600.0, 200.0)
             .transparent(true)
@@ -588,90 +606,107 @@ pub(crate) fn set_menu_keyboard_hook_mode_internal(
 }
 
 #[tauri::command]
-pub fn set_menu_keyboard_hook(
+pub async fn set_menu_keyboard_hook(
     app: AppHandle,
-    state: tauri::State<'_, AppState>,
     enabled: bool,
     swallow_nav_keys: bool,
 ) -> AppResult<()> {
-    set_menu_keyboard_hook_mode_internal(
-        &app,
-        &state,
-        enabled,
-        if swallow_nav_keys { 1 } else { 0 },
-    )
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app
+            .try_state::<AppState>()
+            .ok_or_else(|| AppError::Invalid("app state unavailable".into()))?;
+        set_menu_keyboard_hook_mode_internal(
+            &app,
+            &state,
+            enabled,
+            if swallow_nav_keys { 1 } else { 0 },
+        )
+    })
+    .await
+    .map_err(|e| AppError::Invalid(format!("worker join failed: {e}")))?
 }
 
 #[tauri::command]
-pub fn set_spike_appbar(
-    state: tauri::State<'_, AppState>,
+pub async fn set_spike_appbar(
+    app: AppHandle,
     enabled: bool,
     height_px: i32,
 ) -> AppResult<Vec<MonitorSnapshotDto>> {
-    if enabled {
-        let clamped_h = height_px.clamp(16, 160);
-        let mons = read_monitors_internal()?;
-        let primary = mons
-            .iter()
-            .find(|m| m.is_primary)
-            .or_else(|| mons.first())
-            .ok_or_else(|| AppError::Invalid("no monitor available".into()))?;
-        let mut out_l = 0;
-        let mut out_t = 0;
-        let mut out_r = 0;
-        let mut out_b = 0;
-        // SAFETY: Valid pointers and primary monitor bounds.
-        let res = unsafe {
-            ffi::gg_appbar_set(
-                1,
-                1,
-                primary.left,
-                primary.top,
-                primary.right,
-                primary.top + clamped_h,
-                &mut out_l,
-                &mut out_t,
-                &mut out_r,
-                &mut out_b,
-            )
-        };
-        ffi::check_result(res)?;
-        state.appbar_reserved.store(true, Ordering::Release);
-    } else {
-        // SAFETY: Removes AppBar ID 1 if registered.
-        let res = unsafe { ffi::gg_appbar_remove(1) };
-        ffi::check_result(res)?;
-        state.appbar_reserved.store(false, Ordering::Release);
-    }
-    read_monitors_internal()
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app
+            .try_state::<AppState>()
+            .ok_or_else(|| AppError::Invalid("app state unavailable".into()))?;
+        if enabled {
+            let clamped_h = height_px.clamp(16, 160);
+            let mons = read_monitors_internal()?;
+            let primary = mons
+                .iter()
+                .find(|m| m.is_primary)
+                .or_else(|| mons.first())
+                .ok_or_else(|| AppError::Invalid("no monitor available".into()))?;
+            let mut out_l = 0;
+            let mut out_t = 0;
+            let mut out_r = 0;
+            let mut out_b = 0;
+            // SAFETY: Valid pointers and primary monitor bounds.
+            let res = unsafe {
+                ffi::gg_appbar_set(
+                    1,
+                    1,
+                    primary.left,
+                    primary.top,
+                    primary.right,
+                    primary.top + clamped_h,
+                    &mut out_l,
+                    &mut out_t,
+                    &mut out_r,
+                    &mut out_b,
+                )
+            };
+            ffi::check_result(res)?;
+            state.appbar_reserved.store(true, Ordering::Release);
+        } else {
+            // SAFETY: Removes AppBar ID 1 if registered.
+            let res = unsafe { ffi::gg_appbar_remove(1) };
+            ffi::check_result(res)?;
+            state.appbar_reserved.store(false, Ordering::Release);
+        }
+        read_monitors_internal()
+    })
+    .await
+    .map_err(|e| AppError::Invalid(format!("worker join failed: {e}")))?
 }
 
 #[tauri::command]
-pub fn get_fullscreen_state(monitor_index: i32) -> AppResult<FullscreenStateDto> {
-    let mut is_fs = 0u8;
-    let mut is_max = 0u8;
-    let mut is_d3d = 0u8;
-    let mut quns = 0i32;
-    let mut fg = 0isize;
-    // SAFETY: Stack pointers valid.
-    let res = unsafe {
-        ffi::gg_query_fullscreen_state_ex(
-            monitor_index,
-            &mut is_fs,
-            &mut is_max,
-            &mut is_d3d,
-            &mut quns,
-            &mut fg,
-        )
-    };
-    ffi::check_result(res)?;
-    Ok(FullscreenStateDto {
-        is_fullscreen: is_fs != 0,
-        is_maximized: is_max != 0,
-        is_d3d_exclusive: is_d3d != 0,
-        quns_code: quns,
-        foreground_hwnd: fg,
+pub async fn get_fullscreen_state(monitor_index: i32) -> AppResult<FullscreenStateDto> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut is_fs = 0u8;
+        let mut is_max = 0u8;
+        let mut is_d3d = 0u8;
+        let mut quns = 0i32;
+        let mut fg = 0isize;
+        // SAFETY: Stack pointers valid.
+        let res = unsafe {
+            ffi::gg_query_fullscreen_state_ex(
+                monitor_index,
+                &mut is_fs,
+                &mut is_max,
+                &mut is_d3d,
+                &mut quns,
+                &mut fg,
+            )
+        };
+        ffi::check_result(res)?;
+        Ok(FullscreenStateDto {
+            is_fullscreen: is_fs != 0,
+            is_maximized: is_max != 0,
+            is_d3d_exclusive: is_d3d != 0,
+            quns_code: quns,
+            foreground_hwnd: fg,
+        })
     })
+    .await
+    .map_err(|e| AppError::Invalid(format!("worker join failed: {e}")))?
 }
 
 #[tauri::command]
@@ -780,10 +815,14 @@ pub async fn enumerate_windows(
 }
 
 #[tauri::command]
-pub fn activate_window(hwnd: isize) -> AppResult<()> {
-    // SAFETY: Native validates `IsWindow(hwnd)`.
-    let res = unsafe { ffi::gg_activate_window(hwnd) };
-    ffi::check_result(res)
+pub async fn activate_window(hwnd: isize) -> AppResult<()> {
+    tauri::async_runtime::spawn_blocking(move || {
+        // SAFETY: Native validates `IsWindow(hwnd)`.
+        let res = unsafe { ffi::gg_activate_window(hwnd) };
+        ffi::check_result(res)
+    })
+    .await
+    .map_err(|e| AppError::Invalid(format!("worker join failed: {e}")))?
 }
 
 #[tauri::command]
@@ -1125,13 +1164,20 @@ pub async fn load_dock_config(
 }
 
 #[tauri::command]
-pub fn save_dock_config(
+pub async fn save_dock_config(
     app: AppHandle,
-    state: tauri::State<'_, AppState>,
     config: DockPersistedConfigDto,
 ) -> AppResult<()> {
-    let config_path = state.app_data_dir.join("dock.json");
-    write_dock_config_atomic(&config_path, &config)?;
+    let app_data_dir = app
+        .try_state::<AppState>()
+        .ok_or_else(|| AppError::Invalid("app state unavailable".into()))?
+        .app_data_dir
+        .clone();
+    let config_path = app_data_dir.join("dock.json");
+    let to_save = config.clone();
+    tauri::async_runtime::spawn_blocking(move || write_dock_config_atomic(&config_path, &to_save))
+        .await
+        .map_err(|e| AppError::Invalid(format!("worker join failed: {e}")))??;
     let _ = app.emit("ggshell://dock-config-changed", config);
     Ok(())
 }
@@ -1168,28 +1214,16 @@ pub async fn enumerate_background_apps() -> AppResult<Vec<BackgroundAppProcessDt
 }
 
 #[tauri::command]
-pub fn launch_dock_app(target: DockLaunchTargetDto) -> AppResult<()> {
+pub async fn launch_dock_app(target: DockLaunchTargetDto) -> AppResult<()> {
     let c_kind = ffi::to_cstring(&target.kind)?;
     let c_exe = ffi::to_cstring(&target.exe_path)?;
     let c_aumid = ffi::to_cstring(&target.aumid)?;
     let c_args = ffi::to_cstring(&target.args)?;
+    let open_files = target.open_files;
 
-    if target.open_files.is_empty() {
-        let c_empty = ffi::to_cstring("")?;
-        // SAFETY: Valid null-terminated strings for duration of call.
-        let res = unsafe {
-            ffi::gg_launch_target(
-                c_kind.as_ptr(),
-                c_exe.as_ptr(),
-                c_aumid.as_ptr(),
-                c_args.as_ptr(),
-                c_empty.as_ptr(),
-            )
-        };
-        ffi::check_result(res)?;
-    } else {
-        for file_path in &target.open_files {
-            let c_file = ffi::to_cstring(file_path)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        if open_files.is_empty() {
+            let c_empty = ffi::to_cstring("")?;
             // SAFETY: Valid null-terminated strings for duration of call.
             let res = unsafe {
                 ffi::gg_launch_target(
@@ -1197,13 +1231,30 @@ pub fn launch_dock_app(target: DockLaunchTargetDto) -> AppResult<()> {
                     c_exe.as_ptr(),
                     c_aumid.as_ptr(),
                     c_args.as_ptr(),
-                    c_file.as_ptr(),
+                    c_empty.as_ptr(),
                 )
             };
             ffi::check_result(res)?;
+        } else {
+            for file_path in &open_files {
+                let c_file = ffi::to_cstring(file_path)?;
+                // SAFETY: Valid null-terminated strings for duration of call.
+                let res = unsafe {
+                    ffi::gg_launch_target(
+                        c_kind.as_ptr(),
+                        c_exe.as_ptr(),
+                        c_aumid.as_ptr(),
+                        c_args.as_ptr(),
+                        c_file.as_ptr(),
+                    )
+                };
+                ffi::check_result(res)?;
+            }
         }
-    }
-    Ok(())
+        Ok(())
+    })
+    .await
+    .map_err(|e| AppError::Invalid(format!("worker join failed: {e}")))?
 }
 
 #[tauri::command]
@@ -1337,68 +1388,75 @@ pub fn set_shell_autostart(enabled: bool) -> AppResult<bool> {
 }
 
 #[tauri::command]
-pub fn set_dock_appbar(
-    state: tauri::State<'_, AppState>,
+pub async fn set_dock_appbar(
+    app: AppHandle,
     position: String,
     thickness_px: i32,
     monitor_index: usize,
     enabled: bool,
 ) -> AppResult<Vec<MonitorSnapshotDto>> {
-    const DOCK_APPBAR_ID: u32 = 2;
-    if enabled {
-        let edge_code: u32 = match position.as_str() {
-            "left" => 0,
-            "top" => 1,
-            "right" => 2,
-            "bottom" => 3,
-            other => return Err(AppError::Invalid(format!("invalid dock position: {other}"))),
-        };
-        let mons = read_monitors_internal()?;
-        let mon = mons
-            .get(monitor_index)
-            .or_else(|| mons.iter().find(|m| m.is_primary))
-            .or_else(|| mons.first())
-            .ok_or_else(|| AppError::Invalid("no monitor available".into()))?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app
+            .try_state::<AppState>()
+            .ok_or_else(|| AppError::Invalid("app state unavailable".into()))?;
+        const DOCK_APPBAR_ID: u32 = 2;
+        if enabled {
+            let edge_code: u32 = match position.as_str() {
+                "left" => 0,
+                "top" => 1,
+                "right" => 2,
+                "bottom" => 3,
+                other => return Err(AppError::Invalid(format!("invalid dock position: {other}"))),
+            };
+            let mons = read_monitors_internal()?;
+            let mon = mons
+                .get(monitor_index)
+                .or_else(|| mons.iter().find(|m| m.is_primary))
+                .or_else(|| mons.first())
+                .ok_or_else(|| AppError::Invalid("no monitor available".into()))?;
 
-        let span = if edge_code == 0 || edge_code == 2 {
-            (mon.right - mon.left).max(96)
-        } else {
-            (mon.bottom - mon.top).max(96)
-        };
-        let clamped = thickness_px.clamp(24, (span / 3).max(24));
-        let (l, t, r, b) = match edge_code {
-            0 => (mon.left, mon.top, mon.left + clamped, mon.bottom),
-            1 => (mon.left, mon.top, mon.right, mon.top + clamped),
-            2 => (mon.right - clamped, mon.top, mon.right, mon.bottom),
-            _ => (mon.left, mon.bottom - clamped, mon.right, mon.bottom),
-        };
-        let mut out_l = 0;
-        let mut out_t = 0;
-        let mut out_r = 0;
-        let mut out_b = 0;
-        // SAFETY: Valid pointers and monitor bounds.
-        let res = unsafe {
-            ffi::gg_appbar_set(
-                DOCK_APPBAR_ID,
-                edge_code,
-                l,
-                t,
-                r,
-                b,
-                &mut out_l,
-                &mut out_t,
-                &mut out_r,
-                &mut out_b,
-            )
-        };
-        ffi::check_result(res)?;
-        state.dock_appbar_reserved.store(true, Ordering::Release);
-    } else if state.dock_appbar_reserved.swap(false, Ordering::AcqRel) {
-        // SAFETY: Removes AppBar ID 2 if registered.
-        let res = unsafe { ffi::gg_appbar_remove(DOCK_APPBAR_ID) };
-        ffi::check_result(res)?;
-    }
-    read_monitors_internal()
+            let span = if edge_code == 0 || edge_code == 2 {
+                (mon.right - mon.left).max(96)
+            } else {
+                (mon.bottom - mon.top).max(96)
+            };
+            let clamped = thickness_px.clamp(24, (span / 3).max(24));
+            let (l, t, r, b) = match edge_code {
+                0 => (mon.left, mon.top, mon.left + clamped, mon.bottom),
+                1 => (mon.left, mon.top, mon.right, mon.top + clamped),
+                2 => (mon.right - clamped, mon.top, mon.right, mon.bottom),
+                _ => (mon.left, mon.bottom - clamped, mon.right, mon.bottom),
+            };
+            let mut out_l = 0;
+            let mut out_t = 0;
+            let mut out_r = 0;
+            let mut out_b = 0;
+            // SAFETY: Valid pointers and monitor bounds.
+            let res = unsafe {
+                ffi::gg_appbar_set(
+                    DOCK_APPBAR_ID,
+                    edge_code,
+                    l,
+                    t,
+                    r,
+                    b,
+                    &mut out_l,
+                    &mut out_t,
+                    &mut out_r,
+                    &mut out_b,
+                )
+            };
+            ffi::check_result(res)?;
+            state.dock_appbar_reserved.store(true, Ordering::Release);
+        } else if state.dock_appbar_reserved.swap(false, Ordering::AcqRel) {
+            // SAFETY: Removes AppBar ID 2 if registered.
+            let res = unsafe { ffi::gg_appbar_remove(DOCK_APPBAR_ID) };
+            ffi::check_result(res)?;
+        }
+        read_monitors_internal()
+    })
+    .await
+    .map_err(|e| AppError::Invalid(format!("worker join failed: {e}")))?
 }
 
 pub fn ensure_dock_overlay_window_internal(
@@ -1441,6 +1499,7 @@ pub fn ensure_dock_overlay_window_internal(
                 "dock",
                 WebviewUrl::App("index.html?window=dock".into()),
             )
+            .initialization_script(DISABLE_BROWSER_CONTEXT_MENU_SCRIPT)
             .title("GGShell Dock")
             .position(left as f64 / scale, top as f64 / scale)
             .inner_size(safe_w as f64 / scale, safe_h as f64 / scale)
@@ -1684,13 +1743,18 @@ pub(crate) fn hide_and_cloak_popover(app: &AppHandle, state: &AppState) -> AppRe
 }
 
 #[tauri::command]
-pub fn reveal_popover_window(
+pub async fn reveal_popover_window(
     app: AppHandle,
-    state: tauri::State<'_, AppState>,
     seq: u64,
     open_anim: Option<PopoverOpenAnimDto>,
 ) -> AppResult<()> {
-    let _ = try_reveal_popover_for_seq(&app, &state, seq, open_anim.as_ref());
+    tauri::async_runtime::spawn_blocking(move || {
+        if let Some(state) = app.try_state::<AppState>() {
+            let _ = try_reveal_popover_for_seq(&app, &state, seq, open_anim.as_ref());
+        }
+    })
+    .await
+    .map_err(|e| AppError::Invalid(format!("worker join failed: {e}")))?;
     Ok(())
 }
 
@@ -1703,6 +1767,7 @@ pub(crate) fn get_or_create_popover_window(app: &AppHandle) -> AppResult<Webview
                 "popover",
                 WebviewUrl::App("index.html?window=popover".into()),
             )
+            .initialization_script(DISABLE_BROWSER_CONTEXT_MENU_SCRIPT)
             .title("GGShell Popover")
             .inner_size(472.0, 380.0)
             .resizable(false)
@@ -1812,23 +1877,32 @@ pub fn get_pending_dock_menu_payload(
 }
 
 #[tauri::command]
-pub fn close_popover_window(
+pub async fn close_popover_window(
     app: AppHandle,
-    state: tauri::State<'_, AppState>,
     expected_seq: Option<u64>,
 ) -> AppResult<()> {
-    if let Some(seq) = expected_seq {
-        if state.popover_reveal_seq.load(Ordering::Acquire) != seq {
-            return Ok(());
+    if let Some(state) = app.try_state::<AppState>() {
+        if let Some(seq) = expected_seq {
+            if state.popover_reveal_seq.load(Ordering::Acquire) != seq {
+                return Ok(());
+            }
+        }
+        if let Ok(mut guard) = state.pending_dock_menu.lock() {
+            *guard = None;
+        }
+        if let Ok(mut guard) = state.pending_shell_popover.lock() {
+            *guard = None;
         }
     }
-    if let Ok(mut guard) = state.pending_dock_menu.lock() {
-        *guard = None;
-    }
-    if let Ok(mut guard) = state.pending_shell_popover.lock() {
-        *guard = None;
-    }
-    hide_and_cloak_popover(&app, &state)?;
+    let app_worker = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        if let Some(state) = app_worker.try_state::<AppState>() {
+            hide_and_cloak_popover(&app_worker, &state)?;
+        }
+        Ok::<_, AppError>(())
+    })
+    .await
+    .map_err(|e| AppError::Invalid(format!("worker join failed: {e}")))??;
     let _ = app.emit("ggshell://shell-popover-closed", ());
     Ok(())
 }
@@ -1844,6 +1918,39 @@ pub fn dispatch_dock_menu_action(
     }
     let _ = app.emit("ggshell://dock-menu-action", action);
     Ok(())
+}
+
+pub(crate) fn query_recycle_bin_state_internal() -> AppResult<RecycleBinStateDto> {
+    let mut raw = ffi::GgRecycleBinState::default();
+    // SAFETY: `raw` is stack-allocated and valid for the duration of the FFI call.
+    let res = unsafe { ffi::gg_query_recycle_bin_state(&mut raw) };
+    ffi::check_result(res)?;
+    Ok(RecycleBinStateDto {
+        has_items: raw.has_items != 0,
+        item_count: raw.item_count,
+        total_size_bytes: raw.total_size_bytes,
+    })
+}
+
+#[tauri::command]
+pub async fn get_recycle_bin_state() -> AppResult<RecycleBinStateDto> {
+    tauri::async_runtime::spawn_blocking(query_recycle_bin_state_internal)
+        .await
+        .map_err(|e| AppError::Invalid(format!("worker join failed: {e}")))?
+}
+
+#[tauri::command]
+pub async fn empty_recycle_bin(app: AppHandle) -> AppResult<RecycleBinStateDto> {
+    let state = tauri::async_runtime::spawn_blocking(|| -> AppResult<RecycleBinStateDto> {
+        // SAFETY: Runs on blocking thread with STA COM init; opens native Windows confirmation UI.
+        let res = unsafe { ffi::gg_empty_recycle_bin() };
+        ffi::check_result(res)?;
+        query_recycle_bin_state_internal()
+    })
+    .await
+    .map_err(|e| AppError::Invalid(format!("worker join failed: {e}")))??;
+    let _ = app.emit("ggshell://recycle-bin-changed", state);
+    Ok(state)
 }
 
 fn resolve_icon_preview_sync(
@@ -2022,29 +2129,34 @@ pub fn ensure_game_dock_hotkey_registered(app: &AppHandle) {
 }
 
 #[tauri::command]
-pub fn set_game_dock_overlay(
+pub async fn set_game_dock_overlay(
     app: AppHandle,
-    state: tauri::State<'_, AppState>,
     active: bool,
     restore_game_focus: bool,
 ) -> AppResult<bool> {
-    if !active {
-        let _ = hide_and_cloak_popover(&app, &state);
-    }
     let dock_hwnd = app
         .get_webview_window("dock")
         .and_then(|win| hwnd_from_webview(&win).ok())
         .unwrap_or(0);
-    // SAFETY: `dock_hwnd` is either a valid HWND or 0, and pointers are handled safely in shellcore.
-    let res = unsafe {
-        ffi::gg_set_game_dock_overlay(
-            u8::from(active),
-            dock_hwnd,
-            u8::from(restore_game_focus),
-        )
-    };
-    ffi::check_result(res)?;
-    get_game_dock_overlay_state()
+    tauri::async_runtime::spawn_blocking(move || {
+        if !active {
+            if let Some(state) = app.try_state::<AppState>() {
+                let _ = hide_and_cloak_popover(&app, &state);
+            }
+        }
+        // SAFETY: `dock_hwnd` is either a valid HWND or 0, and pointers are handled safely in shellcore.
+        let res = unsafe {
+            ffi::gg_set_game_dock_overlay(
+                u8::from(active),
+                dock_hwnd,
+                u8::from(restore_game_focus),
+            )
+        };
+        ffi::check_result(res)?;
+        get_game_dock_overlay_state()
+    })
+    .await
+    .map_err(|e| AppError::Invalid(format!("worker join failed: {e}")))?
 }
 
 #[tauri::command]

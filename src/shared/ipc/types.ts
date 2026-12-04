@@ -224,6 +224,12 @@ export interface DockMenuWindowEntry {
   isMinimized: boolean;
 }
 
+export interface RecycleBinState {
+  hasItems: boolean;
+  itemCount: number;
+  totalSizeBytes: number;
+}
+
 export interface DockContextMenuPayload {
   slotId: string;
   appLabel: string;
@@ -237,6 +243,7 @@ export interface DockContextMenuPayload {
   pids: number[];
   windows: DockMenuWindowEntry[];
   openAtLogin: boolean;
+  trashHasItems?: boolean;
   anchorScreenX: number;
   anchorScreenY: number;
   position: DockPosition;
@@ -258,7 +265,8 @@ export interface DockMenuActionEvent {
     | "toggle-open-at-login"
     | "show-in-explorer"
     | "activate-window"
-    | "open-trash";
+    | "open-trash"
+    | "empty-trash";
   hwnd?: number;
 }
 
@@ -586,6 +594,9 @@ export interface NativeBridge {
   dispatchDockMenuAction(action: DockMenuActionEvent): Promise<void>;
   onDockContextMenuPayload(cb: (payload: DockContextMenuPayload) => void): Promise<() => void>;
   onDockMenuAction(cb: (action: DockMenuActionEvent) => void): Promise<() => void>;
+  getRecycleBinState(): Promise<RecycleBinState>;
+  emptyRecycleBin(): Promise<RecycleBinState>;
+  onRecycleBinChanged(cb: (state: RecycleBinState) => void): Promise<() => void>;
   onNativeFileDrop(cb: (ev: NativeFileDropEvent) => void): Promise<() => void>;
   resolveIconPreview(exePath: string, aumid: string): Promise<ResolvedIconPreview>;
   inspectDropPaths(paths: string[]): Promise<ResolvedDropApp[]>;

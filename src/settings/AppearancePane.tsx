@@ -69,6 +69,17 @@ export function AppearancePane() {
         ? t("settings.appearance.glass.notch.opaque")
         : t("settings.appearance.glass.notch.medium");
 
+  const previewBarTransition =
+    "background-color var(--gg-theme-duration) var(--gg-theme-ease), color var(--gg-theme-duration) var(--gg-theme-ease), text-shadow var(--gg-theme-duration) var(--gg-theme-ease), border-bottom-color var(--gg-theme-duration) var(--gg-theme-ease), box-shadow var(--gg-theme-duration) var(--gg-theme-ease), backdrop-filter var(--gg-theme-duration) var(--gg-theme-ease)";
+  const previewIconFilter =
+    barTone.iconDropShadow === "none"
+      ? "drop-shadow(0 0 0 rgba(0, 0, 0, 0))"
+      : barTone.iconDropShadow;
+  const previewIconStyle = {
+    filter: previewIconFilter,
+    transition: "filter var(--gg-theme-duration) var(--gg-theme-ease)",
+  };
+
   return (
     <div className="gg-set-pane-stack">
       <div className="gg-set-section-label">{t("settings.appearance.section.preview")}</div>
@@ -90,21 +101,24 @@ export function AppearancePane() {
             fontSize: 11.5,
             fontWeight: 550,
             color: barTone.textColor,
-            textShadow: barTone.textShadow,
+            textShadow: barTone.textShadow === "none" ? "0 0 0 rgba(0, 0, 0, 0)" : barTone.textShadow,
             backgroundColor: barAppearance.backgroundColor,
             backgroundImage: barAppearance.backgroundImage,
-            borderBottom: barAppearance.borderBottom,
+            borderBottom:
+              barAppearance.borderBottom === "none"
+                ? "1px solid transparent"
+                : barAppearance.borderBottom,
             boxShadow: barAppearance.boxShadow,
             backdropFilter: barAppearance.backdropFilter,
             WebkitBackdropFilter: barAppearance.backdropFilter,
-            transition: "background-color 0.18s ease, color 0.18s ease, border-color 0.18s ease",
+            transition: previewBarTransition,
           }}
         >
           <span style={{ display: "inline-flex", alignItems: "center", gap: 8 }}>
             <MenuBarLogo
               useCustomLogo={store.useCustomMenuBarLogo}
               size={13}
-              style={{ filter: barTone.iconDropShadow }}
+              style={previewIconStyle}
             />
             <strong>Finder</strong>
             <span>{t("menubar.file.title")}</span>
@@ -113,9 +127,9 @@ export function AppearancePane() {
             <span>{t("menubar.go.title")}</span>
           </span>
           <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
-            <WifiStatusIcon size={12} style={{ filter: barTone.iconDropShadow }} />
-            <SpotlightStatusIcon size={11} style={{ filter: barTone.iconDropShadow }} />
-            <ControlCenterStatusIcon size={12} style={{ filter: barTone.iconDropShadow }} />
+            <WifiStatusIcon size={12} style={previewIconStyle} />
+            <SpotlightStatusIcon size={11} style={previewIconStyle} />
+            <ControlCenterStatusIcon size={12} style={previewIconStyle} />
             <span>9:41 AM</span>
           </span>
         </div>

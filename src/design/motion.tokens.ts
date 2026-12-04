@@ -133,7 +133,9 @@ export const MOTION_TIMINGS = {
     durationSec: 0.16,
   },
   themeSwitch: {
-    durationSec: 0.22,
+    durationSec: 0.36,
+    reducedDurationSec: 0.04,
+    easing: "cubic-bezier(0.22, 1, 0.36, 1)",
   },
 } as const;
 

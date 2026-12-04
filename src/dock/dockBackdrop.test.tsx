@@ -15,6 +15,7 @@ import type { DockSettingsState } from "../shared/ipc/types";
 import * as bridgeModule from "../shared/ipc/bridge";
 import { createMockNativeBridge } from "../shared/ipc/mockNative";
 import { DockBar, syncAttentionBounceQueue } from "./DockBar";
+import { DockContextMenu } from "./DockContextMenu";
 import { DockWindowApp } from "./DockWindowApp";
 import type { DockRenderEntry } from "./dockTypes";
 
@@ -1585,5 +1586,188 @@ describe("DockBar backdrop mode", () => {
     expect(state.wasFlashing).toBe(true);
     expect(state.flashHopsRemaining).toBe(2);
     expect(state.nextHopAt).toBe(4200);
+  });
+
+  it("renders the macOS 27 Golden Gate Trash icon image unplated inside .gg-dock-trash-frame", () => {
+    const { container } = render(
+      <DockBar
+        entries={BASE_ENTRIES}
+        settings={BASE_SETTINGS}
+        slider={0.5}
+        theme="dark"
+        reduceTransparency={false}
+        reduceMotion={false}
+        launchingSlotIds={new Set()}
+        flashingSlotIds={new Set()}
+        poofs={[]}
+        isFullscreenHidden={false}
+        isD3dExclusive={false}
+        activeMenu={null}
+        onDismissMenu={() => {}}
+        onClickSlot={() => {}}
+        onOpenContextMenu={() => {}}
+        onMenuAction={() => {}}
+        onDropFiles={() => {}}
+        onReorderPinned={() => {}}
+        onRemovePinned={() => {}}
+      />,
+    );
+
+    const trashFrame = container.querySelector(".gg-dock-trash-frame");
+    expect(trashFrame).toBeTruthy();
+    expect(trashFrame?.classList.contains("gg-squircle-icon--plated")).toBe(false);
+
+    const trashImg = trashFrame?.querySelector("img.gg-dock-trash-img") as HTMLImageElement | null;
+    expect(trashImg).toBeTruthy();
+    expect(trashImg?.getAttribute("data-trash-state")).toBe("empty");
+    expect(trashImg?.getAttribute("src")).toBeTruthy();
+  });
+
+  it("switches Trash icon between empty and full states and renders Empty Trash in DockContextMenu", async () => {
+    const emptySrc = (() => {
+      const { container } = render(
+        <DockBar
+          entries={BASE_ENTRIES}
+          settings={BASE_SETTINGS}
+          slider={0.5}
+          theme="dark"
+          reduceTransparency={false}
+          reduceMotion={true}
+          launchingSlotIds={new Set()}
+          flashingSlotIds={new Set()}
+          poofs={[]}
+          isFullscreenHidden={false}
+          isD3dExclusive={false}
+          activeMenu={null}
+          onDismissMenu={() => {}}
+          onClickSlot={() => {}}
+          onOpenContextMenu={() => {}}
+          onMenuAction={() => {}}
+          onDropFiles={() => {}}
+          onReorderPinned={() => {}}
+          onRemovePinned={() => {}}
+        />,
+      );
+      return (container.querySelector("img.gg-dock-trash-img") as HTMLImageElement).getAttribute("src");
+    })();
+    cleanup();
+
+    const fullEntries: DockRenderEntry[] = BASE_ENTRIES.map((e) =>
+      e.type === "item" && e.item.kind === "trash"
+        ? { type: "item", item: { ...e.item, trashFull: true } }
+        : e,
+    );
+    const { container: fullContainer } = render(
+      <DockBar
+        entries={fullEntries}
+        settings={BASE_SETTINGS}
+        slider={0.5}
+        theme="dark"
+        reduceTransparency={false}
+        reduceMotion={true}
+        launchingSlotIds={new Set()}
+        flashingSlotIds={new Set()}
+        poofs={[]}
+        isFullscreenHidden={false}
+        isD3dExclusive={false}
+        activeMenu={null}
+        onDismissMenu={() => {}}
+        onClickSlot={() => {}}
+        onOpenContextMenu={() => {}}
+        onMenuAction={() => {}}
+        onDropFiles={() => {}}
+        onReorderPinned={() => {}}
+        onRemovePinned={() => {}}
+      />,
+    );
+    const fullImg = fullContainer.querySelector("img.gg-dock-trash-img") as HTMLImageElement;
+    expect(fullImg.getAttribute("data-trash-state")).toBe("full");
+    expect(fullImg.getAttribute("src")).toContain("trash-full");
+    expect(fullImg.getAttribute("src")).not.toBe(emptySrc);
+    cleanup();
+
+    // Trash empty context menu -> Empty Trash... disabled
+    const onActionEmpty = vi.fn();
+    const { getAllByRole: getRowsEmpty } = render(
+      <DockContextMenu
+        payload={{
+          slotId: "trash",
+          appLabel: "Trash",
+          kind: "trash",
+          exePath: "shell:RecycleBinFolder",
+          aumid: "",
+          args: "",
+          isPinned: true,
+          isRunning: false,
+          isBackgroundOnly: false,
+          pids: [],
+          windows: [],
+          openAtLogin: false,
+          trashHasItems: false,
+          anchorScreenX: 600,
+          anchorScreenY: 800,
+          position: "bottom",
+        }}
+        slider={0.5}
+        theme="dark"
+        reduceTransparency={false}
+        reduceMotion={true}
+        onAction={onActionEmpty}
+        onDismiss={() => {}}
+      />,
+    );
+    const emptyRows = getRowsEmpty("menuitem") as HTMLButtonElement[];
+    expect(emptyRows).toHaveLength(2);
+    expect(emptyRows[0]?.disabled).toBe(false);
+    expect(emptyRows[1]?.disabled).toBe(true);
+    cleanup();
+
+    // Trash full context menu -> Empty Trash... enabled, danger-styled, and dispatches empty-trash
+    vi.useFakeTimers();
+    const onActionFull = vi.fn();
+    const onDismissFull = vi.fn();
+    const { getAllByRole: getRowsFull } = render(
+      <DockContextMenu
+        payload={{
+          slotId: "trash",
+          appLabel: "Trash",
+          kind: "trash",
+          exePath: "shell:RecycleBinFolder",
+          aumid: "",
+          args: "",
+          isPinned: true,
+          isRunning: false,
+          isBackgroundOnly: false,
+          pids: [],
+          windows: [],
+          openAtLogin: false,
+          trashHasItems: true,
+          anchorScreenX: 600,
+          anchorScreenY: 800,
+          position: "bottom",
+        }}
+        slider={0.5}
+        theme="dark"
+        reduceTransparency={false}
+        reduceMotion={true}
+        onAction={onActionFull}
+        onDismiss={onDismissFull}
+      />,
+    );
+    const fullRows = getRowsFull("menuitem") as HTMLButtonElement[];
+    expect(fullRows).toHaveLength(2);
+    expect(fullRows[1]?.disabled).toBe(false);
+    expect(fullRows[1]?.classList.contains("is-danger")).toBe(true);
+    fireEvent.click(fullRows[1]!);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(50);
+    });
+    expect(onActionFull).toHaveBeenCalledWith({
+      slotId: "trash",
+      action: "empty-trash",
+      hwnd: undefined,
+    });
+    expect(onDismissFull).toHaveBeenCalled();
+    vi.useRealTimers();
   });
 });

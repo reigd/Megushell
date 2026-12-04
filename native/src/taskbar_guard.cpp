@@ -314,6 +314,9 @@ LRESULT CALLBACK taskbar_watch_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
   }
 
   if (ws.wm_taskbar_created != 0 && msg == ws.wm_taskbar_created) {
+    if (gg::is_self_taskbar_created_broadcast()) {
+      return 0;
+    }
     if (ws.should_hide.load(std::memory_order_acquire)) {
       if (check_external_flag_disarm()) {
         return 0;

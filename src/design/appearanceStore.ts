@@ -9,6 +9,7 @@ import {
 } from "../shared/ipc/types";
 import { clampUnit, type ResolvedTheme, type ThemePreference } from "./glass.tokens";
 import type { MenuBarAutohideMode } from "./menubar.tokens";
+import { MOTION_TIMINGS } from "./motion.tokens";
 import { normalizeHiddenTrayIcons } from "../menubar/trayFilter";
 
 export function normalizeAppLanguage(raw?: unknown): AppLanguage {
@@ -381,13 +382,97 @@ export const useAppearanceStore = create<AppearanceState>((set, get) => ({
   },
 }));
 
-if (typeof document !== "undefined") {
-  const applyRootPrefs = (s: AppearanceState) => {
-    const root = document.documentElement;
+const THEME_TRANSITION_CLASS = "gg-theme-transitioning";
+const THEME_TRANSITION_HOLD_MS = Math.round(MOTION_TIMINGS.themeSwitch.durationSec * 1000) + 60;
+
+/**
+ * Synchronizes root CSS flags, coordinates `gg-theme-transitioning` across theme switches
+ * (skipping initial native hydration and Reduce Motion), and listens for OS dark-mode changes.
+ */
+export function attachRootAppearanceSync(): () => void {
+  if (typeof document === "undefined") return () => {};
+
+  const root = document.documentElement;
+  const initialState = useAppearanceStore.getState();
+  let lastEffectiveTheme = resolveEffectiveTheme(
+    initialState.themePreference,
+    initialState.systemDarkMode
+  );
+  let wasSyncedFromNative = initialState.syncedFromNative;
+  let transitionTimer: ReturnType<typeof setTimeout> | null = null;
+
+  const clearTransitionClass = () => {
+    if (transitionTimer !== null) {
+      clearTimeout(transitionTimer);
+      transitionTimer = null;
+    }
+    root.classList.remove(THEME_TRANSITION_CLASS);
+  };
+
+  const applyStaticPrefs = (s: AppearanceState) => {
     root.classList.toggle("gg-reduced-motion", Boolean(s.reduceMotion));
     root.style.setProperty("--gg-text-scale", String(s.textScale));
     root.lang = normalizeAppLanguage(s.language);
   };
-  applyRootPrefs(useAppearanceStore.getState());
-  useAppearanceStore.subscribe(applyRootPrefs);
+
+  const handleStateChange = (s: AppearanceState) => {
+    applyStaticPrefs(s);
+
+    const nextEffectiveTheme = resolveEffectiveTheme(s.themePreference, s.systemDarkMode);
+    const isInitialNativeHydration = !wasSyncedFromNative && s.syncedFromNative;
+    wasSyncedFromNative = s.syncedFromNative;
+
+    if (s.reduceMotion) {
+      lastEffectiveTheme = nextEffectiveTheme;
+      clearTransitionClass();
+      return;
+    }
+
+    if (isInitialNativeHydration) {
+      lastEffectiveTheme = nextEffectiveTheme;
+      return;
+    }
+
+    if (nextEffectiveTheme !== lastEffectiveTheme) {
+      lastEffectiveTheme = nextEffectiveTheme;
+      if (transitionTimer !== null) {
+        clearTimeout(transitionTimer);
+      }
+      root.classList.add(THEME_TRANSITION_CLASS);
+      transitionTimer = setTimeout(() => {
+        transitionTimer = null;
+        root.classList.remove(THEME_TRANSITION_CLASS);
+      }, THEME_TRANSITION_HOLD_MS);
+    }
+  };
+
+  applyStaticPrefs(initialState);
+  const unsubscribeStore = useAppearanceStore.subscribe(handleStateChange);
+
+  let cleanupMediaQuery: (() => void) | null = null;
+  if (typeof window !== "undefined" && typeof window.matchMedia === "function") {
+    const mql = window.matchMedia("(prefers-color-scheme: dark)");
+    if (mql) {
+      const onMediaChange = () => {
+        void useAppearanceStore.getState().syncSystemAppearance();
+      };
+      if (typeof mql.addEventListener === "function") {
+        mql.addEventListener("change", onMediaChange);
+        cleanupMediaQuery = () => mql.removeEventListener("change", onMediaChange);
+      } else if (typeof mql.addListener === "function") {
+        mql.addListener(onMediaChange);
+        cleanupMediaQuery = () => mql.removeListener(onMediaChange);
+      }
+    }
+  }
+
+  return () => {
+    unsubscribeStore();
+    cleanupMediaQuery?.();
+    clearTransitionClass();
+  };
+}
+
+if (typeof document !== "undefined") {
+  attachRootAppearanceSync();
 }

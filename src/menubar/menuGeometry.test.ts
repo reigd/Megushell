@@ -12,6 +12,8 @@ import {
   nextMenuNavIndex,
   resolveFrontmostAppDisplayName,
   resolveMenuBarAutohideState,
+  resolveMenuBarClickThroughRects,
+  withTimeoutFallback,
 } from "./menuGeometry";
 
 const MOCK_STATUS: SystemStatusSnapshot = {
@@ -393,5 +395,117 @@ describe("menuGeometry & builders", () => {
     expect(tallSub.openedSide).toBe("left");
     expect(tallSub.left).toBeGreaterThanOrEqual(compactBounds.left);
     expect(tallSub.top + 260).toBeLessThanOrEqual(compactBounds.bottom);
+  });
+
+  it("resolves desktop interactive rect, autohide edge strip, and game click-through passthrough until Ctrl+]", () => {
+    const fullWidth = 1920;
+    const barHeightPx = 30;
+    const scale = 1.25;
+
+    // On desktop with menuBarAutohide="never", full strip is interactive.
+    const neverDesktop = resolveMenuBarAutohideState({
+      mode: "never",
+      isFullscreen: false,
+      isD3dExclusive: false,
+      isHoveredTopEdge: false,
+      isMenuOpen: false,
+    });
+    expect(
+      resolveMenuBarClickThroughRects({
+        autohideState: neverDesktop,
+        isFullscreen: false,
+        isD3dExclusive: false,
+        gameOverlayReveal: false,
+        fullWidth,
+        barHeightPx,
+        scale,
+      })
+    ).toEqual([{ x: 0, y: 0, width: fullWidth, height: barHeightPx, radius: 0 }]);
+
+    // During fullscreen games, Menu Bar is click-through until Ctrl+] (`gameOverlayReveal`),
+    // even when visually kept on screen in "never" mode.
+    const neverGame = resolveMenuBarAutohideState({
+      mode: "never",
+      isFullscreen: true,
+      isD3dExclusive: false,
+      isHoveredTopEdge: false,
+      isMenuOpen: false,
+    });
+    expect(
+      resolveMenuBarClickThroughRects({
+        autohideState: neverGame,
+        isFullscreen: true,
+        isD3dExclusive: false,
+        gameOverlayReveal: false,
+        fullWidth,
+        barHeightPx,
+        scale,
+      })
+    ).toEqual([]);
+    expect(
+      resolveMenuBarClickThroughRects({
+        autohideState: neverGame,
+        isFullscreen: true,
+        isD3dExclusive: false,
+        gameOverlayReveal: true,
+        fullWidth,
+        barHeightPx,
+        scale,
+      })
+    ).toEqual([{ x: 0, y: 0, width: fullWidth, height: barHeightPx, radius: 0 }]);
+
+    // D3D exclusive games stay click-through before Ctrl+].
+    const d3dState = resolveMenuBarAutohideState({
+      mode: "never",
+      isFullscreen: true,
+      isD3dExclusive: true,
+      isHoveredTopEdge: true,
+      isMenuOpen: false,
+    });
+    expect(
+      resolveMenuBarClickThroughRects({
+        autohideState: d3dState,
+        isFullscreen: true,
+        isD3dExclusive: true,
+        gameOverlayReveal: false,
+        fullWidth,
+        barHeightPx,
+        scale,
+      })
+    ).toEqual([]);
+
+    // "always" autohide on desktop exposes thin top edge hover trigger strip.
+    const alwaysDesktop = resolveMenuBarAutohideState({
+      mode: "always",
+      isFullscreen: false,
+      isD3dExclusive: false,
+      isHoveredTopEdge: false,
+      isMenuOpen: false,
+    });
+    expect(
+      resolveMenuBarClickThroughRects({
+        autohideState: alwaysDesktop,
+        isFullscreen: false,
+        isD3dExclusive: false,
+        gameOverlayReveal: false,
+        fullWidth,
+        barHeightPx,
+        scale,
+      })
+    ).toEqual([{ x: 0, y: 0, width: fullWidth, height: 4, radius: 0 }]);
+  });
+
+  it("bounds pre-open metadata refreshes with withTimeoutFallback", async () => {
+    const fast = await withTimeoutFallback(Promise.resolve("fresh"), "cached", 200);
+    expect(fast).toBe("fresh");
+
+    const slow = await withTimeoutFallback(
+      new Promise<string>(() => {
+        // intentionally never settles
+      }),
+      "cached",
+      15
+    );
+    expect(slow).toBe("cached");
   });
 });

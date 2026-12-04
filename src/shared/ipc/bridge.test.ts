@@ -45,4 +45,21 @@ describe("NativeBridge sandbox fallback", () => {
     expect(await bridge.setShellAutostart(false)).toBe(false);
     expect(await bridge.getShellAutostart()).toBe(false);
   });
+
+  it("queries and empties mock recycle bin state and notifies subscribers", async () => {
+    const bridge = getNativeBridge();
+    const initial = await bridge.getRecycleBinState();
+    expect(initial.hasItems).toBe(true);
+    expect(initial.itemCount).toBeGreaterThan(0);
+
+    const events: boolean[] = [];
+    const unlisten = await bridge.onRecycleBinChanged((st) => events.push(st.hasItems));
+    const cleared = await bridge.emptyRecycleBin();
+    unlisten();
+
+    expect(cleared.hasItems).toBe(false);
+    expect(cleared.itemCount).toBe(0);
+    expect((await bridge.getRecycleBinState()).hasItems).toBe(false);
+    expect(events).toEqual([false]);
+  });
 });

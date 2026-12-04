@@ -213,6 +213,7 @@ export const RU_MESSAGES: Record<MessageKey, string> = {
   "dock.trash": "Корзина",
   "dock.menu.aria": "Параметры Dock для {label}",
   "dock.menu.open": "Открыть",
+  "dock.menu.emptyTrash": "Очистить Корзину...",
   "dock.menu.options": "Параметры",
   "dock.menu.stopBackground": "Завершить фоновую работу",
   "dock.menu.newFinderWindow": "Новое окно Finder",

@@ -20,6 +20,7 @@ export interface DockSlotItem {
   iconKey?: string;
   iconDataUrl: string | null;
   iconFullBleed: boolean;
+  trashFull?: boolean;
   isPinned: boolean;
   isRecent: boolean;
   indicator: DockIndicatorState;

@@ -21,9 +21,11 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cmath>
 #include <condition_variable>
 #include <cwchar>
+#include <memory>
 #include <mutex>
 #include <thread>
 #include <unordered_map>
@@ -582,9 +584,12 @@ struct PendingCloseAnim {
 };
 
 struct TestSampleRequest {
+  std::mutex mtx;
+  std::condition_variable cv;
+  bool done = false;
   int32_t sx = 0;
   int32_t sy = 0;
-  const std::vector<HWND>* exclude_hwnds = nullptr;
+  std::vector<HWND> exclude_hwnds;
   int r = 0;
   int g = 0;
   int b = 0;
@@ -592,6 +597,9 @@ struct TestSampleRequest {
 };
 
 struct StripLuminanceRequest {
+  std::mutex mtx;
+  std::condition_variable cv;
+  bool done = false;
   uint32_t monitor_index = 0;
   int32_t left = 0;
   int32_t top = 0;
@@ -2494,61 +2502,97 @@ LRESULT CALLBACK blur_msg_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lp
       }
       break;
     case WM_GG_BLUR_SAMPLE_TEST: {
-      auto* req = reinterpret_cast<TestSampleRequest*>(wparam);
-      if (!req || rt.init_failed || !rt.mag_initialized) return 0;
-      constexpr int32_t kBox = 16;
-      MagRoiCapturer cap;
-      const std::vector<HWND> empty_excl;
-      const auto& base_excl = req->exclude_hwnds ? *req->exclude_hwnds : empty_excl;
-      if (cap.capture_roi(
-              req->sx - kBox / 2,
-              req->sy - kBox / 2,
-              kBox,
-              kBox,
-              base_excl,
-              nullptr,
-              nullptr) &&
-          cap.captured_w > 0 && cap.captured_h > 0 &&
-          cap.pixels.size() >= static_cast<size_t>(cap.captured_h) * cap.captured_stride) {
-        const int32_t cx = cap.captured_w / 2;
-        const int32_t cy = cap.captured_h / 2;
-        const uint8_t* px = cap.pixels.data() +
-                            static_cast<size_t>(cy) * cap.captured_stride +
-                            static_cast<size_t>(cx) * 4u;
-        req->b = px[0];
-        req->g = px[1];
-        req->r = px[2];
-        req->ok = true;
+      std::unique_ptr<std::shared_ptr<TestSampleRequest>> req_holder(
+          reinterpret_cast<std::shared_ptr<TestSampleRequest>*>(wparam));
+      if (!req_holder || !*req_holder) return 0;
+      const auto req = *req_holder;
+      if (!rt.init_failed && rt.mag_initialized) {
+        constexpr int32_t kBox = 16;
+        MagRoiCapturer cap;
+        if (cap.capture_roi(
+                req->sx - kBox / 2,
+                req->sy - kBox / 2,
+                kBox,
+                kBox,
+                req->exclude_hwnds,
+                nullptr,
+                nullptr) &&
+            cap.captured_w > 0 && cap.captured_h > 0 &&
+            cap.pixels.size() >= static_cast<size_t>(cap.captured_h) * cap.captured_stride) {
+          const int32_t cx = cap.captured_w / 2;
+          const int32_t cy = cap.captured_h / 2;
+          const uint8_t* px = cap.pixels.data() +
+                              static_cast<size_t>(cy) * cap.captured_stride +
+                              static_cast<size_t>(cx) * 4u;
+          std::lock_guard<std::mutex> lk(req->mtx);
+          req->b = px[0];
+          req->g = px[1];
+          req->r = px[2];
+          req->ok = true;
+        }
+        cap.destroy();
       }
-      cap.destroy();
+      {
+        std::lock_guard<std::mutex> lk(req->mtx);
+        req->done = true;
+        req->cv.notify_all();
+      }
       return 0;
     }
     case WM_GG_BLUR_SAMPLE_STRIP_LUM: {
-      auto* req = reinterpret_cast<StripLuminanceRequest*>(wparam);
-      if (!req || rt.init_failed || !rt.mag_initialized || req->width < 4 || req->height < 4) {
-        return 0;
+      std::unique_ptr<std::shared_ptr<StripLuminanceRequest>> req_holder(
+          reinterpret_cast<std::shared_ptr<StripLuminanceRequest>*>(wparam));
+      if (!req_holder || !*req_holder) return 0;
+      const auto req = *req_holder;
+      if (!rt.init_failed && rt.mag_initialized && req->width >= 4 && req->height >= 4) {
+        const RECT strip_roi{
+            req->left - 8,
+            req->top - 8,
+            req->left + req->width + 8,
+            req->top + req->height + 8,
+        };
+        std::vector<HWND> strip_exclude;
+        const std::vector<HWND> all_excl = build_exclude_list(rt);
+        strip_exclude.reserve(all_excl.size());
+        for (HWND h : all_excl) {
+          if (!h || !IsWindow(h) || !IsWindowVisible(h)) continue;
+          RECT wrc{};
+          RECT inter{};
+          if (GetWindowRect(h, &wrc) && IntersectRect(&inter, &wrc, &strip_roi)) {
+            strip_exclude.push_back(h);
+          }
+        }
+        std::sort(strip_exclude.begin(), strip_exclude.end());
+
+        MagRoiCapturer& cap = rt.strip_luminance_capturers[req->monitor_index];
+        if (cap.capture_roi(
+                req->left,
+                req->top,
+                req->width,
+                req->height,
+                strip_exclude,
+                nullptr,
+                nullptr) &&
+            cap.captured_w > 0 && cap.captured_h > 0 &&
+            cap.pixels.size() >= static_cast<size_t>(cap.captured_h) * cap.captured_stride) {
+          gg::StripLuminanceSample sample{};
+          gg::compute_bgra_strip_zone_luminance(
+              cap.pixels.data(),
+              cap.captured_w,
+              cap.captured_h,
+              cap.captured_stride,
+              req->left_zone_width,
+              req->right_zone_width,
+              sample);
+          std::lock_guard<std::mutex> lk(req->mtx);
+          req->sample = sample;
+          req->ok = true;
+        }
       }
-      const std::vector<HWND> exclude_list = build_exclude_list(rt);
-      MagRoiCapturer& cap = rt.strip_luminance_capturers[req->monitor_index];
-      if (cap.capture_roi(
-              req->left,
-              req->top,
-              req->width,
-              req->height,
-              exclude_list,
-              nullptr,
-              nullptr) &&
-          cap.captured_w > 0 && cap.captured_h > 0 &&
-          cap.pixels.size() >= static_cast<size_t>(cap.captured_h) * cap.captured_stride) {
-        gg::compute_bgra_strip_zone_luminance(
-            cap.pixels.data(),
-            cap.captured_w,
-            cap.captured_h,
-            cap.captured_stride,
-            req->left_zone_width,
-            req->right_zone_width,
-            req->sample);
-        req->ok = true;
+      {
+        std::lock_guard<std::mutex> lk(req->mtx);
+        req->done = true;
+        req->cv.notify_all();
       }
       return 0;
     }
@@ -2856,20 +2900,25 @@ bool sample_composited_rgb_for_test(
   auto& rt = blur_rt();
   HWND target = rt.msg_hwnd_atomic.load(std::memory_order_acquire);
   if (!target || !IsWindow(target)) return false;
-  TestSampleRequest req{};
-  req.sx = sx;
-  req.sy = sy;
-  req.exclude_hwnds = &exclude_hwnds;
-  DWORD_PTR res = 0;
-  if (!SendMessageTimeoutW(
-          target, WM_GG_BLUR_SAMPLE_TEST, reinterpret_cast<WPARAM>(&req), 0,
-          SMTO_NORMAL, 2000, &res)) {
+
+  auto req = std::make_shared<TestSampleRequest>();
+  req->sx = sx;
+  req->sy = sy;
+  req->exclude_hwnds = exclude_hwnds;
+  auto* holder = new std::shared_ptr<TestSampleRequest>(req);
+  if (!PostMessageW(target, WM_GG_BLUR_SAMPLE_TEST, reinterpret_cast<WPARAM>(holder), 0)) {
+    delete holder;
     return false;
   }
-  if (!req.ok) return false;
-  out_r = req.r;
-  out_g = req.g;
-  out_b = req.b;
+
+  std::unique_lock<std::mutex> lk(req->mtx);
+  if (!req->cv.wait_for(lk, std::chrono::milliseconds(2000), [&] { return req->done; })) {
+    return false;
+  }
+  if (!req->ok) return false;
+  out_r = req->r;
+  out_g = req->g;
+  out_b = req->b;
   return true;
 }
 
@@ -2945,33 +2994,37 @@ bool sample_live_strip_luminance(
     StripLuminanceSample& out_sample) noexcept {
   out_sample = StripLuminanceSample{0.5, 0.5, 0.5};
   if (width_px < 4 || height_px < 4) return false;
-  ensure_runtime_started();
-  auto& rt = blur_rt();
-  HWND target = rt.msg_hwnd_atomic.load(std::memory_order_acquire);
-  if (!target || !IsWindow(target)) return false;
+  try {
+    ensure_runtime_started();
+    auto& rt = blur_rt();
+    HWND target = rt.msg_hwnd_atomic.load(std::memory_order_acquire);
+    if (!target || !IsWindow(target)) return false;
 
-  StripLuminanceRequest req{};
-  req.monitor_index = monitor_index;
-  req.left = left_px;
-  req.top = top_px;
-  req.width = width_px;
-  req.height = height_px;
-  req.left_zone_width = left_zone_width_px;
-  req.right_zone_width = right_zone_width_px;
-  DWORD_PTR res = 0;
-  if (!SendMessageTimeoutW(
-          target,
-          WM_GG_BLUR_SAMPLE_STRIP_LUM,
-          reinterpret_cast<WPARAM>(&req),
-          0,
-          SMTO_ABORTIFHUNG,
-          500,
-          &res)) {
+    auto req = std::make_shared<StripLuminanceRequest>();
+    req->monitor_index = monitor_index;
+    req->left = left_px;
+    req->top = top_px;
+    req->width = width_px;
+    req->height = height_px;
+    req->left_zone_width = left_zone_width_px;
+    req->right_zone_width = right_zone_width_px;
+
+    auto* holder = new std::shared_ptr<StripLuminanceRequest>(req);
+    if (!PostMessageW(target, WM_GG_BLUR_SAMPLE_STRIP_LUM, reinterpret_cast<WPARAM>(holder), 0)) {
+      delete holder;
+      return false;
+    }
+
+    std::unique_lock<std::mutex> lk(req->mtx);
+    if (!req->cv.wait_for(lk, std::chrono::milliseconds(500), [&] { return req->done; })) {
+      return false;
+    }
+    if (!req->ok) return false;
+    out_sample = req->sample;
+    return true;
+  } catch (...) {
     return false;
   }
-  if (!req.ok) return false;
-  out_sample = req.sample;
-  return true;
 }
 
 }  // namespace gg

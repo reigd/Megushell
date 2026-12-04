@@ -15,9 +15,12 @@
   transition:
     transform 0.2s cubic-bezier(0.22, 1, 0.36, 1),
     opacity 0.16s ease,
-    background-color 0.18s ease,
-    border-color 0.18s ease,
-    color 0.18s ease;
+    background-color var(--gg-theme-duration) var(--gg-theme-ease),
+    border-bottom-color var(--gg-theme-duration) var(--gg-theme-ease),
+    box-shadow var(--gg-theme-duration) var(--gg-theme-ease),
+    color var(--gg-theme-duration) var(--gg-theme-ease),
+    text-shadow var(--gg-theme-duration) var(--gg-theme-ease),
+    backdrop-filter var(--gg-theme-duration) var(--gg-theme-ease);
 }
 
 .gg-mb-strip.is-autohidden {
@@ -41,11 +44,17 @@
 
 .gg-mb-left,
 .gg-mb-right {
-  transition: color 0.18s ease;
+  transition:
+    color var(--gg-theme-duration) var(--gg-theme-ease),
+    text-shadow var(--gg-theme-duration) var(--gg-theme-ease);
 }
 
 .gg-reduced-motion .gg-mb-left,
-.gg-reduced-motion .gg-mb-right {
+.gg-reduced-motion .gg-mb-right,
+.gg-reduced-motion .gg-mb-btn svg,
+.gg-reduced-motion .gg-mb-btn svg path,
+.gg-reduced-motion .gg-mb-btn svg rect,
+.gg-reduced-motion .gg-mb-btn svg circle {
   transition: none;
 }
 
@@ -66,6 +75,10 @@
   inset: 0;
   pointer-events: none;
   z-index: 0;
+}
+
+.gg-mb-static-tint {
+  transition: background-color var(--gg-theme-duration) var(--gg-theme-ease);
 }
 
 .gg-mb-static-wallpaper {
@@ -240,6 +253,15 @@
   filter: var(--gg-mb-icon-shadow, none);
   display: block;
   flex-shrink: 0;
+  transition: filter var(--gg-theme-duration) var(--gg-theme-ease);
+}
+
+.gg-mb-btn svg path,
+.gg-mb-btn svg rect,
+.gg-mb-btn svg circle {
+  transition:
+    fill var(--gg-theme-duration) var(--gg-theme-ease),
+    stroke var(--gg-theme-duration) var(--gg-theme-ease);
 }
 
 .gg-mb-tray-group {
@@ -2341,4 +2363,108 @@
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+/* Smooth theme & adaptive contrast transitions across menus, Control Center, popovers & dialogs */
+.gg-mac-window,
+.gg-mac-titlebar,
+.gg-fq-list,
+.gg-dialog-hint,
+.gg-power-emblem,
+.gg-mac-btn {
+  transition:
+    background-color var(--gg-theme-duration) var(--gg-theme-ease),
+    color var(--gg-theme-duration) var(--gg-theme-ease),
+    border-color var(--gg-theme-duration) var(--gg-theme-ease),
+    box-shadow var(--gg-theme-duration) var(--gg-theme-ease);
+}
+
+.gg-menu-list,
+.gg-menu-separator,
+.gg-menu-section-header,
+.gg-menu-badge,
+.gg-menu-search-label,
+.gg-menu-search-input-wrap,
+.gg-menu-search-input {
+  transition:
+    background-color var(--gg-theme-duration) var(--gg-theme-ease),
+    color var(--gg-theme-duration) var(--gg-theme-ease),
+    border-color var(--gg-theme-duration) var(--gg-theme-ease);
+}
+
+.gg-cc-glass-tile > .glass-surface__content {
+  transition:
+    background-color var(--gg-theme-duration) var(--gg-theme-ease),
+    color var(--gg-theme-duration) var(--gg-theme-ease),
+    text-shadow var(--gg-theme-duration) var(--gg-theme-ease);
+}
+
+.gg-cc-glass-tile svg {
+  transition: filter var(--gg-theme-duration) var(--gg-theme-ease);
+}
+
+.gg-cc-floating-root {
+  transition: text-shadow var(--gg-theme-duration) var(--gg-theme-ease);
+}
+
+.gg-cc-pill-sub,
+.gg-cc-np-art,
+.gg-cc-np-title,
+.gg-cc-np-sub,
+.gg-cc-slider-title,
+.gg-cc-slider-link,
+.gg-cc-dev-badge,
+.gg-status-popover-wrap,
+.gg-status-sub,
+.gg-status-pill,
+.gg-cal-clock-time,
+.gg-cal-clock-sec,
+.gg-cal-clock-period,
+.gg-cal-clock-date,
+.gg-cal-month-title,
+.gg-cal-dow,
+.gg-net-title,
+.gg-net-status-pill,
+.gg-net-connection-row,
+.gg-net-name,
+.gg-net-sub,
+.gg-sound-pct,
+.gg-sound-section-title,
+.gg-input-title,
+.gg-input-active-pill,
+.gg-input-code-badge,
+.gg-spot-input,
+.gg-spot-native-display,
+.gg-spot-placeholder,
+.gg-spot-sub,
+.gg-spot-cat,
+.gg-spot-empty,
+.gg-mac-slider-track,
+.gg-mac-slider-fill,
+.gg-mac-slider-thin-rail,
+.gg-mac-slider-thin-fill,
+.gg-tray-drawer-caption {
+  transition:
+    background-color var(--gg-theme-duration) var(--gg-theme-ease),
+    color var(--gg-theme-duration) var(--gg-theme-ease),
+    border-color var(--gg-theme-duration) var(--gg-theme-ease),
+    box-shadow var(--gg-theme-duration) var(--gg-theme-ease);
+}
+
+.gg-theme-transitioning .gg-menu-row,
+.gg-theme-transitioning .gg-cc-pill-btn,
+.gg-theme-transitioning .gg-cc-circle-btn,
+.gg-theme-transitioning .gg-cc-edit-btn,
+.gg-theme-transitioning .gg-cc-disc,
+.gg-theme-transitioning .gg-cc-output-btn,
+.gg-theme-transitioning .gg-spot-row,
+.gg-theme-transitioning .gg-popover-device-btn,
+.gg-theme-transitioning .gg-cal-nav-btn,
+.gg-theme-transitioning .gg-cal-cell,
+.gg-theme-transitioning .gg-mac-btn,
+.gg-theme-transitioning .gg-tray-drawer-tile,
+.gg-theme-transitioning .gg-tray-drawer-refresh {
+  transition-property: background-color, color, border-color, box-shadow;
+  transition-duration: var(--gg-theme-duration);
+  transition-timing-function: var(--gg-theme-ease);
 }

@@ -37,6 +37,7 @@ bool sample_composited_rgb_for_test(
     int& out_g,
     int& out_b);
 HWND find_explorer_shell_tray_hwnd() noexcept;
+bool is_self_taskbar_created_broadcast() noexcept;
 HWND get_backdrop_blur_hwnd(HWND owner_hwnd) noexcept;
 struct StripLuminanceSample {
   double overall = 0.5;
@@ -2884,4 +2885,359 @@ TEST(ShellCoreM5, TrayIconMonitorInterceptsShellNotifyIconGetRectAndClicks) {
     EXPECT_STRNE(icons[i].id, icon_id.c_str());
   }
   gg_free_tray_icons(icons, count);
+}
+
+TEST(ShellCoreM5, TraySelfTaskbarBroadcastDoesNotYieldShadowOrDropIcons) {
+  static UINT s_taskbar_created_msg = 0;
+  static std::atomic<bool> s_armed{false};
+  static std::atomic<bool> s_saw_taskbar_created{false};
+  static std::atomic<bool> s_saw_shadow_on_top{false};
+  static std::atomic<bool> s_saw_self_broadcast{false};
+  static HWND s_expected_shadow_hwnd = nullptr;
+  static NOTIFYICONDATAW* s_nid_ptr = nullptr;
+  static std::atomic<bool> s_notify_added{false};
+
+  s_taskbar_created_msg = RegisterWindowMessageW(L"TaskbarCreated");
+  s_armed.store(false);
+  s_saw_taskbar_created.store(false);
+  s_saw_shadow_on_top.store(false);
+  s_saw_self_broadcast.store(false);
+  s_expected_shadow_hwnd = nullptr;
+  s_nid_ptr = nullptr;
+  s_notify_added.store(false);
+
+  auto test_wnd_proc = +[](HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) -> LRESULT {
+    if (s_taskbar_created_msg != 0 && msg == s_taskbar_created_msg && s_armed.load()) {
+      s_saw_taskbar_created.store(true);
+      s_saw_shadow_on_top.store(FindWindowW(L"Shell_TrayWnd", nullptr) == s_expected_shadow_hwnd);
+      s_saw_self_broadcast.store(gg::is_self_taskbar_created_broadcast());
+      if (s_nid_ptr && !s_notify_added.exchange(true)) {
+        Shell_NotifyIconW(NIM_ADD, s_nid_ptr);
+      }
+      return 0;
+    }
+    return DefWindowProcW(hwnd, msg, wp, lp);
+  };
+
+  struct SelfBroadcastGuard {
+    HWND owner_wnd = nullptr;
+    HINSTANCE inst = GetModuleHandleW(nullptr);
+    const wchar_t* cls_name = L"GGTestTraySelfBroadcastWnd";
+    bool registered = false;
+    NOTIFYICONDATAW nid{};
+    ~SelfBroadcastGuard() {
+      s_armed.store(false);
+      if (s_notify_added.load()) {
+        Shell_NotifyIconW(NIM_DELETE, &nid);
+      }
+      gg_stop_tray_monitor();
+      if (owner_wnd && IsWindow(owner_wnd)) {
+        DestroyWindow(owner_wnd);
+      }
+      if (registered) {
+        UnregisterClassW(cls_name, inst);
+      }
+      s_nid_ptr = nullptr;
+      s_expected_shadow_hwnd = nullptr;
+    }
+  } guard;
+
+  WNDCLASSEXW wc{};
+  wc.cbSize = sizeof(wc);
+  wc.lpfnWndProc = test_wnd_proc;
+  wc.hInstance = guard.inst;
+  wc.lpszClassName = guard.cls_name;
+  ASSERT_NE(RegisterClassExW(&wc), 0);
+  guard.registered = true;
+
+  guard.owner_wnd = CreateWindowExW(
+      0,
+      guard.cls_name,
+      L"TraySelfBroadcastTest",
+      WS_OVERLAPPEDWINDOW,
+      0,
+      0,
+      100,
+      100,
+      nullptr,
+      nullptr,
+      guard.inst,
+      nullptr);
+  ASSERT_NE(guard.owner_wnd, nullptr);
+
+  ASSERT_EQ(gg_start_tray_monitor(nullptr, nullptr).code, 0);
+  HWND shadow_hwnd = FindWindowW(L"Shell_TrayWnd", nullptr);
+  ASSERT_NE(shadow_hwnd, nullptr);
+  s_expected_shadow_hwnd = shadow_hwnd;
+
+  GgMonitorInfo* mons = nullptr;
+  uint32_t mon_count = 0;
+  ASSERT_EQ(gg_get_monitors(&mons, &mon_count).code, 0);
+  ASSERT_GE(mon_count, 1u);
+  const GgMonitorInfo primary = mons[0];
+  gg_free_monitors(mons);
+
+  AppBarGuard ab_guard{9955};
+  int32_t out_l = 0, out_t = 0, out_r = 0, out_b = 0;
+  ASSERT_EQ(
+      gg_appbar_set(9955, 1, primary.left, primary.work_top, primary.right, primary.work_top + 24, &out_l, &out_t, &out_r, &out_b).code,
+      0);
+
+  guard.nid.cbSize = sizeof(NOTIFYICONDATAW);
+  guard.nid.hWnd = guard.owner_wnd;
+  guard.nid.uID = 77u;
+  guard.nid.uFlags = NIF_ICON | NIF_TIP;
+  guard.nid.hIcon = LoadIconW(nullptr, IDI_APPLICATION);
+  wcscpy_s(guard.nid.szTip, L"GGSelfBroadcast Icon");
+  s_nid_ptr = &guard.nid;
+
+  // Pump any pending messages from AppBar setup before arming.
+  {
+    MSG m{};
+    while (PeekMessageW(&m, nullptr, 0, 0, PM_REMOVE)) {
+      TranslateMessage(&m);
+      DispatchMessageW(&m);
+    }
+  }
+
+  s_armed.store(true);
+  ASSERT_EQ(gg_tray_refresh_icons().code, 0);
+
+  bool found_icon = false;
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(3500);
+  while (std::chrono::steady_clock::now() < deadline) {
+    MSG m{};
+    while (PeekMessageW(&m, nullptr, 0, 0, PM_REMOVE)) {
+      TranslateMessage(&m);
+      DispatchMessageW(&m);
+    }
+    if (s_saw_taskbar_created.load() && s_notify_added.load()) {
+      GgTrayIconInfo* icons = nullptr;
+      uint32_t count = 0;
+      if (gg_enumerate_tray_icons(&icons, &count).code == 0) {
+        for (uint32_t i = 0; i < count; ++i) {
+          if (icons[i].owner_hwnd == reinterpret_cast<intptr_t>(guard.owner_wnd) && icons[i].uid == 77u) {
+            found_icon = true;
+            break;
+          }
+        }
+        gg_free_tray_icons(icons, count);
+      }
+      if (found_icon) break;
+    }
+    Sleep(15);
+  }
+
+  EXPECT_TRUE(s_saw_taskbar_created.load());
+  EXPECT_TRUE(s_saw_shadow_on_top.load());
+  EXPECT_TRUE(s_saw_self_broadcast.load());
+  EXPECT_TRUE(found_icon);
+}
+
+TEST(ShellCoreM5, TrayPostYieldRecoveryRecapturesMissedIcons) {
+  static UINT s_taskbar_created_msg = 0;
+  static std::atomic<bool> s_armed{false};
+  static std::atomic<bool> s_registered{false};
+  static NOTIFYICONDATAW* s_nid_ptr = nullptr;
+
+  s_taskbar_created_msg = RegisterWindowMessageW(L"TaskbarCreated");
+  s_armed.store(false);
+  s_registered.store(false);
+  s_nid_ptr = nullptr;
+
+  auto test_wnd_proc = +[](HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) -> LRESULT {
+    if (s_taskbar_created_msg != 0 && msg == s_taskbar_created_msg && s_armed.load()) {
+      if (s_nid_ptr && !s_registered.exchange(true)) {
+        Shell_NotifyIconW(NIM_ADD, s_nid_ptr);
+      }
+      return 0;
+    }
+    return DefWindowProcW(hwnd, msg, wp, lp);
+  };
+
+  struct PostYieldGuard {
+    HWND owner_wnd = nullptr;
+    HINSTANCE inst = GetModuleHandleW(nullptr);
+    const wchar_t* cls_name = L"GGTestTrayPostYieldWnd";
+    bool registered = false;
+    NOTIFYICONDATAW nid{};
+    ~PostYieldGuard() {
+      s_armed.store(false);
+      if (s_registered.load()) {
+        Shell_NotifyIconW(NIM_DELETE, &nid);
+      }
+      gg_stop_tray_monitor();
+      if (owner_wnd && IsWindow(owner_wnd)) {
+        DestroyWindow(owner_wnd);
+      }
+      if (registered) {
+        UnregisterClassW(cls_name, inst);
+      }
+      s_nid_ptr = nullptr;
+    }
+  } guard;
+
+  WNDCLASSEXW wc{};
+  wc.cbSize = sizeof(wc);
+  wc.lpfnWndProc = test_wnd_proc;
+  wc.hInstance = guard.inst;
+  wc.lpszClassName = guard.cls_name;
+  ASSERT_NE(RegisterClassExW(&wc), 0);
+  guard.registered = true;
+
+  guard.owner_wnd = CreateWindowExW(
+      0,
+      guard.cls_name,
+      L"TrayPostYieldTest",
+      WS_OVERLAPPEDWINDOW,
+      0,
+      0,
+      100,
+      100,
+      nullptr,
+      nullptr,
+      guard.inst,
+      nullptr);
+  ASSERT_NE(guard.owner_wnd, nullptr);
+
+  ASSERT_EQ(gg_start_tray_monitor(nullptr, nullptr).code, 0);
+
+  guard.nid.cbSize = sizeof(NOTIFYICONDATAW);
+  guard.nid.hWnd = guard.owner_wnd;
+  guard.nid.uID = 88u;
+  guard.nid.uFlags = NIF_ICON | NIF_TIP;
+  guard.nid.hIcon = LoadIconW(nullptr, IDI_INFORMATION);
+  wcscpy_s(guard.nid.szTip, L"GGPostYield Icon");
+  s_nid_ptr = &guard.nid;
+
+  // Drain initial TaskbarCreated before arming.
+  {
+    MSG m{};
+    while (PeekMessageW(&m, nullptr, 0, 0, PM_REMOVE)) {
+      TranslateMessage(&m);
+      DispatchMessageW(&m);
+    }
+  }
+
+  {
+    gg::ScopedYieldShadowTray yield_guard;
+    s_armed.store(true);
+  }
+
+  bool found_icon = false;
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(3500);
+  while (std::chrono::steady_clock::now() < deadline) {
+    MSG m{};
+    while (PeekMessageW(&m, nullptr, 0, 0, PM_REMOVE)) {
+      TranslateMessage(&m);
+      DispatchMessageW(&m);
+    }
+    if (s_registered.load()) {
+      GgTrayIconInfo* icons = nullptr;
+      uint32_t count = 0;
+      if (gg_enumerate_tray_icons(&icons, &count).code == 0) {
+        for (uint32_t i = 0; i < count; ++i) {
+          if (icons[i].owner_hwnd == reinterpret_cast<intptr_t>(guard.owner_wnd) && icons[i].uid == 88u) {
+            found_icon = true;
+            break;
+          }
+        }
+        gg_free_tray_icons(icons, count);
+      }
+      if (found_icon) break;
+    }
+    Sleep(15);
+  }
+
+  EXPECT_TRUE(s_registered.load());
+  EXPECT_TRUE(found_icon);
+}
+
+TEST(ShellCoreM5, QueryRecycleBinStateValidatesNullAndReturnsConsistentState) {
+  const GgResult null_res = gg_query_recycle_bin_state(nullptr);
+  EXPECT_NE(null_res.code, 0);
+
+  GgRecycleBinState st{};
+  st.has_items = 99;
+  const GgResult ok_res = gg_query_recycle_bin_state(&st);
+  EXPECT_EQ(ok_res.code, 0);
+  const uint8_t expected = (st.item_count > 0ULL || st.total_size_bytes > 0ULL) ? 1 : 0;
+  EXPECT_EQ(st.has_items, expected);
+}
+
+TEST(ShellCoreMenuBarFreeze, CrossThreadClickThroughDoesNotDeadlockBlockedOwnerThread) {
+  HINSTANCE inst = GetModuleHandleW(nullptr);
+  const wchar_t* cls_name = L"GGTestCrossThreadPassthroughWnd";
+  WNDCLASSEXW wc{};
+  wc.cbSize = sizeof(wc);
+  wc.lpfnWndProc = DefWindowProcW;
+  wc.hInstance = inst;
+  wc.lpszClassName = cls_name;
+  ASSERT_NE(RegisterClassExW(&wc), 0);
+
+  HWND owner = CreateWindowExW(
+      WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+      cls_name,
+      L"CrossThreadPassthrough",
+      WS_POPUP | WS_VISIBLE,
+      0,
+      0,
+      200,
+      32,
+      nullptr,
+      nullptr,
+      inst,
+      nullptr);
+  ASSERT_NE(owner, nullptr);
+
+  // Deliberately do NOT pump messages on the owner thread while waiting on the worker thread.
+  // Before adding SWP_ASYNCWINDOWPOS to apply_passthrough_style, cross-thread SetWindowPos
+  // deadlocked the worker thread against the blocked owner thread.
+  std::atomic<bool> worker_finished{false};
+  GgResult worker_res{};
+  std::thread worker([&]() {
+    const GgRegionRect rect{0, 0, 200, 32, 0};
+    worker_res = gg_set_window_click_through_rects(reinterpret_cast<intptr_t>(owner), nullptr, 0);
+    if (worker_res.code == 0) {
+      worker_res = gg_set_window_click_through_rects(reinterpret_cast<intptr_t>(owner), &rect, 1);
+    }
+    worker_finished.store(true, std::memory_order_release);
+  });
+
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(1500);
+  while (!worker_finished.load(std::memory_order_acquire) &&
+         std::chrono::steady_clock::now() < deadline) {
+    Sleep(10);
+  }
+  const bool finished_promptly = worker_finished.load(std::memory_order_acquire);
+  if (worker.joinable()) {
+    worker.join();
+  }
+
+  DestroyWindow(owner);
+  UnregisterClassW(cls_name, inst);
+
+  EXPECT_TRUE(finished_promptly);
+  EXPECT_EQ(worker_res.code, 0) << worker_res.message;
+}
+
+TEST(ShellCoreMenuBarFreeze, RepeatedStripLuminanceSystemStatusAndRecentItemsRemainStable) {
+  for (int i = 0; i < 3; ++i) {
+    GgTopLuminanceZones zones{};
+    const GgResult lum_res = gg_sample_monitor_top_luminance_zones(0, 24, 300, 300, &zones);
+    EXPECT_EQ(lum_res.code, 0) << lum_res.message;
+    EXPECT_GE(zones.overall, 0.0);
+    EXPECT_LE(zones.overall, 1.0);
+  }
+
+  GgSystemStatus st1{};
+  GgSystemStatus st2{};
+  EXPECT_EQ(gg_query_system_status(&st1).code, 0);
+  EXPECT_EQ(gg_query_system_status(&st2).code, 0);
+
+  GgRecentItem* recent = nullptr;
+  uint32_t count = 0;
+  const GgResult rec_res = gg_enumerate_recent_items(&recent, &count);
+  EXPECT_EQ(rec_res.code, 0) << rec_res.message;
+  gg_free_recent_items(recent);
 }

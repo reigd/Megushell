@@ -939,3 +939,46 @@
   background: rgba(255, 159, 10, 0.32);
   border-color: rgba(255, 159, 10, 0.72);
 }
+
+/* Smooth theme transitions across dev sandboxes */
+.gg-sandbox-page,
+.gg-inspector-bar,
+.gg-meta-chip,
+.gg-control-card,
+.gg-segmented,
+.gg-seg-btn,
+.gg-notch-btn,
+.gg-small-btn,
+.gg-toggle-btn,
+.gg-toggle-chip,
+.gg-stage-canvas,
+.gg-menubar-host,
+.gg-matrix-cell,
+.gg-matrix-badge,
+.gg-matrix-spec,
+.gg-audit-card,
+.gg-icon-slot-pill,
+.gg-select,
+.gg-dock-dot,
+.gg-dock-hover-text,
+.gg-popover-body,
+.gg-popover-meta,
+.gg-popover-divider,
+.gg-popover-section-label,
+.gg-popover-device {
+  transition:
+    background-color var(--gg-theme-duration) var(--gg-theme-ease),
+    color var(--gg-theme-duration) var(--gg-theme-ease),
+    border-color var(--gg-theme-duration) var(--gg-theme-ease),
+    box-shadow var(--gg-theme-duration) var(--gg-theme-ease);
+}
+
+.gg-menubar-inner {
+  transition:
+    color var(--gg-theme-duration) var(--gg-theme-ease),
+    text-shadow var(--gg-theme-duration) var(--gg-theme-ease);
+}
+
+.gg-menubar-inner svg {
+  transition: filter var(--gg-theme-duration) var(--gg-theme-ease);
+}

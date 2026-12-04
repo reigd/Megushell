@@ -138,6 +138,14 @@ export function DockContextMenu({
 
     if (payload.kind === "trash") {
       out.push({ id: "open-trash", label: translate(language, "dock.menu.open"), action: "open-trash" });
+      out.push({ type: "separator", id: "sep-trash" });
+      out.push({
+        id: "empty-trash",
+        label: translate(language, "dock.menu.emptyTrash"),
+        action: "empty-trash",
+        disabled: !payload.trashHasItems,
+        danger: Boolean(payload.trashHasItems),
+      });
       return out;
     }
 
@@ -221,7 +229,7 @@ export function DockContextMenu({
   );
 
   const actionableRows = useMemo(
-    () => rows.filter((r): r is MenuRowDef => "label" in r),
+    () => rows.filter((r): r is MenuRowDef => "label" in r && !r.disabled),
     [rows]
   );
 
@@ -288,6 +296,7 @@ export function DockContextMenu({
       }
 
       const curIdx = actionableRows.findIndex((r) => r.id === highlightedId);
+      if (actionableRows.length === 0) return;
       if (key === "ArrowDown") {
         setHighlightedId(actionableRows[(curIdx + 1) % actionableRows.length]?.id ?? null);
       } else if (key === "ArrowUp") {

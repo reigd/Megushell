@@ -43,7 +43,7 @@ const COMPACT_DOCK_ITEMS: readonly DockSampleEntry[] = [
   { id: "browser", label: "Safari", icon: "browser", fullBleed: true, indicator: "running" },
   { id: "notes", label: "Notes", icon: "notes", fullBleed: true, indicator: "background" },
   { id: "legacy", label: "Mixer", icon: "legacy-win", fullBleed: false, indicator: "none", dividerAfter: true },
-  { id: "trash", label: "Trash", icon: "trash", fullBleed: false, indicator: "none" },
+  { id: "trash", label: "Trash", icon: "trash", fullBleed: true, indicator: "none" },
 ];
 
 const COMPACT_MENU_ITEMS: readonly MenuEntry[] = [

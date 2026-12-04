@@ -1,4 +1,6 @@
 import { useId, type SVGProps } from "react";
+import trashEmptyUrl from "./trash/trash-empty.svg";
+import trashFullUrl from "./trash/trash-full.svg";
 
 interface IconProps extends SVGProps<SVGSVGElement> {
   size?: number;
@@ -569,9 +571,11 @@ export function MediaPauseIcon({ size = 20, ...rest }: IconProps) {
 export function DockSampleIcon({
   kind,
   size = 52,
+  trashFull = false,
 }: {
   kind: "finder" | "browser" | "terminal" | "music" | "notes" | "settings" | "legacy-win" | "trash";
   size?: number;
+  trashFull?: boolean;
 }) {
   if (kind === "finder") {
     return (
@@ -682,24 +686,17 @@ export function DockSampleIcon({
       </svg>
     );
   }
-  // Trash slot (metallic translucent basket readable on both clear & solid light/dark glass)
+  // Trash slot (macOS 27 Golden Gate frosted Liquid Glass bin)
+  const trashSrc = trashFull ? trashFullUrl : trashEmptyUrl;
   return (
-    <svg width={size * 0.84} height={size * 0.84} viewBox="0 0 56 56" fill="none" aria-hidden="true">
-      <defs>
-        <linearGradient id="gg-trash-body" x1="0" y1="0" x2="1" y2="1">
-          <stop offset="0%" stopColor="#d8e1ec" stopOpacity="0.92" />
-          <stop offset="100%" stopColor="#8fa0b5" stopOpacity="0.88" />
-        </linearGradient>
-      </defs>
-      <path
-        d="M14 14H42L39.5 47C39.3 49 37.8 50.5 35.8 50.5H20.2C18.2 50.5 16.7 49 16.5 47L14 14Z"
-        fill="url(#gg-trash-body)"
-        stroke="#5d6e84"
-        strokeOpacity="0.72"
-        strokeWidth="1.7"
-      />
-      <ellipse cx="28" cy="14" rx="14" ry="3.6" fill="#edf2f7" stroke="#5d6e84" strokeOpacity="0.78" strokeWidth="1.5" />
-      <path d="M22 21L23 44M28 21V44M34 21L33 44" stroke="#3c4b5e" strokeOpacity="0.48" strokeWidth="2" strokeLinecap="round" />
-    </svg>
+    <img
+      src={trashSrc}
+      alt=""
+      width={size}
+      height={size}
+      draggable={false}
+      className="gg-dock-trash-img"
+      data-trash-state={trashFull ? "full" : "empty"}
+    />
   );
 }

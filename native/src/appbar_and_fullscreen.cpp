@@ -5,8 +5,10 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <condition_variable>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <set>
@@ -50,11 +52,14 @@ struct AppBarEntry {
 };
 
 struct SetAppBarReq {
-  uint32_t id;
-  UINT edge;
-  RECT rc;
-  RECT out_rc;
-  HRESULT hr_ok;
+  std::mutex mtx;
+  std::condition_variable cv;
+  bool done = false;
+  uint32_t id = 0;
+  UINT edge = ABE_TOP;
+  RECT rc{};
+  RECT out_rc{};
+  HRESULT hr_ok = E_FAIL;
 };
 
 struct AppBarRuntime {
@@ -318,6 +323,9 @@ LRESULT CALLBACK appbar_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpar
 
   if (hwnd == r.msg_target) {
     if (r.wm_taskbar_created != 0 && msg == r.wm_taskbar_created) {
+      if (gg::is_self_taskbar_created_broadcast()) {
+        return 0;
+      }
       std::set<MonKey> spi_mons;
       for (auto& [id, entry] : r.bars) {
         (void)id;
@@ -347,18 +355,35 @@ LRESULT CALLBACK appbar_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpar
 
     switch (msg) {
       case WM_GG_APPBAR_SET: {
-        auto* req = reinterpret_cast<SetAppBarReq*>(lparam);
+        std::unique_ptr<std::shared_ptr<SetAppBarReq>> req_holder(
+            reinterpret_cast<std::shared_ptr<SetAppBarReq>*>(lparam));
+        if (!req_holder || !*req_holder) return 0;
+        const auto req = *req_holder;
+        const auto finish_req = [&](HRESULT hr) {
+          std::lock_guard<std::mutex> lk(req->mtx);
+          req->hr_ok = hr;
+          req->done = true;
+          req->cv.notify_all();
+        };
+
         const bool has_explorer_tray = (gg::find_explorer_shell_tray_hwnd() != nullptr);
         auto it = r.bars.find(req->id);
 
         if (!has_explorer_tray) {
           // Shell mode (no explorer.exe) or isolated desktop: manage work area directly via SPI_SETWORKAREA.
-          apply_spi_fallback_for_entry_locked(r, req->id, req->edge, req->rc, req->out_rc, req->hr_ok);
+          RECT out_rc{};
+          HRESULT hr = E_FAIL;
+          apply_spi_fallback_for_entry_locked(r, req->id, req->edge, req->rc, out_rc, hr);
+          {
+            std::lock_guard<std::mutex> lk(req->mtx);
+            req->out_rc = out_rc;
+          }
           sync_top_reservations_from_bars(r.bars);
-          if (SUCCEEDED(req->hr_ok) && req->edge == ABE_TOP) {
+          if (SUCCEEDED(hr) && req->edge == ABE_TOP) {
             gg::clamp_all_windows_below_top_appbars();
             SetTimer(r.msg_target, kPostApplyClampTimerId, 180, nullptr);
           }
+          finish_req(hr);
           return 0;
         }
 
@@ -384,7 +409,7 @@ LRESULT CALLBACK appbar_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpar
               GetModuleHandleW(nullptr),
               nullptr);
           if (!bar_hwnd) {
-            req->hr_ok = HRESULT_FROM_WIN32(GetLastError());
+            finish_req(HRESULT_FROM_WIN32(GetLastError()));
             return 0;
           }
           SetLayeredWindowAttributes(bar_hwnd, 0, 0, LWA_ALPHA);
@@ -400,12 +425,19 @@ LRESULT CALLBACK appbar_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpar
           }
           if (!abm_ok) {
             DestroyWindow(bar_hwnd);
-            apply_spi_fallback_for_entry_locked(r, req->id, req->edge, req->rc, req->out_rc, req->hr_ok);
+            RECT out_rc{};
+            HRESULT hr = E_FAIL;
+            apply_spi_fallback_for_entry_locked(r, req->id, req->edge, req->rc, out_rc, hr);
+            {
+              std::lock_guard<std::mutex> lk(req->mtx);
+              req->out_rc = out_rc;
+            }
             sync_top_reservations_from_bars(r.bars);
-            if (SUCCEEDED(req->hr_ok) && req->edge == ABE_TOP) {
+            if (SUCCEEDED(hr) && req->edge == ABE_TOP) {
               gg::clamp_all_windows_below_top_appbars();
               SetTimer(r.msg_target, kPostApplyClampTimerId, 180, nullptr);
             }
+            finish_req(hr);
             return 0;
           }
           AppBarEntry entry{};
@@ -420,21 +452,26 @@ LRESULT CALLBACK appbar_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpar
           it->second.requested = req->rc;
         }
         apply_appbar_pos(it->second);
-        req->out_rc = it->second.applied;
-        req->hr_ok = S_OK;
+        RECT applied_rc = it->second.applied;
+        HRESULT applied_hr = S_OK;
 
         HMONITOR hmon = MonitorFromRect(&req->rc, MONITOR_DEFAULTTONEAREST);
         MONITORINFO mi{};
         mi.cbSize = sizeof(mi);
         if (GetMonitorInfoW(hmon, &mi) && !verify_appbar_edge_applied(req->edge, req->rc, mi.rcWork)) {
-          apply_spi_fallback_for_entry_locked(r, req->id, req->edge, req->rc, req->out_rc, req->hr_ok);
+          apply_spi_fallback_for_entry_locked(r, req->id, req->edge, req->rc, applied_rc, applied_hr);
         }
 
+        {
+          std::lock_guard<std::mutex> lk(req->mtx);
+          req->out_rc = applied_rc;
+        }
         sync_top_reservations_from_bars(r.bars);
-        if (SUCCEEDED(req->hr_ok) && req->edge == ABE_TOP) {
+        if (SUCCEEDED(applied_hr) && req->edge == ABE_TOP) {
           gg::clamp_all_windows_below_top_appbars();
           SetTimer(r.msg_target, kPostApplyClampTimerId, 180, nullptr);
         }
+        finish_req(applied_hr);
         return 0;
       }
       case WM_GG_APPBAR_REMOVE: {
@@ -550,7 +587,8 @@ void AppBarRuntime::shutdown() {
     joiner = std::move(ui_thread);
   }
   if (target) {
-    SendMessageW(target, WM_GG_APPBAR_REMOVE_ALL, 0, 0);
+    DWORD_PTR res = 0;
+    SendMessageTimeoutW(target, WM_GG_APPBAR_REMOVE_ALL, 0, 0, SMTO_ABORTIFHUNG | SMTO_NORMAL, 2500, &res);
   }
   if (tid != 0) {
     PostThreadMessageW(tid, WM_QUIT, 0, 0);
@@ -968,20 +1006,37 @@ GgResult gg_appbar_set(
     else if (edge == 2) win_edge = ABE_RIGHT;
     else if (edge == 3) win_edge = ABE_BOTTOM;
 
-    SetAppBarReq req{};
-    req.id = id;
-    req.edge = win_edge;
-    req.rc = RECT{left, top, right, bottom};
-    req.hr_ok = E_FAIL;
+    auto req = std::make_shared<SetAppBarReq>();
+    req->id = id;
+    req->edge = win_edge;
+    req->rc = RECT{left, top, right, bottom};
+    req->hr_ok = E_FAIL;
 
-    SendMessageW(target, WM_GG_APPBAR_SET, 0, reinterpret_cast<LPARAM>(&req));
-    if (FAILED(req.hr_ok)) {
-      return gg::hr_err(req.hr_ok, "SHAppBarMessage(ABM_NEW/ABM_SETPOS) failed");
+    auto* holder = new std::shared_ptr<SetAppBarReq>(req);
+    if (!PostMessageW(target, WM_GG_APPBAR_SET, 0, reinterpret_cast<LPARAM>(holder))) {
+      const DWORD err = GetLastError();
+      delete holder;
+      return gg::win32_err(err, "PostMessageW(WM_GG_APPBAR_SET) failed");
     }
-    if (out_left) *out_left = req.out_rc.left;
-    if (out_top) *out_top = req.out_rc.top;
-    if (out_right) *out_right = req.out_rc.right;
-    if (out_bottom) *out_bottom = req.out_rc.bottom;
+
+    HRESULT hr_res = E_FAIL;
+    RECT applied_rc{};
+    {
+      std::unique_lock<std::mutex> lk(req->mtx);
+      if (!req->cv.wait_for(lk, std::chrono::milliseconds(2500), [&] { return req->done; })) {
+        return gg::err_result(ERROR_TIMEOUT, "AppBar worker timed out");
+      }
+      hr_res = req->hr_ok;
+      applied_rc = req->out_rc;
+    }
+
+    if (FAILED(hr_res)) {
+      return gg::hr_err(hr_res, "SHAppBarMessage(ABM_NEW/ABM_SETPOS) failed");
+    }
+    if (out_left) *out_left = applied_rc.left;
+    if (out_top) *out_top = applied_rc.top;
+    if (out_right) *out_right = applied_rc.right;
+    if (out_bottom) *out_bottom = applied_rc.bottom;
     return gg::ok_result();
   } catch (const std::exception& ex) {
     return gg::err_result(-1, ex.what());
@@ -993,14 +1048,18 @@ GgResult gg_appbar_set(
 GgResult gg_appbar_remove(uint32_t id) {
   auto& r = ab_rt();
   if (!r.ready || !r.msg_target) return gg::ok_result();
-  SendMessageW(r.msg_target, WM_GG_APPBAR_REMOVE, static_cast<WPARAM>(id), 0);
+  DWORD_PTR res = 0;
+  SendMessageTimeoutW(
+      r.msg_target, WM_GG_APPBAR_REMOVE, static_cast<WPARAM>(id), 0, SMTO_ABORTIFHUNG | SMTO_NORMAL, 2500, &res);
   return gg::ok_result();
 }
 
 GgResult gg_appbar_remove_all(void) {
   auto& r = ab_rt();
   if (!r.ready || !r.msg_target) return gg::ok_result();
-  SendMessageW(r.msg_target, WM_GG_APPBAR_REMOVE_ALL, 0, 0);
+  DWORD_PTR res = 0;
+  SendMessageTimeoutW(
+      r.msg_target, WM_GG_APPBAR_REMOVE_ALL, 0, 0, SMTO_ABORTIFHUNG | SMTO_NORMAL, 2500, &res);
   return gg::ok_result();
 }
 
@@ -1053,12 +1112,20 @@ GgResult gg_query_fullscreen_state_ex(
   if (has_target) {
     RECT fg_rc{};
     if (has_real_fg && is_eligible_coverage_window(fg, self_pid, target.hmon, &fg_rc)) {
-      if (quns == QUNS_BUSY) {
-        is_fs = true;
-      }
       bool fg_fs = false;
       bool fg_max = false;
       classify_window_coverage(fg, fg_rc, target, &fg_fs, &fg_max);
+      if (quns == QUNS_BUSY && !IsZoomed(fg)) {
+        constexpr int kBusyEdgeTol = 4;
+        const bool fg_covers_monitor =
+            fg_rc.left <= target.rcMonitor.left + kBusyEdgeTol &&
+            fg_rc.top <= target.rcMonitor.top + kBusyEdgeTol &&
+            fg_rc.right >= target.rcMonitor.right - kBusyEdgeTol &&
+            fg_rc.bottom >= target.rcMonitor.bottom - kBusyEdgeTol;
+        if (fg_covers_monitor) {
+          fg_fs = true;
+        }
+      }
       is_fs = is_fs || fg_fs;
       is_max = is_max || fg_max;
     }

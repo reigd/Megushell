@@ -213,6 +213,7 @@ export const UK_MESSAGES: Record<MessageKey, string> = {
   "dock.trash": "Кошик",
   "dock.menu.aria": "Параметри Dock для {label}",
   "dock.menu.open": "Відкрити",
+  "dock.menu.emptyTrash": "Очистити Кошик...",
   "dock.menu.options": "Параметри",
   "dock.menu.stopBackground": "Зупинити роботу у фоні",
   "dock.menu.newFinderWindow": "Нове вікно Finder",

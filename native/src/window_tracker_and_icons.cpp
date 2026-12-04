@@ -215,6 +215,21 @@ void clear_flashes_for_foreground_locked(
   }
 }
 
+bool is_internal_helper_window(HWND hwnd) noexcept {
+  WCHAR cls[96]{};
+  const int len = GetClassNameW(hwnd, cls, static_cast<int>(std::size(cls)));
+  if (len <= 0) return false;
+  return _wcsicmp(cls, L"GGShellBackdropBlurMsgWnd") == 0 ||
+         _wcsicmp(cls, L"GGShellBackdropBlurWnd") == 0 ||
+         _wcsicmp(cls, L"GGShellAppBarHost") == 0 ||
+         _wcsicmp(cls, L"GGShellAppBarMsg") == 0 ||
+         _wcsicmp(cls, L"GGShellShadowTrayWnd") == 0 ||
+         _wcsicmp(cls, L"GGShellWindowTrackerMsg") == 0 ||
+         _wcsicmp(cls, L"GGShellMenuHookMsg") == 0 ||
+         _wcsicmp(cls, L"GGShellMagHost") == 0 ||
+         _wcsicmp(cls, L"Magnifier") == 0;
+}
+
 void CALLBACK win_event_proc(
     HWINEVENTHOOK,
     DWORD event,
@@ -224,6 +239,14 @@ void CALLBACK win_event_proc(
     DWORD,
     DWORD) {
   if (idObject != OBJID_WINDOW || idChild != CHILDID_SELF || !hwnd) return;
+  if (event != EVENT_OBJECT_DESTROY && event != EVENT_SYSTEM_FOREGROUND) {
+    if ((GetWindowLongW(hwnd, GWL_STYLE) & WS_CHILD) != 0) return;
+    if (GetAncestor(hwnd, GA_ROOT) != hwnd) return;
+  } else if (event == EVENT_OBJECT_DESTROY) {
+    if ((GetWindowLongW(hwnd, GWL_STYLE) & WS_CHILD) != 0) return;
+  }
+  if (is_internal_helper_window(hwnd)) return;
+
   uint32_t kind = 0;
   switch (event) {
     case EVENT_SYSTEM_FOREGROUND:
@@ -242,9 +265,19 @@ void CALLBACK win_event_proc(
     case EVENT_OBJECT_HIDE:
       kind = 5;
       break;
-    case EVENT_OBJECT_NAMECHANGE:
+    case EVENT_OBJECT_NAMECHANGE: {
+      if (!IsWindowVisible(hwnd)) return;
+      if ((GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_TOOLWINDOW) != 0) return;
+      static std::atomic<ULONGLONG> last_name_emit_ms{0};
+      const ULONGLONG now = GetTickCount64();
+      ULONGLONG prev = last_name_emit_ms.load(std::memory_order_relaxed);
+      if (now - prev < 100) return;
+      if (!last_name_emit_ms.compare_exchange_strong(prev, now, std::memory_order_acq_rel)) {
+        return;
+      }
       kind = 6;
       break;
+    }
     case EVENT_SYSTEM_MINIMIZESTART:
       kind = 7;
       break;

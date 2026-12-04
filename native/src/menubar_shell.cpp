@@ -392,7 +392,8 @@ void query_network_status(
     }
   }
 
-  // Dynamically probe wlanapi.dll so machines/sandboxes without WLAN service never fail.
+  // Dynamically probe wlanapi.dll once per process so machines without WLAN service never fail
+  // and repeated status queries do not hammer the Windows loader lock.
   using FnWlanOpenHandle = DWORD(WINAPI*)(DWORD, PVOID, PDWORD, PHANDLE);
   using FnWlanCloseHandle = DWORD(WINAPI*)(HANDLE, PVOID);
   using FnWlanEnumInterfaces = DWORD(WINAPI*)(HANDLE, PVOID, PWLAN_INTERFACE_INFO_LIST*);
@@ -400,54 +401,66 @@ void query_network_status(
       DWORD(WINAPI*)(HANDLE, const GUID*, WLAN_INTF_OPCODE, PVOID, PDWORD, PVOID*, PWLAN_OPCODE_VALUE_TYPE);
   using FnWlanFreeMemory = VOID(WINAPI*)(PVOID);
 
-  if (HMODULE wlan = LoadLibraryW(L"wlanapi.dll")) {
-    auto pOpen = reinterpret_cast<FnWlanOpenHandle>(GetProcAddress(wlan, "WlanOpenHandle"));
-    auto pClose = reinterpret_cast<FnWlanCloseHandle>(GetProcAddress(wlan, "WlanCloseHandle"));
-    auto pEnum = reinterpret_cast<FnWlanEnumInterfaces>(GetProcAddress(wlan, "WlanEnumInterfaces"));
-    auto pQuery = reinterpret_cast<FnWlanQueryInterface>(GetProcAddress(wlan, "WlanQueryInterface"));
-    auto pFree = reinterpret_cast<FnWlanFreeMemory>(GetProcAddress(wlan, "WlanFreeMemory"));
-    if (pOpen && pClose && pEnum && pQuery && pFree) {
-      DWORD neg_ver = 0;
-      HANDLE client = nullptr;
-      if (pOpen(2, nullptr, &neg_ver, &client) == ERROR_SUCCESS && client) {
-        PWLAN_INTERFACE_INFO_LIST if_list = nullptr;
-        if (pEnum(client, nullptr, &if_list) == ERROR_SUCCESS && if_list) {
-          for (DWORD i = 0; i < if_list->dwNumberOfItems; ++i) {
-            const auto& iface = if_list->InterfaceInfo[i];
-            if (iface.isState != wlan_interface_state_connected) continue;
-            DWORD data_size = 0;
-            PWLAN_CONNECTION_ATTRIBUTES conn = nullptr;
-            WLAN_OPCODE_VALUE_TYPE op_type = wlan_opcode_value_type_invalid;
-            if (pQuery(
-                    client,
-                    &iface.InterfaceGuid,
-                    wlan_intf_opcode_current_connection,
-                    nullptr,
-                    &data_size,
-                    reinterpret_cast<PVOID*>(&conn),
-                    &op_type) == ERROR_SUCCESS &&
-                conn) {
-              const auto& ssid = conn->wlanAssociationAttributes.dot11Ssid;
-              const size_t len = (std::min)(static_cast<size_t>(ssid.uSSIDLength), sizeof(ssid.ucSSID));
-              std::string ssid_str(reinterpret_cast<const char*>(ssid.ucSSID), len);
-              out_signal = static_cast<uint8_t>(
-                  (std::min)(100UL, conn->wlanAssociationAttributes.wlanSignalQuality));
-              // Ethernet takes icon precedence when cable is active (per Agent.md section 3).
-              if (out_kind != 2) {
-                out_kind = 1;
-                out_name = !ssid_str.empty() ? ssid_str : (!wifi_iface_name.empty() ? wifi_iface_name : "Wi-Fi");
-                if (out_ipv4.empty()) out_ipv4 = wifi_ip;
-              }
-              pFree(conn);
-              break;
-            }
-          }
-          pFree(if_list);
-        }
-        pClose(client, nullptr);
+  struct WlanApiCache {
+    HMODULE mod = nullptr;
+    FnWlanOpenHandle pOpen = nullptr;
+    FnWlanCloseHandle pClose = nullptr;
+    FnWlanEnumInterfaces pEnum = nullptr;
+    FnWlanQueryInterface pQuery = nullptr;
+    FnWlanFreeMemory pFree = nullptr;
+    WlanApiCache() {
+      mod = LoadLibraryW(L"wlanapi.dll");
+      if (mod) {
+        pOpen = reinterpret_cast<FnWlanOpenHandle>(GetProcAddress(mod, "WlanOpenHandle"));
+        pClose = reinterpret_cast<FnWlanCloseHandle>(GetProcAddress(mod, "WlanCloseHandle"));
+        pEnum = reinterpret_cast<FnWlanEnumInterfaces>(GetProcAddress(mod, "WlanEnumInterfaces"));
+        pQuery = reinterpret_cast<FnWlanQueryInterface>(GetProcAddress(mod, "WlanQueryInterface"));
+        pFree = reinterpret_cast<FnWlanFreeMemory>(GetProcAddress(mod, "WlanFreeMemory"));
       }
     }
-    FreeLibrary(wlan);
+  };
+  static const WlanApiCache wlan_api;
+
+  if (wlan_api.pOpen && wlan_api.pClose && wlan_api.pEnum && wlan_api.pQuery && wlan_api.pFree) {
+    DWORD neg_ver = 0;
+    HANDLE client = nullptr;
+    if (wlan_api.pOpen(2, nullptr, &neg_ver, &client) == ERROR_SUCCESS && client) {
+      PWLAN_INTERFACE_INFO_LIST if_list = nullptr;
+      if (wlan_api.pEnum(client, nullptr, &if_list) == ERROR_SUCCESS && if_list) {
+        for (DWORD i = 0; i < if_list->dwNumberOfItems; ++i) {
+          const auto& iface = if_list->InterfaceInfo[i];
+          if (iface.isState != wlan_interface_state_connected) continue;
+          DWORD data_size = 0;
+          PWLAN_CONNECTION_ATTRIBUTES conn = nullptr;
+          WLAN_OPCODE_VALUE_TYPE op_type = wlan_opcode_value_type_invalid;
+          if (wlan_api.pQuery(
+                  client,
+                  &iface.InterfaceGuid,
+                  wlan_intf_opcode_current_connection,
+                  nullptr,
+                  &data_size,
+                  reinterpret_cast<PVOID*>(&conn),
+                  &op_type) == ERROR_SUCCESS &&
+              conn) {
+            const auto& ssid = conn->wlanAssociationAttributes.dot11Ssid;
+            const size_t len = (std::min)(static_cast<size_t>(ssid.uSSIDLength), sizeof(ssid.ucSSID));
+            std::string ssid_str(reinterpret_cast<const char*>(ssid.ucSSID), len);
+            out_signal = static_cast<uint8_t>(
+                (std::min)(100UL, conn->wlanAssociationAttributes.wlanSignalQuality));
+            // Ethernet takes icon precedence when cable is active (per Agent.md section 3).
+            if (out_kind != 2) {
+              out_kind = 1;
+              out_name = !ssid_str.empty() ? ssid_str : (!wifi_iface_name.empty() ? wifi_iface_name : "Wi-Fi");
+              if (out_ipv4.empty()) out_ipv4 = wifi_ip;
+            }
+            wlan_api.pFree(conn);
+            break;
+          }
+        }
+        wlan_api.pFree(if_list);
+      }
+      wlan_api.pClose(client, nullptr);
+    }
   }
 
   if (out_kind == 0 && !wifi_ip.empty()) {
@@ -641,26 +654,38 @@ void query_bluetooth_status(
   out_enabled = 0;
   out_devices_json = "[]";
 
-  HMODULE bt = LoadLibraryW(L"BluetoothAPIs.dll");
-  if (!bt) return;
-
   using FnFindFirstRadio = HANDLE(WINAPI*)(const GgBluetoothFindRadioParams*, HANDLE*);
   using FnFindRadioClose = BOOL(WINAPI*)(HANDLE);
   using FnFindFirstDevice = HANDLE(WINAPI*)(const GgBluetoothDeviceSearchParams*, GgBluetoothDeviceInfo*);
   using FnFindNextDevice = BOOL(WINAPI*)(HANDLE, GgBluetoothDeviceInfo*);
   using FnFindDeviceClose = BOOL(WINAPI*)(HANDLE);
 
-  auto pFindFirstRadio = reinterpret_cast<FnFindFirstRadio>(GetProcAddress(bt, "BluetoothFindFirstRadio"));
-  auto pFindRadioClose = reinterpret_cast<FnFindRadioClose>(GetProcAddress(bt, "BluetoothFindRadioClose"));
-  auto pFindFirstDevice = reinterpret_cast<FnFindFirstDevice>(GetProcAddress(bt, "BluetoothFindFirstDevice"));
-  auto pFindNextDevice = reinterpret_cast<FnFindNextDevice>(GetProcAddress(bt, "BluetoothFindNextDevice"));
-  auto pFindDeviceClose = reinterpret_cast<FnFindDeviceClose>(GetProcAddress(bt, "BluetoothFindDeviceClose"));
+  struct BluetoothApiCache {
+    HMODULE mod = nullptr;
+    FnFindFirstRadio pFindFirstRadio = nullptr;
+    FnFindRadioClose pFindRadioClose = nullptr;
+    FnFindFirstDevice pFindFirstDevice = nullptr;
+    FnFindNextDevice pFindNextDevice = nullptr;
+    FnFindDeviceClose pFindDeviceClose = nullptr;
+    BluetoothApiCache() {
+      mod = LoadLibraryW(L"BluetoothAPIs.dll");
+      if (mod) {
+        pFindFirstRadio = reinterpret_cast<FnFindFirstRadio>(GetProcAddress(mod, "BluetoothFindFirstRadio"));
+        pFindRadioClose = reinterpret_cast<FnFindRadioClose>(GetProcAddress(mod, "BluetoothFindRadioClose"));
+        pFindFirstDevice = reinterpret_cast<FnFindFirstDevice>(GetProcAddress(mod, "BluetoothFindFirstDevice"));
+        pFindNextDevice = reinterpret_cast<FnFindNextDevice>(GetProcAddress(mod, "BluetoothFindNextDevice"));
+        pFindDeviceClose = reinterpret_cast<FnFindDeviceClose>(GetProcAddress(mod, "BluetoothFindDeviceClose"));
+      }
+    }
+  };
+  static const BluetoothApiCache bt_api;
+  if (!bt_api.mod) return;
 
-  if (pFindFirstRadio && pFindRadioClose) {
+  if (bt_api.pFindFirstRadio && bt_api.pFindRadioClose) {
     GgBluetoothFindRadioParams params{};
     params.dwSize = sizeof(params);
     HANDLE radio = nullptr;
-    HANDLE find_radio = pFindFirstRadio(&params, &radio);
+    HANDLE find_radio = bt_api.pFindFirstRadio(&params, &radio);
     if (find_radio) {
       out_available = 1;
       out_enabled = 1;
@@ -671,7 +696,7 @@ void query_bluetooth_status(
         std::string addr;
       };
       std::vector<BtDev> devs;
-      if (pFindFirstDevice && pFindNextDevice && pFindDeviceClose) {
+      if (bt_api.pFindFirstDevice && bt_api.pFindNextDevice && bt_api.pFindDeviceClose) {
         GgBluetoothDeviceSearchParams sp{};
         sp.dwSize = sizeof(sp);
         sp.fReturnAuthenticated = TRUE;
@@ -684,7 +709,7 @@ void query_bluetooth_status(
 
         GgBluetoothDeviceInfo info{};
         info.dwSize = sizeof(info);
-        HANDLE find_dev = pFindFirstDevice(&sp, &info);
+        HANDLE find_dev = bt_api.pFindFirstDevice(&sp, &info);
         if (find_dev) {
           do {
             std::string dev_name = info.szName[0] ? gg::wide_to_utf8(info.szName) : "Bluetooth Device";
@@ -704,8 +729,8 @@ void query_bluetooth_status(
             if (devs.size() >= 12) break;
             ZeroMemory(&info, sizeof(info));
             info.dwSize = sizeof(info);
-          } while (pFindNextDevice(find_dev, &info));
-          pFindDeviceClose(find_dev);
+          } while (bt_api.pFindNextDevice(find_dev, &info));
+          bt_api.pFindDeviceClose(find_dev);
         }
       }
 
@@ -730,10 +755,9 @@ void query_bluetooth_status(
       out_devices_json = std::move(json);
 
       if (radio) CloseHandle(radio);
-      pFindRadioClose(find_radio);
+      bt_api.pFindRadioClose(find_radio);
     }
   }
-  FreeLibrary(bt);
 }
 
 void query_display_brightness(uint8_t& out_supported, uint8_t& out_percent) {
@@ -1521,12 +1545,12 @@ GgResult gg_enumerate_recent_items(GgRecentItem** out_items, uint32_t* out_count
     const std::filesystem::path recent_path(recent_dir);
     CoTaskMemFree(recent_dir);
 
-    struct Entry {
+    struct LnkFile {
+      std::filesystem::path path;
       std::wstring name;
-      std::wstring target;
       int64_t mtime_ms;
     };
-    std::vector<Entry> candidates;
+    std::vector<LnkFile> lnk_files;
     std::error_code ec;
     for (const auto& dir_ent : std::filesystem::directory_iterator(recent_path, ec)) {
       if (!dir_ent.is_regular_file(ec)) continue;
@@ -1543,25 +1567,43 @@ GgResult gg_enumerate_recent_items(GgRecentItem** out_items, uint32_t* out_count
                                       ? ((ui.QuadPart - 116444736000000000ULL) / 10000ULL)
                                       : 0);
       }
+      lnk_files.push_back(LnkFile{p, p.stem().wstring(), ms});
+    }
 
+    std::sort(lnk_files.begin(), lnk_files.end(), [](const LnkFile& a, const LnkFile& b) {
+      return a.mtime_ms > b.mtime_ms;
+    });
+
+    struct Entry {
+      std::wstring name;
+      std::wstring target;
+      int64_t mtime_ms;
+    };
+    std::vector<Entry> candidates;
+    const size_t inspect_limit = (std::min)(lnk_files.size(), size_t(32));
+    for (size_t i = 0; i < inspect_limit; ++i) {
+      const auto& lf = lnk_files[i];
       ComPtr<IShellLinkW> link;
       if (FAILED(CoCreateInstance(CLSID_ShellLink, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&link)))) continue;
       ComPtr<IPersistFile> pf;
-      if (FAILED(link.As(&pf)) || FAILED(pf->Load(p.c_str(), STGM_READ))) continue;
+      if (FAILED(link.As(&pf)) || FAILED(pf->Load(lf.path.c_str(), STGM_READ))) continue;
 
       wchar_t target[MAX_PATH * 2]{};
       if (FAILED(link->GetPath(target, static_cast<int>(std::size(target)), nullptr, SLGP_RAWPATH)) ||
           target[0] == L'\0') {
         continue;
       }
-      if (!std::filesystem::exists(target, ec)) continue;
+      // Never block the Menu Bar on offline SMB/UNC shares or unmapped network drives.
+      if (target[0] == L'\\' && target[1] == L'\\') continue;
+      if (std::iswalpha(target[0]) && target[1] == L':' && (target[2] == L'\\' || target[2] == L'/')) {
+        wchar_t root[4]{target[0], L':', L'\\', L'\0'};
+        const UINT drive_type = GetDriveTypeW(root);
+        if (drive_type == DRIVE_REMOTE || drive_type == DRIVE_NO_ROOT_DIR) continue;
+      }
+      if (GetFileAttributesW(target) == INVALID_FILE_ATTRIBUTES) continue;
 
-      candidates.push_back(Entry{p.stem().wstring(), target, ms});
+      candidates.push_back(Entry{lf.name, target, lf.mtime_ms});
     }
-
-    std::sort(candidates.begin(), candidates.end(), [](const Entry& a, const Entry& b) {
-      return a.mtime_ms > b.mtime_ms;
-    });
 
     std::vector<GgRecentItem> list;
     std::unordered_set<std::wstring> seen_targets;
@@ -1895,8 +1937,7 @@ GgResult gg_open_system_action(const char* action_utf8, const char* arg_utf8) {
     return gg::ok_result();
   }
   if (action == "empty-trash") {
-    SHEmptyRecycleBinW(nullptr, nullptr, 0);
-    return gg::ok_result();
+    return gg_empty_recycle_bin();
   }
   if (action == "show-desktop") {
     toggle_desktop_windows();

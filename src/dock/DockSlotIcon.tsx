@@ -40,7 +40,7 @@ export function DockSlotIcon({
   item,
   size,
 }: {
-  item: Pick<DockSlotItem, "label" | "iconKey" | "iconDataUrl" | "iconFullBleed" | "kind">;
+  item: Pick<DockSlotItem, "label" | "iconKey" | "iconDataUrl" | "iconFullBleed" | "kind" | "trashFull">;
   size: number;
 }) {
   if (item.iconDataUrl) {
@@ -57,6 +57,14 @@ export function DockSlotIcon({
     );
   }
 
+  if (item.kind === "trash" || item.iconKey === "trash") {
+    return (
+      <SquircleFrame size={size} fullBleed className="gg-dock-trash-frame">
+        <DockSampleIcon kind="trash" size={size} trashFull={Boolean(item.trashFull)} />
+      </SquircleFrame>
+    );
+  }
+
   if (
     item.iconKey === "finder" ||
     item.iconKey === "browser" ||
@@ -64,8 +72,7 @@ export function DockSlotIcon({
     item.iconKey === "music" ||
     item.iconKey === "notes" ||
     item.iconKey === "settings" ||
-    item.iconKey === "legacy-win" ||
-    item.iconKey === "trash"
+    item.iconKey === "legacy-win"
   ) {
     const innerSize = item.iconFullBleed ? size : Math.round(size * 0.72);
     return (
@@ -79,14 +86,6 @@ export function DockSlotIcon({
     return (
       <SquircleFrame size={size} fullBleed>
         <DockSampleIcon kind="finder" size={size} />
-      </SquircleFrame>
-    );
-  }
-
-  if (item.kind === "trash") {
-    return (
-      <SquircleFrame size={size} fullBleed>
-        <DockSampleIcon kind="trash" size={size} />
       </SquircleFrame>
     );
   }

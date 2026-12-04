@@ -4,6 +4,7 @@ import { getIntlLocale, normalizeAppLanguage, translate } from "../shared/i18n";
 import type {
   AppLanguage,
   RecentItemEntry,
+  RegionRect,
   SystemStatusSnapshot,
   TrackedWindow,
 } from "../shared/ipc/types";
@@ -272,6 +273,70 @@ export function resolveMenuBarAutohideState(params: {
     allowEdgeReveal: true,
     reserveTopAppBar: false,
   };
+}
+
+/**
+ * Computes native Win32 hit-test rects for the Menu Bar overlay window.
+ * Preserves click-through during fullscreen games until Ctrl+] (`gameOverlayReveal`),
+ * while keeping the desktop bar interactive and allowing edge hover reveal on autohide.
+ */
+export function resolveMenuBarClickThroughRects(params: {
+  autohideState: MenuBarAutohideState;
+  isFullscreen: boolean;
+  isD3dExclusive: boolean;
+  gameOverlayReveal: boolean;
+  fullWidth: number;
+  barHeightPx: number;
+  scale: number;
+}): RegionRect[] {
+  const { autohideState, isFullscreen, isD3dExclusive, gameOverlayReveal, fullWidth, barHeightPx, scale } =
+    params;
+
+  if (isFullscreen && !gameOverlayReveal) {
+    return [];
+  }
+  if (autohideState.visible || gameOverlayReveal) {
+    return [{ x: 0, y: 0, width: fullWidth, height: barHeightPx, radius: 0 }];
+  }
+  if (autohideState.allowEdgeReveal && !isD3dExclusive) {
+    return [{ x: 0, y: 0, width: fullWidth, height: Math.max(3, Math.round(3 * scale)), radius: 0 }];
+  }
+  return [];
+}
+
+/**
+ * Bounds a pre-open metadata IPC call so transient hardware/OS stalls never freeze clicks.
+ */
+export function withTimeoutFallback<T>(promise: Promise<T>, fallback: T, timeoutMs: number): Promise<T> {
+  if (timeoutMs <= 0) {
+    return promise.catch(() => fallback);
+  }
+  return new Promise<T>((resolve) => {
+    let settled = false;
+    const timer = globalThis.setTimeout(() => {
+      if (!settled) {
+        settled = true;
+        resolve(fallback);
+      }
+    }, timeoutMs);
+    promise
+      .then(
+        (value) => {
+          if (!settled) {
+            settled = true;
+            globalThis.clearTimeout(timer);
+            resolve(value);
+          }
+        },
+        () => {
+          if (!settled) {
+            settled = true;
+            globalThis.clearTimeout(timer);
+            resolve(fallback);
+          }
+        }
+      );
+  });
 }
 
 const KNOWN_APP_NAMES: Record<string, string> = {

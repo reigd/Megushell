@@ -211,6 +211,7 @@ export const EN_MESSAGES = {
   "dock.trash": "Trash",
   "dock.menu.aria": "{label} Dock Options",
   "dock.menu.open": "Open",
+  "dock.menu.emptyTrash": "Empty Trash...",
   "dock.menu.options": "Options",
   "dock.menu.stopBackground": "Stop Running in Background",
   "dock.menu.newFinderWindow": "New Finder Window",

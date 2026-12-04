@@ -59,6 +59,7 @@ export interface DockControllerResult {
   isD3dExclusive: boolean;
   isContextMenuOpen: boolean;
   activeMenu: DockContextMenuPayload | null;
+  trashHasItems: boolean;
   dismissMenu: () => void;
   refreshRuntime: () => Promise<void>;
   updateSettings: (patch: Partial<DockSettingsState>) => Promise<void>;
@@ -72,6 +73,7 @@ export interface DockControllerResult {
   spawnPoof: (x: number, y: number) => void;
   toggleMockFlash: (hwnd: number) => void;
   setSimulatedFullscreen: (fullscreen: boolean, d3d?: boolean) => void;
+  setSimulatedTrashFull: (full: boolean) => void;
 }
 
 export function useDockController(options?: {
@@ -101,11 +103,14 @@ export function useDockController(options?: {
   const [iconCache, setIconCache] = useState<
     Map<string, { iconDataUrl: string | null; iconFullBleed: boolean }>
   >(() => new Map());
+  const [trashHasItems, setTrashHasItems] = useState(false);
 
   const configRef = useRef(config);
   configRef.current = config;
   const iconCacheRef = useRef(iconCache);
   iconCacheRef.current = iconCache;
+  const trashHasItemsRef = useRef(trashHasItems);
+  trashHasItemsRef.current = trashHasItems;
   const entriesRef = useRef<DockRenderEntry[]>([]);
   const launchTimeoutsRef = useRef<Map<string, number>>(new Map());
   const prevUnpinnedRunningRef = useRef<Map<string, DockPinRecord>>(new Map());
@@ -329,6 +334,15 @@ export function useDockController(options?: {
     [bridge.isNative, ensureIconsResolved, persistConfig]
   );
 
+  const refreshRecycleBin = useCallback(async () => {
+    const rb = await bridge.getRecycleBinState().catch(() => null);
+    if (rb && rb.hasItems !== trashHasItemsRef.current) {
+      trashHasItemsRef.current = rb.hasItems;
+      setTrashHasItems(rb.hasItems);
+    }
+    return rb;
+  }, [bridge]);
+
   const refreshRuntime = useCallback(
     async (forceIcons = false) => {
       const [winsRaw, bg] = await Promise.all([
@@ -344,14 +358,19 @@ export function useDockController(options?: {
     let alive = true;
     const init = async () => {
       try {
-        const [cfg, winsFast, bg] = await Promise.all([
+        const [cfg, winsFast, bg, rb] = await Promise.all([
           bridge.loadDockConfig(),
           bridge.enumerateWindows(false),
           bridge.enumerateBackgroundApps(),
+          bridge.getRecycleBinState().catch(() => null),
         ]);
         if (!alive) return;
         configRef.current = cfg;
         setConfig(cfg);
+        if (rb) {
+          trashHasItemsRef.current = rb.hasItems;
+          setTrashHasItems(rb.hasItems);
+        }
         await applyRuntimeSnapshot(cfg, winsFast, bg, false);
         if (!alive) return;
         setReady(true);
@@ -371,6 +390,7 @@ export function useDockController(options?: {
     let unlistenWin: (() => void) | null = null;
     let unlistenDockCfg: (() => void) | null = null;
     let unlistenPopoverClosed: (() => void) | null = null;
+    let unlistenRecycleBin: (() => void) | null = null;
     let eventDebounceTimer: number | null = null;
     let fsDebounceTimer: number | null = null;
     let alive = true;
@@ -422,7 +442,10 @@ export function useDockController(options?: {
         }
         eventDebounceTimer = window.setTimeout(() => {
           eventDebounceTimer = null;
-          if (alive) void refreshRuntime(false);
+          if (alive) {
+            void refreshRuntime(false);
+            if (bridge.isNative) void refreshRecycleBin();
+          }
         }, 150);
       })
       .then((fn) => {
@@ -450,9 +473,29 @@ export function useDockController(options?: {
         else unlistenPopoverClosed = fn;
       });
 
+    void bridge
+      .onRecycleBinChanged((rb) => {
+        if (!alive) return;
+        if (rb.hasItems !== trashHasItemsRef.current) {
+          trashHasItemsRef.current = rb.hasItems;
+          setTrashHasItems(rb.hasItems);
+        }
+      })
+      .then((fn) => {
+        if (!alive) fn();
+        else unlistenRecycleBin = fn;
+      });
+
     const reconcileTimer = window.setInterval(() => {
       void refreshRuntime(false);
+      if (bridge.isNative) void refreshRecycleBin();
     }, 12000);
+
+    const recyclePollTimer = bridge.isNative
+      ? window.setInterval(() => {
+          void refreshRecycleBin();
+        }, 2500)
+      : null;
 
     const fsTimer = bridge.isNative
       ? window.setInterval(() => {
@@ -467,10 +510,12 @@ export function useDockController(options?: {
       if (unlistenWin) unlistenWin();
       if (unlistenDockCfg) unlistenDockCfg();
       if (unlistenPopoverClosed) unlistenPopoverClosed();
+      if (unlistenRecycleBin) unlistenRecycleBin();
       window.clearInterval(reconcileTimer);
+      if (recyclePollTimer !== null) window.clearInterval(recyclePollTimer);
       if (fsTimer !== null) window.clearInterval(fsTimer);
     };
-  }, [bridge, monitorIndex, refreshRuntime]);
+  }, [bridge, monitorIndex, refreshRecycleBin, refreshRuntime]);
 
   const entries = useMemo(() => {
     const built = buildDockEntries({
@@ -478,10 +523,11 @@ export function useDockController(options?: {
       windows,
       backgroundProcesses,
       iconCache,
+      trashFull: trashHasItems,
     });
     entriesRef.current = built;
     return built;
-  }, [backgroundProcesses, config, iconCache, windows]);
+  }, [backgroundProcesses, config, iconCache, trashHasItems, windows]);
 
   // Stop any launch bounce as soon as windows populate in `entries`
   useEffect(() => {
@@ -601,6 +647,13 @@ export function useDockController(options?: {
         await refreshRuntime();
         return;
       }
+      if (ev.action === "empty-trash") {
+        await onBeforeSwitchAppRef.current?.();
+        const nextState = await bridge.emptyRecycleBin();
+        trashHasItemsRef.current = nextState.hasItems;
+        setTrashHasItems(nextState.hasItems);
+        return;
+      }
       if (ev.action === "hide") {
         await bridge.hideAppWindows(item.windows.map((w) => w.hwnd));
         await refreshRuntime();
@@ -700,8 +753,19 @@ export function useDockController(options?: {
         item.kind === "app"
           ? await bridge.getOpenAtLogin(item.slotId, item.exePath, item.aumid).catch(() => false)
           : false;
+      let menuItem = item;
+      if (item.kind === "trash") {
+        if (bridge.isNative) {
+          const rb = await refreshRecycleBin();
+          if (rb) {
+            menuItem = { ...item, trashFull: rb.hasItems };
+          }
+        } else {
+          menuItem = { ...item, trashFull: trashHasItemsRef.current };
+        }
+      }
       const payload = buildContextMenuPayload(
-        item,
+        menuItem,
         openAtLogin,
         anchorScreenX,
         anchorScreenY,
@@ -714,7 +778,7 @@ export function useDockController(options?: {
         setActiveMenu(payload);
       }
     },
-    [bridge]
+    [bridge, refreshRecycleBin]
   );
 
   const reorderPinnedSlot = useCallback(
@@ -871,6 +935,11 @@ export function useDockController(options?: {
     setSimulatedFs({ fs, d3d });
   }, []);
 
+  const setSimulatedTrashFull = useCallback((full: boolean) => {
+    trashHasItemsRef.current = full;
+    setTrashHasItems(full);
+  }, []);
+
   return {
     ready,
     config,
@@ -886,6 +955,7 @@ export function useDockController(options?: {
     isD3dExclusive: bridge.isNative ? isD3dExclusive : simulatedFs.d3d,
     isContextMenuOpen: activeMenu !== null || nativeContextMenuOpen,
     activeMenu,
+    trashHasItems,
     dismissMenu,
     refreshRuntime,
     updateSettings,
@@ -899,5 +969,6 @@ export function useDockController(options?: {
     spawnPoof,
     toggleMockFlash,
     setSimulatedFullscreen,
+    setSimulatedTrashFull,
   };
 }

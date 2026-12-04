@@ -117,13 +117,16 @@ function renderClockTimeWithFlash(timePart: string, flashEnabled: boolean, oddSe
 function buildZoneToneStyle(tone: MenuBarAdaptiveTone): CSSProperties {
   return {
     color: tone.textColor,
-    textShadow: tone.textShadow,
+    textShadow: tone.textShadow === "none" ? "0 0 0 rgba(0, 0, 0, 0)" : tone.textShadow,
     "--gg-mb-hover": tone.hoverPillBg,
     "--gg-mb-active": tone.activePillBg,
     "--gg-mb-hover-shadow": tone.hoverPillShadow,
     "--gg-mb-active-shadow": tone.activePillShadow,
     "--gg-mb-pill-backdrop": tone.pillBackdropFilter,
-    "--gg-mb-icon-shadow": tone.iconDropShadow,
+    "--gg-mb-icon-shadow":
+      tone.iconDropShadow === "none"
+        ? "drop-shadow(0 0 0 rgba(0, 0, 0, 0))"
+        : tone.iconDropShadow,
     "--gg-emblem-cutout": tone.emblemCutoutColor,
     "--gg-battery-plug": tone.batteryPlugColor,
   } as CSSProperties;
@@ -374,10 +377,11 @@ export function MenuBarStrip({
 
   const stripStyle = {
     color: tone.textColor,
-    textShadow: tone.textShadow,
+    textShadow: tone.textShadow === "none" ? "0 0 0 rgba(0, 0, 0, 0)" : tone.textShadow,
     backgroundColor: hasStaticWallpaper ? "transparent" : appearance.backgroundColor,
     backgroundImage: hasStaticWallpaper ? "none" : appearance.backgroundImage,
-    borderBottom: appearance.borderBottom,
+    borderBottom:
+      appearance.borderBottom === "none" ? "1px solid transparent" : appearance.borderBottom,
     boxShadow: appearance.boxShadow,
     backdropFilter: hasStaticWallpaper ? "none" : appearance.backdropFilter,
     WebkitBackdropFilter: hasStaticWallpaper ? "none" : appearance.backdropFilter,
@@ -387,7 +391,10 @@ export function MenuBarStrip({
     "--gg-mb-active-shadow": tone.activePillShadow,
     "--gg-mb-pill-backdrop": tone.pillBackdropFilter,
     "--gg-mb-bg-alpha": String(appearance.tintAlpha),
-    "--gg-mb-icon-shadow": tone.iconDropShadow,
+    "--gg-mb-icon-shadow":
+      tone.iconDropShadow === "none"
+        ? "drop-shadow(0 0 0 rgba(0, 0, 0, 0))"
+        : tone.iconDropShadow,
     "--gg-emblem-cutout": tone.emblemCutoutColor,
     "--gg-battery-plug": tone.batteryPlugColor,
   } as CSSProperties;

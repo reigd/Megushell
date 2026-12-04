@@ -28,6 +28,7 @@ import type {
   PowerDialogKind,
   PowerDialogPayload,
   RecentItemEntry,
+  RecycleBinState,
   RegionRect,
   ResolvedDropApp,
   ResolvedIconPreview,
@@ -173,6 +174,13 @@ function createTauriNativeBridge(): NativeBridge {
     },
     onDockMenuAction: async (cb: (action: DockMenuActionEvent) => void) => {
       return await listen<DockMenuActionEvent>("ggshell://dock-menu-action", (event) =>
+        cb(event.payload)
+      );
+    },
+    getRecycleBinState: () => callCommand<RecycleBinState>("get_recycle_bin_state"),
+    emptyRecycleBin: () => callCommand<RecycleBinState>("empty_recycle_bin"),
+    onRecycleBinChanged: async (cb: (state: RecycleBinState) => void) => {
+      return await listen<RecycleBinState>("ggshell://recycle-bin-changed", (event) =>
         cb(event.payload)
       );
     },

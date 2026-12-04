@@ -15,6 +15,9 @@ import { MenuBarWindowApp } from "./menubar/MenuBarWindowApp";
 import { PowerDialogWindowApp } from "./menubar/PowerDialogWindowApp";
 import { PopoverWindowApp } from "./popover/PopoverWindowApp";
 import { SettingsWindowApp } from "./settings/SettingsWindowApp";
+import { installGlobalContextMenuBlocker } from "./shared/contextMenuBlocker";
+
+installGlobalContextMenuBlocker();
 
 function resolveWindowView(): string {
   const params = new URLSearchParams(window.location.search);

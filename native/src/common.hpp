@@ -194,6 +194,7 @@ HKL resolve_foreground_keyboard_layout(HWND* out_focus_hwnd = nullptr) noexcept;
 
 HWND find_explorer_shell_tray_hwnd() noexcept;
 void shutdown_tray_monitor() noexcept;
+bool is_self_taskbar_created_broadcast() noexcept;
 
 class ScopedYieldShadowTray {
  public:

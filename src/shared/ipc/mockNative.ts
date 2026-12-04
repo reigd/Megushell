@@ -22,6 +22,7 @@ import {
   PowerDialogKind,
   PowerDialogPayload,
   RecentItemEntry,
+  RecycleBinState,
   RegionRect,
   ResolvedDropApp,
   ResolvedIconPreview,
@@ -342,7 +343,15 @@ export function createMockNativeBridge(): NativeBridge {
   const powerDialogListeners = new Set<(payload: PowerDialogPayload) => void>();
   const gameDockOverlayListeners = new Set<(active: boolean) => void>();
   const trayIconsListeners = new Set<(generation: number) => void>();
+  const recycleBinListeners = new Set<(state: RecycleBinState) => void>();
   let trayGeneration = 1;
+  let mockRecycleBin: RecycleBinState = { hasItems: true, itemCount: 3, totalSizeBytes: 128_400 };
+  const emitRecycleBin = () => {
+    const snap = { ...mockRecycleBin };
+    for (const listener of recycleBinListeners) {
+      listener(snap);
+    }
+  };
 
   let mockWindows: TrackedWindow[] = [
     {
@@ -779,6 +788,23 @@ export function createMockNativeBridge(): NativeBridge {
       };
     },
 
+    async getRecycleBinState(): Promise<RecycleBinState> {
+      return { ...mockRecycleBin };
+    },
+
+    async emptyRecycleBin(): Promise<RecycleBinState> {
+      mockRecycleBin = { hasItems: false, itemCount: 0, totalSizeBytes: 0 };
+      emitRecycleBin();
+      return { ...mockRecycleBin };
+    },
+
+    async onRecycleBinChanged(cb: (state: RecycleBinState) => void): Promise<() => void> {
+      recycleBinListeners.add(cb);
+      return () => {
+        recycleBinListeners.delete(cb);
+      };
+    },
+
     async onNativeFileDrop(cb: (ev: NativeFileDropEvent) => void): Promise<() => void> {
       fileDropListeners.add(cb);
       return () => {
@@ -999,6 +1025,11 @@ export function createMockNativeBridge(): NativeBridge {
     },
 
     async openSystemAction(action: SystemActionKind, _arg?: string): Promise<void> {
+      if (action === "empty-trash") {
+        mockRecycleBin = { hasItems: false, itemCount: 0, totalSizeBytes: 0 };
+        emitRecycleBin();
+        return;
+      }
       if (action === "show-desktop") {
         const visible = mockWindows.filter((w) => !w.isMinimized);
         if (visible.length > 0) {

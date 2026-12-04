@@ -8,13 +8,17 @@ import type {
   MonitorTopLuminanceZones,
   MovableStatusItemId,
   RecentItemEntry,
-  RegionRect,
   SystemStatusSnapshot,
   TrackedWindow,
   TrayIconAction,
   TrayIconEntry,
 } from "../shared/ipc/types";
-import { buildMenuBarMenus, resolveMenuBarAutohideState } from "./menuGeometry";
+import {
+  buildMenuBarMenus,
+  resolveMenuBarAutohideState,
+  resolveMenuBarClickThroughRects,
+  withTimeoutFallback,
+} from "./menuGeometry";
 import { MenuBarStrip, type BarTriggerKey } from "./MenuBarStrip";
 import type { TopMenuKey } from "./menuTypes";
 
@@ -90,6 +94,11 @@ export function MenuBarWindowApp() {
     rightWidthLogical: 0,
   });
   const lumInFlightRef = useRef<boolean>(false);
+  const windowsInFlightRef = useRef<boolean>(false);
+  const windowsPendingRef = useRef<boolean>(false);
+  const statusInFlightRef = useRef<boolean>(false);
+  const statusPendingRef = useRef<boolean>(false);
+  const fsInFlightRef = useRef<boolean>(false);
   const transparentLiveActiveRef = useRef<boolean>(false);
   activeTriggerRef.current = activeTrigger;
 
@@ -147,7 +156,26 @@ export function MenuBarWindowApp() {
       const mon = mons.find((m) => m.index === monitorIndex) ?? mons[0] ?? null;
       if (mon) {
         monitorRef.current = mon;
-        setMonitor(mon);
+        setMonitor((prev) => {
+          if (
+            prev &&
+            prev.index === mon.index &&
+            prev.left === mon.left &&
+            prev.top === mon.top &&
+            prev.right === mon.right &&
+            prev.bottom === mon.bottom &&
+            prev.workLeft === mon.workLeft &&
+            prev.workTop === mon.workTop &&
+            prev.workRight === mon.workRight &&
+            prev.workBottom === mon.workBottom &&
+            prev.dpiX === mon.dpiX &&
+            prev.dpiY === mon.dpiY &&
+            prev.isPrimary === mon.isPrimary
+          ) {
+            return prev;
+          }
+          return mon;
+        });
       }
       await sampleTopLuminanceNow(mon);
       setStatus(sysStatus);
@@ -188,9 +216,12 @@ export function MenuBarWindowApp() {
     let unlistenTray: (() => void) | null = null;
     let fsDebounceTimer: number | null = null;
     let lumDebounceTimer: number | null = null;
+    let winDebounceTimer: number | null = null;
+    let statusDebounceTimer: number | null = null;
 
     const checkFullscreen = () => {
-      if (!bridge.isNative) return;
+      if (!bridge.isNative || fsInFlightRef.current) return;
+      fsInFlightRef.current = true;
       void bridge
         .getFullscreenState(monitorIndex)
         .then((fs) => {
@@ -198,7 +229,76 @@ export function MenuBarWindowApp() {
           setIsFullscreen(fs.isFullscreen);
           setIsD3dExclusive(fs.isD3dExclusive);
         })
-        .catch(() => {});
+        .catch(() => {})
+        .finally(() => {
+          fsInFlightRef.current = false;
+        });
+    };
+
+    const runWindowsRefresh = () => {
+      if (!alive) return;
+      if (windowsInFlightRef.current) {
+        windowsPendingRef.current = true;
+        return;
+      }
+      windowsInFlightRef.current = true;
+      windowsPendingRef.current = false;
+      void bridge
+        .enumerateWindows(false)
+        .then((wins) => {
+          if (alive) setWindows(wins);
+        })
+        .catch(() => {})
+        .finally(() => {
+          windowsInFlightRef.current = false;
+          if (alive && windowsPendingRef.current) {
+            windowsPendingRef.current = false;
+            scheduleWindowsRefresh(40);
+          }
+        });
+    };
+
+    const scheduleWindowsRefresh = (delayMs: number) => {
+      if (winDebounceTimer !== null) {
+        window.clearTimeout(winDebounceTimer);
+      }
+      winDebounceTimer = window.setTimeout(() => {
+        winDebounceTimer = null;
+        runWindowsRefresh();
+      }, delayMs);
+    };
+
+    const runStatusRefresh = () => {
+      if (!alive) return;
+      if (statusInFlightRef.current) {
+        statusPendingRef.current = true;
+        return;
+      }
+      statusInFlightRef.current = true;
+      statusPendingRef.current = false;
+      void bridge
+        .querySystemStatus()
+        .then((sysStatus) => {
+          if (alive) setStatus(sysStatus);
+        })
+        .catch(() => {})
+        .finally(() => {
+          statusInFlightRef.current = false;
+          if (alive && statusPendingRef.current) {
+            statusPendingRef.current = false;
+            scheduleStatusRefresh(60);
+          }
+        });
+    };
+
+    const scheduleStatusRefresh = (delayMs: number) => {
+      if (statusDebounceTimer !== null) {
+        window.clearTimeout(statusDebounceTimer);
+      }
+      statusDebounceTimer = window.setTimeout(() => {
+        statusDebounceTimer = null;
+        runStatusRefresh();
+      }, delayMs);
     };
 
     checkFullscreen();
@@ -274,12 +374,7 @@ export function MenuBarWindowApp() {
       .onWindowEvent((ev) => {
         if (!alive) return;
         if (ev.kind === "input-lang") {
-          void bridge
-            .querySystemStatus()
-            .then((sysStatus) => {
-              if (alive) setStatus(sysStatus);
-            })
-            .catch(() => {});
+          scheduleStatusRefresh(40);
           return;
         }
         if (bridge.isNative) {
@@ -289,7 +384,7 @@ export function MenuBarWindowApp() {
           fsDebounceTimer = window.setTimeout(() => {
             fsDebounceTimer = null;
             if (alive) checkFullscreen();
-          }, 60);
+          }, 90);
         }
         if (transparentLiveActiveRef.current) {
           if (lumDebounceTimer !== null) {
@@ -298,23 +393,13 @@ export function MenuBarWindowApp() {
           lumDebounceTimer = window.setTimeout(() => {
             lumDebounceTimer = null;
             if (alive) void sampleTopLuminanceNow();
-          }, 80);
+          }, 120);
         }
         if (ev.kind === "foreground") {
-          void bridge
-            .querySystemStatus()
-            .then((sysStatus) => {
-              if (alive) setStatus(sysStatus);
-            })
-            .catch(() => {});
+          scheduleStatusRefresh(140);
         }
         if (ev.kind === "layout") return;
-        void bridge
-          .enumerateWindows(false)
-          .then((wins) => {
-            if (alive) setWindows(wins);
-          })
-          .catch(() => {});
+        scheduleWindowsRefresh(ev.kind === "foreground" ? 40 : 120);
       })
       .then((fn) => {
         if (!alive) fn();
@@ -390,6 +475,8 @@ export function MenuBarWindowApp() {
       alive = false;
       if (fsDebounceTimer !== null) window.clearTimeout(fsDebounceTimer);
       if (lumDebounceTimer !== null) window.clearTimeout(lumDebounceTimer);
+      if (winDebounceTimer !== null) window.clearTimeout(winDebounceTimer);
+      if (statusDebounceTimer !== null) window.clearTimeout(statusDebounceTimer);
       window.clearInterval(fsTick);
       window.clearInterval(telemetryTick);
       if (unlistenSettings) unlistenSettings();
@@ -497,20 +584,34 @@ export function MenuBarWindowApp() {
     const fullWidth = Math.max(64, monitor.right - monitor.left);
     const barHeightPx = Math.round((MENUBAR_METRICS.height + 1) * scale);
 
-    let rects: RegionRect[] = [];
-    if (isFullscreen && !gameOverlayReveal) {
-      rects = [];
-    } else if (autohideState.visible) {
-      rects = [{ x: 0, y: 0, width: fullWidth, height: barHeightPx, radius: 0 }];
-    } else if (autohideState.allowEdgeReveal) {
-      rects = [{ x: 0, y: 0, width: fullWidth, height: Math.max(3, Math.round(3 * scale)), radius: 0 }];
-    }
+    const rects = resolveMenuBarClickThroughRects({
+      autohideState,
+      isFullscreen,
+      isD3dExclusive,
+      gameOverlayReveal,
+      fullWidth,
+      barHeightPx,
+      scale,
+    });
 
     const sig = rects.map((r) => `${r.x},${r.y},${r.width},${r.height}`).join("|");
     if (sig === lastRectSigRef.current) return;
     lastRectSigRef.current = sig;
-    void bridge.setWindowClickThroughRects(windowLabel, rects).catch(() => {});
-  }, [autohideState.allowEdgeReveal, autohideState.visible, bridge, gameOverlayReveal, isFullscreen, monitor, windowLabel]);
+    void bridge.setWindowClickThroughRects(windowLabel, rects).catch(() => {
+      if (lastRectSigRef.current === sig) {
+        lastRectSigRef.current = "";
+      }
+    });
+  }, [
+    autohideState.allowEdgeReveal,
+    autohideState.visible,
+    bridge,
+    gameOverlayReveal,
+    isD3dExclusive,
+    isFullscreen,
+    monitor,
+    windowLabel,
+  ]);
 
   // Pre-capture static desktop wallpaper strip for fullscreen games so MenuBar backdrop never mirrors live game frames
   useEffect(() => {
@@ -669,18 +770,22 @@ export function MenuBarWindowApp() {
       const shouldRefreshWindows = isTopMenu && !frontWindow;
       try {
         const [mods, latestStatus, latestRec, latestWins, latestTray] = await Promise.all([
-          bridge.getCursorAndModifiers().catch(() => ({ screenX: 0, screenY: 0, altDown: false })),
+          withTimeoutFallback(
+            bridge.getCursorAndModifiers(),
+            { screenX: 0, screenY: 0, altDown: false },
+            120
+          ),
           !isTopMenu && key !== "spotlight" && key !== "tray-drawer"
-            ? bridge.querySystemStatus().catch(() => status)
+            ? withTimeoutFallback(bridge.querySystemStatus(), status, 150)
             : Promise.resolve(status),
           key === "apple" || key === "go" || key === "spotlight"
-            ? bridge.enumerateRecentItems().catch(() => recentItems)
+            ? withTimeoutFallback(bridge.enumerateRecentItems(), recentItems, 150)
             : Promise.resolve(recentItems),
           shouldRefreshWindows
-            ? bridge.enumerateWindows(false).catch(() => windows)
+            ? withTimeoutFallback(bridge.enumerateWindows(false), windows, 150)
             : Promise.resolve(windows),
           key === "tray-drawer"
-            ? bridge.enumerateTrayIcons().catch(() => trayIcons)
+            ? withTimeoutFallback(bridge.enumerateTrayIcons(), trayIcons, 150)
             : Promise.resolve(trayIcons),
         ]);
         cursorAlt = mods.altDown;
@@ -714,26 +819,33 @@ export function MenuBarWindowApp() {
 
       activeTriggerRef.current = key;
       setActiveTrigger(key);
-      await bridge.openShellPopover({
-        kind: isTopMenu ? "menubar-menu" : key,
-        anchorScreenX,
-        anchorScreenRight,
-        anchorScreenBottom,
-        monitorIndex,
-        menuKey: isTopMenu ? (key as TopMenuKey) : undefined,
-        targetHwnd: effectiveFrontWindow?.hwnd ?? 0,
-        altHeld: cursorAlt,
-        overflowItems,
-        overflowTrayIcons,
-        trayIcons: key === "tray-drawer" ? freshTrayIcons : undefined,
-        menuSnapshot: freshMenus,
-        statusSnapshot: freshStatus,
-        settingsSnapshot: store.toShellSettingsDto(),
-        recentItems: freshRecent,
-        trackedWindows: freshWindows,
-      });
-      if (openSeqRef.current !== seq) return;
-      await bridge.setMenuInteractionWatch(true, key === "spotlight");
+      try {
+        await bridge.openShellPopover({
+          kind: isTopMenu ? "menubar-menu" : key,
+          anchorScreenX,
+          anchorScreenRight,
+          anchorScreenBottom,
+          monitorIndex,
+          menuKey: isTopMenu ? (key as TopMenuKey) : undefined,
+          targetHwnd: effectiveFrontWindow?.hwnd ?? 0,
+          altHeld: cursorAlt,
+          overflowItems,
+          overflowTrayIcons,
+          trayIcons: key === "tray-drawer" ? freshTrayIcons : undefined,
+          menuSnapshot: freshMenus,
+          statusSnapshot: freshStatus,
+          settingsSnapshot: store.toShellSettingsDto(),
+          recentItems: freshRecent,
+          trackedWindows: freshWindows,
+        });
+        if (openSeqRef.current !== seq) return;
+        await bridge.setMenuInteractionWatch(true, key === "spotlight");
+      } catch {
+        if (openSeqRef.current === seq) {
+          activeTriggerRef.current = null;
+          setActiveTrigger(null);
+        }
+      }
     },
     [bridge, frontWindow, isFullscreen, monitor, monitorIndex, recentItems, status, store, trayIcons, windows]
   );

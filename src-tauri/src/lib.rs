@@ -30,6 +30,7 @@ fn ensure_main_window(app: &tauri::AppHandle) -> tauri::Result<()> {
         "main",
         WebviewUrl::App("index.html?window=main".into()),
     )
+    .initialization_script(commands::DISABLE_BROWSER_CONTEXT_MENU_SCRIPT)
     .title("GGShell M0 — Foundations & Spikes")
     .inner_size(1160.0, 820.0)
     .resizable(true)
@@ -408,6 +409,8 @@ pub fn run() {
             commands::close_popover_window,
             commands::reveal_popover_window,
             commands::dispatch_dock_menu_action,
+            commands::get_recycle_bin_state,
+            commands::empty_recycle_bin,
             commands::resolve_icon_preview,
             commands::inspect_drop_paths,
             commands::set_game_dock_overlay,

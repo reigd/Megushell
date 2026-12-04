@@ -118,14 +118,13 @@ void apply_passthrough_style(HWND hwnd, LONG_PTR base_ex_style, bool passthrough
   }
   if (next_ex != cur_ex) {
     SetWindowLongPtrW(hwnd, GWL_EXSTYLE, next_ex);
-    SetWindowPos(
-        hwnd,
-        nullptr,
-        0,
-        0,
-        0,
-        0,
-        SWP_NOZORDER | SWP_NOMOVE | SWP_NOSIZE | SWP_FRAMECHANGED | SWP_NOACTIVATE);
+    const bool same_thread = (GetWindowThreadProcessId(hwnd, nullptr) == GetCurrentThreadId());
+    UINT flags = SWP_NOZORDER | SWP_NOMOVE | SWP_NOSIZE | SWP_FRAMECHANGED | SWP_NOACTIVATE;
+    if (!same_thread) {
+      // Never block a background dispatcher/worker thread if the UI thread is temporarily busy.
+      flags |= SWP_ASYNCWINDOWPOS;
+    }
+    SetWindowPos(hwnd, nullptr, 0, 0, 0, 0, flags);
   }
 }
 

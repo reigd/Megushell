@@ -128,6 +128,7 @@ export interface BuildDockInput {
   windows: TrackedWindow[];
   backgroundProcesses: BackgroundAppProcess[];
   iconCache?: Map<string, { iconDataUrl: string | null; iconFullBleed: boolean }>;
+  trashFull?: boolean;
 }
 
 export function buildDockEntries({
@@ -135,6 +136,7 @@ export function buildDockEntries({
   windows,
   backgroundProcesses,
   iconCache,
+  trashFull = false,
 }: BuildDockInput): DockRenderEntry[] {
   const usedWindowHwnds = new Set<number>();
   const usedBgPids = new Set<number>();
@@ -338,6 +340,7 @@ export function buildDockEntries({
     iconKey: "trash",
     iconDataUrl: null,
     iconFullBleed: true,
+    trashFull: Boolean(trashFull),
     isPinned: true,
     isRecent: false,
     indicator: "none",
@@ -1010,6 +1013,7 @@ export function buildContextMenuPayload(
       isMinimized: w.isMinimized,
     })),
     openAtLogin,
+    ...(item.kind === "trash" ? { trashHasItems: Boolean(item.trashFull) } : {}),
     anchorScreenX,
     anchorScreenY,
     position,

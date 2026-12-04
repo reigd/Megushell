@@ -336,6 +336,15 @@ GgResult gg_position_window(
 GgResult gg_set_window_cloaked(intptr_t hwnd, uint8_t cloaked);
 GgResult gg_get_cursor_and_modifiers(int32_t* out_x, int32_t* out_y, uint8_t* out_alt_down);
 
+typedef struct GgRecycleBinState {
+  uint8_t has_items;
+  uint64_t item_count;
+  uint64_t total_size_bytes;
+} GgRecycleBinState;
+
+GgResult gg_query_recycle_bin_state(GgRecycleBinState* out_state);
+GgResult gg_empty_recycle_bin(void);
+
 // M3: Menu bar, status telemetry, system actions & settings
 typedef struct GgSystemStatus {
   uint8_t has_battery;

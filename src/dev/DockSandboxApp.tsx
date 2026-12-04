@@ -353,6 +353,15 @@ export function DockSandboxApp({ onSwitchTab }: DockSandboxAppProps) {
               >
                 <Maximize2 size={12} /> Fullscreen: {dock.isFullscreenHidden ? "Active" : "Off"}
               </button>
+              {!bridge.isNative && (
+                <button
+                  type="button"
+                  className={`gg-toggle-btn ${dock.trashHasItems ? "is-selected" : ""}`}
+                  onClick={() => dock.setSimulatedTrashFull(!dock.trashHasItems)}
+                >
+                  Trash: {dock.trashHasItems ? "Full" : "Empty"}
+                </button>
+              )}
               <select
                 aria-label="Wallpaper preset"
                 className="gg-select"

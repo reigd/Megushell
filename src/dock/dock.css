@@ -343,7 +343,9 @@
   position: absolute;
   border-radius: 999px;
   pointer-events: none;
-  transition: opacity 0.16s ease, background 0.16s ease;
+  transition:
+    opacity 0.16s ease,
+    background-color var(--gg-theme-duration) var(--gg-theme-ease);
 }
 
 .gg-dock-indicator--bottom {
@@ -370,6 +372,9 @@
   border-radius: 1px;
   background: rgba(18, 22, 30, 0.34);
   box-shadow: 0.5px 0 0 rgba(255, 255, 255, 0.18);
+  transition:
+    background-color var(--gg-theme-duration) var(--gg-theme-ease),
+    box-shadow var(--gg-theme-duration) var(--gg-theme-ease);
 }
 
 .gg-theme-dark .gg-dock-separator {
@@ -463,6 +468,11 @@
     inset 0 1px 0 rgba(255, 255, 255, 0.18),
     0 10px 26px rgba(0, 0, 0, 0.36);
   backdrop-filter: blur(18px) saturate(1.4);
+  transition:
+    background-color var(--gg-theme-duration) var(--gg-theme-ease),
+    color var(--gg-theme-duration) var(--gg-theme-ease),
+    border-color var(--gg-theme-duration) var(--gg-theme-ease),
+    box-shadow var(--gg-theme-duration) var(--gg-theme-ease);
 }
 
 .gg-dock-pill--light,
@@ -474,6 +484,11 @@
     inset 0 1px 0 rgba(255, 255, 255, 0.92),
     0 10px 26px rgba(15, 23, 42, 0.22);
   backdrop-filter: blur(18px) saturate(1.4);
+  transition:
+    background-color var(--gg-theme-duration) var(--gg-theme-ease),
+    color var(--gg-theme-duration) var(--gg-theme-ease),
+    border-color var(--gg-theme-duration) var(--gg-theme-ease),
+    box-shadow var(--gg-theme-duration) var(--gg-theme-ease);
 }
 
 .gg-dock-hover-pill__title {

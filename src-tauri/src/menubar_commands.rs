@@ -2,7 +2,7 @@ use crate::commands::{
     begin_cloaked_popover_transition, encode_base64, get_or_create_popover_window,
     hide_and_cloak_popover, hwnd_from_webview, read_monitors_internal,
     set_menu_keyboard_hook_mode_internal, spawn_popover_reveal_fallback, write_json_atomic,
-    MonitorSnapshotDto, PopoverCloseAnimDto,
+    MonitorSnapshotDto, PopoverCloseAnimDto, DISABLE_BROWSER_CONTEXT_MENU_SCRIPT,
 };
 use crate::error::{AppError, AppResult};
 use crate::ffi;
@@ -310,14 +310,21 @@ pub async fn get_shell_settings(state: tauri::State<'_, AppState>) -> AppResult<
 }
 
 #[tauri::command]
-pub fn save_shell_settings(
+pub async fn save_shell_settings(
     app: AppHandle,
-    state: tauri::State<'_, AppState>,
     settings: ShellSettingsDto,
 ) -> AppResult<ShellSettingsDto> {
+    let app_data_dir = app
+        .try_state::<AppState>()
+        .ok_or_else(|| AppError::Invalid("app state unavailable".into()))?
+        .app_data_dir
+        .clone();
     let normalized = normalize_shell_settings(settings);
-    let settings_path = state.app_data_dir.join("settings.json");
-    write_json_atomic(&settings_path, &normalized)?;
+    let settings_path = app_data_dir.join("settings.json");
+    let to_save = normalized.clone();
+    tauri::async_runtime::spawn_blocking(move || write_json_atomic(&settings_path, &to_save))
+        .await
+        .map_err(|e| AppError::Invalid(format!("worker join failed: {e}")))??;
     let _ = app.emit("ggshell://shell-settings-changed", normalized.clone());
     Ok(normalized)
 }
@@ -402,68 +409,114 @@ pub async fn sample_monitor_top_luminance_zones(
     .map_err(|e| AppError::Invalid(format!("worker join failed: {e}")))?
 }
 
-pub(crate) fn query_system_status_sync() -> AppResult<SystemStatusDto> {
-    // SAFETY: Plain C-compatible struct initialized to zero before filling.
-    let mut raw: ffi::GgSystemStatus = unsafe { std::mem::zeroed() };
-    // SAFETY: Valid mutable pointer to `GgSystemStatus`.
-    let res = unsafe { ffi::gg_query_system_status(&mut raw) };
-    ffi::check_result(res)?;
+const SYSTEM_STATUS_CACHE_TTL: std::time::Duration = std::time::Duration::from_millis(250);
 
-    let net_kind = match raw.network_kind {
-        1 => "wifi",
-        2 => "ethernet",
-        _ => "offline",
+static SYSTEM_STATUS_CACHE: OnceLock<Mutex<Option<(std::time::Instant, SystemStatusDto)>>> =
+    OnceLock::new();
+static SYSTEM_STATUS_FLIGHT_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+
+pub(crate) fn invalidate_system_status_cache() {
+    if let Some(cache) = SYSTEM_STATUS_CACHE.get() {
+        let mut guard = cache.lock().unwrap_or_else(|e| e.into_inner());
+        *guard = None;
     }
-    .to_string();
+}
 
-    let devices_json = ffi::cstr_array_to_string(&raw.audio_devices_json);
-    let audio_devices: Vec<AudioDeviceDto> =
-        serde_json::from_str(&devices_json).unwrap_or_default();
+fn query_system_status_with_cache_slot<F>(
+    flight_lock: &Mutex<()>,
+    cache_slot: &Mutex<Option<(std::time::Instant, SystemStatusDto)>>,
+    ttl: std::time::Duration,
+    fetch: F,
+) -> AppResult<SystemStatusDto>
+where
+    F: FnOnce() -> AppResult<SystemStatusDto>,
+{
+    let _flight = flight_lock.lock().unwrap_or_else(|e| e.into_inner());
 
-    let input_json = ffi::cstr_array_to_string(&raw.input_sources_json);
-    let input_sources: Vec<InputSourceDto> = serde_json::from_str(&input_json).unwrap_or_default();
+    {
+        let guard = cache_slot.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((fetched_at, ref cached)) = *guard {
+            if fetched_at.elapsed() < ttl {
+                return Ok(cached.clone());
+            }
+        }
+    }
 
-    let bt_json = ffi::cstr_array_to_string(&raw.bluetooth_devices_json);
-    let bluetooth_devices: Vec<BluetoothDeviceDto> =
-        serde_json::from_str(&bt_json).unwrap_or_default();
+    let fresh = fetch()?;
+    {
+        let mut guard = cache_slot.lock().unwrap_or_else(|e| e.into_inner());
+        *guard = Some((std::time::Instant::now(), fresh.clone()));
+    }
+    Ok(fresh)
+}
 
-    let remaining = if raw.battery_seconds_remaining >= 0 {
-        Some(raw.battery_seconds_remaining)
-    } else {
-        None
-    };
+pub(crate) fn query_system_status_sync() -> AppResult<SystemStatusDto> {
+    let flight_lock = SYSTEM_STATUS_FLIGHT_LOCK.get_or_init(|| Mutex::new(()));
+    let cache = SYSTEM_STATUS_CACHE.get_or_init(|| Mutex::new(None));
+    query_system_status_with_cache_slot(flight_lock, cache, SYSTEM_STATUS_CACHE_TTL, || {
+        // SAFETY: Plain C-compatible struct initialized to zero before filling.
+        let mut raw: ffi::GgSystemStatus = unsafe { std::mem::zeroed() };
+        // SAFETY: Valid mutable pointer to `GgSystemStatus`.
+        let res = unsafe { ffi::gg_query_system_status(&mut raw) };
+        ffi::check_result(res)?;
 
-    Ok(SystemStatusDto {
-        has_battery: raw.has_battery != 0,
-        on_ac_power: raw.on_ac_power != 0,
-        is_charging: raw.is_charging != 0,
-        battery_percent: raw.battery_percent.min(100),
-        battery_seconds_remaining: remaining,
-        network_kind: net_kind,
-        wifi_signal: raw.wifi_signal.min(100),
-        network_name: ffi::cstr_array_to_string(&raw.network_name),
-        ipv4: ffi::cstr_array_to_string(&raw.ipv4),
-        volume_level: raw.volume_level.clamp(0.0, 1.0),
-        volume_muted: raw.volume_muted != 0,
-        audio_devices,
-        username: ffi::cstr_array_to_string(&raw.username),
-        os_prefers_24h: raw.os_prefers_24h != 0,
-        input_source_code: ffi::cstr_array_to_string(&raw.input_source_code),
-        input_source_name: ffi::cstr_array_to_string(&raw.input_source_name),
-        input_sources,
-        bluetooth_available: raw.bluetooth_available != 0,
-        bluetooth_enabled: raw.bluetooth_enabled != 0,
-        bluetooth_devices,
-        brightness_supported: raw.brightness_supported != 0,
-        brightness_percent: raw.brightness_percent.min(100),
-        media: MediaStatusDto {
-            active: raw.media_active != 0,
-            playing: raw.media_playing != 0,
-            title: ffi::cstr_array_to_string(&raw.media_title),
-            artist: ffi::cstr_array_to_string(&raw.media_artist),
-            app: ffi::cstr_array_to_string(&raw.media_app),
-        },
-        nearby_share_mode: raw.nearby_share_mode.min(2),
+        let net_kind = match raw.network_kind {
+            1 => "wifi",
+            2 => "ethernet",
+            _ => "offline",
+        }
+        .to_string();
+
+        let devices_json = ffi::cstr_array_to_string(&raw.audio_devices_json);
+        let audio_devices: Vec<AudioDeviceDto> =
+            serde_json::from_str(&devices_json).unwrap_or_default();
+
+        let input_json = ffi::cstr_array_to_string(&raw.input_sources_json);
+        let input_sources: Vec<InputSourceDto> =
+            serde_json::from_str(&input_json).unwrap_or_default();
+
+        let bt_json = ffi::cstr_array_to_string(&raw.bluetooth_devices_json);
+        let bluetooth_devices: Vec<BluetoothDeviceDto> =
+            serde_json::from_str(&bt_json).unwrap_or_default();
+
+        let remaining = if raw.battery_seconds_remaining >= 0 {
+            Some(raw.battery_seconds_remaining)
+        } else {
+            None
+        };
+
+        Ok(SystemStatusDto {
+            has_battery: raw.has_battery != 0,
+            on_ac_power: raw.on_ac_power != 0,
+            is_charging: raw.is_charging != 0,
+            battery_percent: raw.battery_percent.min(100),
+            battery_seconds_remaining: remaining,
+            network_kind: net_kind,
+            wifi_signal: raw.wifi_signal.min(100),
+            network_name: ffi::cstr_array_to_string(&raw.network_name),
+            ipv4: ffi::cstr_array_to_string(&raw.ipv4),
+            volume_level: raw.volume_level.clamp(0.0, 1.0),
+            volume_muted: raw.volume_muted != 0,
+            audio_devices,
+            username: ffi::cstr_array_to_string(&raw.username),
+            os_prefers_24h: raw.os_prefers_24h != 0,
+            input_source_code: ffi::cstr_array_to_string(&raw.input_source_code),
+            input_source_name: ffi::cstr_array_to_string(&raw.input_source_name),
+            input_sources,
+            bluetooth_available: raw.bluetooth_available != 0,
+            bluetooth_enabled: raw.bluetooth_enabled != 0,
+            bluetooth_devices,
+            brightness_supported: raw.brightness_supported != 0,
+            brightness_percent: raw.brightness_percent.min(100),
+            media: MediaStatusDto {
+                active: raw.media_active != 0,
+                playing: raw.media_playing != 0,
+                title: ffi::cstr_array_to_string(&raw.media_title),
+                artist: ffi::cstr_array_to_string(&raw.media_artist),
+                app: ffi::cstr_array_to_string(&raw.media_app),
+            },
+            nearby_share_mode: raw.nearby_share_mode.min(2),
+        })
     })
 }
 
@@ -475,23 +528,31 @@ pub async fn query_system_status() -> AppResult<SystemStatusDto> {
 }
 
 #[tauri::command]
-pub fn set_master_volume(level: f32, muted: bool) -> AppResult<()> {
+pub async fn set_master_volume(level: f32, muted: bool) -> AppResult<()> {
     let clamped = if level.is_finite() {
         level.clamp(0.0, 1.0)
     } else {
         0.5
     };
-    // SAFETY: COM endpoint volume call inside native shellcore.
-    let res = unsafe { ffi::gg_set_master_volume(clamped, u8::from(muted)) };
-    ffi::check_result(res)
+    invalidate_system_status_cache();
+    tauri::async_runtime::spawn_blocking(move || {
+        // SAFETY: COM endpoint volume call inside native shellcore.
+        let res = unsafe { ffi::gg_set_master_volume(clamped, u8::from(muted)) };
+        invalidate_system_status_cache();
+        ffi::check_result(res)
+    })
+    .await
+    .map_err(|e| AppError::Invalid(format!("worker join failed: {e}")))?
 }
 
 #[tauri::command]
 pub async fn set_default_audio_device(device_id: String) -> AppResult<()> {
     let c_id = ffi::to_cstring(&device_id)?;
+    invalidate_system_status_cache();
     tauri::async_runtime::spawn_blocking(move || {
         // SAFETY: Valid NUL-terminated UTF-8 string passed to shellcore.
         let res = unsafe { ffi::gg_set_default_audio_device(c_id.as_ptr()) };
+        invalidate_system_status_cache();
         ffi::check_result(res)
     })
     .await
@@ -511,9 +572,11 @@ pub async fn set_keyboard_layout(app: AppHandle, target_hwnd: isize, hkl: String
     }
     .map_err(|_| AppError::Invalid(format!("invalid HKL value: {hkl}")))?;
 
+    invalidate_system_status_cache();
     tauri::async_runtime::spawn_blocking(move || {
         // SAFETY: Validated non-zero HKL value passed to shellcore.
         let res = unsafe { ffi::gg_set_keyboard_layout(target_hwnd, hkl_val) };
+        invalidate_system_status_cache();
         ffi::check_result(res)
     })
     .await
@@ -634,6 +697,7 @@ fn brightness_coalescer() -> &'static BrightnessCoalescer {
 
 #[tauri::command]
 pub async fn set_display_brightness(percent: u8) -> AppResult<()> {
+    invalidate_system_status_cache();
     brightness_coalescer().enqueue(percent.min(100));
     Ok(())
 }
@@ -650,9 +714,11 @@ pub async fn media_control(action: String) -> AppResult<()> {
             )))
         }
     };
+    invalidate_system_status_cache();
     tauri::async_runtime::spawn_blocking(move || {
         // SAFETY: Validated media action code passed to shellcore.
         let res = unsafe { ffi::gg_media_control(code) };
+        invalidate_system_status_cache();
         ffi::check_result(res)
     })
     .await
@@ -1005,7 +1071,7 @@ pub async fn enumerate_recent_items() -> AppResult<Vec<RecentItemDto>> {
 }
 
 #[tauri::command]
-pub fn send_app_shortcut(
+pub async fn send_app_shortcut(
     target_hwnd: isize,
     ctrl: bool,
     alt: bool,
@@ -1013,22 +1079,26 @@ pub fn send_app_shortcut(
     win: bool,
     vk_code: u16,
 ) -> AppResult<()> {
-    // SAFETY: Native validates target HWND and filters injected hook input.
-    let res = unsafe {
-        ffi::gg_send_shortcut_to_hwnd(
-            target_hwnd,
-            u8::from(ctrl),
-            u8::from(alt),
-            u8::from(shift),
-            u8::from(win),
-            vk_code,
-        )
-    };
-    ffi::check_result(res)
+    tauri::async_runtime::spawn_blocking(move || {
+        // SAFETY: Native validates target HWND and filters injected hook input.
+        let res = unsafe {
+            ffi::gg_send_shortcut_to_hwnd(
+                target_hwnd,
+                u8::from(ctrl),
+                u8::from(alt),
+                u8::from(shift),
+                u8::from(win),
+                vk_code,
+            )
+        };
+        ffi::check_result(res)
+    })
+    .await
+    .map_err(|e| AppError::Invalid(format!("worker join failed: {e}")))?
 }
 
 #[tauri::command]
-pub fn execute_window_command(hwnd: isize, command: String) -> AppResult<()> {
+pub async fn execute_window_command(hwnd: isize, command: String) -> AppResult<()> {
     let code: u32 = match command.as_str() {
         "minimize" => 0,
         "zoom" => 1,
@@ -1050,13 +1120,21 @@ pub fn execute_window_command(hwnd: isize, command: String) -> AppResult<()> {
             )))
         }
     };
-    // SAFETY: Native validates target HWND (not required for `show-all`).
-    let res = unsafe { ffi::gg_window_command(hwnd, code) };
-    ffi::check_result(res)
+    tauri::async_runtime::spawn_blocking(move || {
+        // SAFETY: Native validates target HWND (not required for `show-all`).
+        let res = unsafe { ffi::gg_window_command(hwnd, code) };
+        ffi::check_result(res)
+    })
+    .await
+    .map_err(|e| AppError::Invalid(format!("worker join failed: {e}")))?
 }
 
 #[tauri::command]
-pub fn open_system_action(action: String, arg: Option<String>) -> AppResult<()> {
+pub async fn open_system_action(
+    app: AppHandle,
+    action: String,
+    arg: Option<String>,
+) -> AppResult<()> {
     let allowed = matches!(
         action.as_str(),
         "about-pc"
@@ -1127,6 +1205,9 @@ pub fn open_system_action(action: String, arg: Option<String>) -> AppResult<()> 
             )));
         }
     }
+    if action == "empty-trash" {
+        return crate::commands::empty_recycle_bin(app).await.map(|_| ());
+    }
     let c_action = ffi::to_cstring(&action)?;
     let arg_str = arg.unwrap_or_default();
     let c_arg = ffi::to_cstring(&arg_str)?;
@@ -1141,57 +1222,64 @@ pub fn open_system_action(action: String, arg: Option<String>) -> AppResult<()> 
 }
 
 #[tauri::command]
-pub fn set_menubar_appbar(
-    state: tauri::State<'_, AppState>,
+pub async fn set_menubar_appbar(
+    app: AppHandle,
     monitor_index: usize,
     thickness_px: i32,
     enabled: bool,
 ) -> AppResult<Vec<MonitorSnapshotDto>> {
-    let appbar_id = MENUBAR_APPBAR_BASE_ID + (monitor_index as u32);
-    if enabled {
-        let mons = read_monitors_internal()?;
-        let mon = mons
-            .get(monitor_index)
-            .ok_or_else(|| AppError::Invalid(format!("invalid monitor index: {monitor_index}")))?;
-        let mon_h = (mon.bottom - mon.top).max(64);
-        let clamped = thickness_px.clamp(16, (mon_h / 6).max(24));
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app
+            .try_state::<AppState>()
+            .ok_or_else(|| AppError::Invalid("app state unavailable".into()))?;
+        let appbar_id = MENUBAR_APPBAR_BASE_ID + (monitor_index as u32);
+        if enabled {
+            let mons = read_monitors_internal()?;
+            let mon = mons
+                .get(monitor_index)
+                .ok_or_else(|| AppError::Invalid(format!("invalid monitor index: {monitor_index}")))?;
+            let mon_h = (mon.bottom - mon.top).max(64);
+            let clamped = thickness_px.clamp(16, (mon_h / 6).max(24));
 
-        let mut out_l = 0;
-        let mut out_t = 0;
-        let mut out_r = 0;
-        let mut out_b = 0;
-        // SAFETY: `edge = 1` (`ABE_TOP`), valid out pointers, monitor-bounded rect.
-        let res = unsafe {
-            ffi::gg_appbar_set(
-                appbar_id,
-                1,
-                mon.left,
-                mon.top,
-                mon.right,
-                mon.top + clamped,
-                &mut out_l,
-                &mut out_t,
-                &mut out_r,
-                &mut out_b,
-            )
-        };
-        ffi::check_result(res)?;
-        if let Ok(mut guard) = state.menubar_appbar_monitors.lock() {
-            guard.insert(monitor_index);
-        }
-    } else {
-        let should_remove = state
-            .menubar_appbar_monitors
-            .lock()
-            .ok()
-            .is_some_and(|mut g| g.remove(&monitor_index));
-        if should_remove {
-            // SAFETY: Removes previously registered top AppBar ID.
-            let res = unsafe { ffi::gg_appbar_remove(appbar_id) };
+            let mut out_l = 0;
+            let mut out_t = 0;
+            let mut out_r = 0;
+            let mut out_b = 0;
+            // SAFETY: `edge = 1` (`ABE_TOP`), valid out pointers, monitor-bounded rect.
+            let res = unsafe {
+                ffi::gg_appbar_set(
+                    appbar_id,
+                    1,
+                    mon.left,
+                    mon.top,
+                    mon.right,
+                    mon.top + clamped,
+                    &mut out_l,
+                    &mut out_t,
+                    &mut out_r,
+                    &mut out_b,
+                )
+            };
             ffi::check_result(res)?;
+            if let Ok(mut guard) = state.menubar_appbar_monitors.lock() {
+                guard.insert(monitor_index);
+            }
+        } else {
+            let should_remove = state
+                .menubar_appbar_monitors
+                .lock()
+                .ok()
+                .is_some_and(|mut g| g.remove(&monitor_index));
+            if should_remove {
+                // SAFETY: Removes previously registered top AppBar ID.
+                let res = unsafe { ffi::gg_appbar_remove(appbar_id) };
+                ffi::check_result(res)?;
+            }
         }
-    }
-    read_monitors_internal()
+        read_monitors_internal()
+    })
+    .await
+    .map_err(|e| AppError::Invalid(format!("worker join failed: {e}")))?
 }
 
 pub fn ensure_menubar_overlay_windows_internal(
@@ -1219,6 +1307,7 @@ pub fn ensure_menubar_overlay_windows_internal(
             None => {
                 let url = format!("index.html?window=menubar&monitor={}", mon.index);
                 let built = WebviewWindowBuilder::new(app, &label, WebviewUrl::App(url.into()))
+                    .initialization_script(DISABLE_BROWSER_CONTEXT_MENU_SCRIPT)
                     .title(format!("GGShell Menu Bar ({})", mon.index))
                     .inner_size(800.0, clamped_h)
                     .resizable(false)
@@ -1349,7 +1438,7 @@ pub async fn enumerate_tray_icons() -> AppResult<Vec<TrayIconDto>> {
 
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
-pub fn interact_tray_icon(
+pub async fn interact_tray_icon(
     id: String,
     action: String,
     screen_x: i32,
@@ -1375,20 +1464,24 @@ pub fn interact_tray_icon(
         }
     };
     let c_id = ffi::to_cstring(trimmed)?;
-    // SAFETY: `c_id` is valid null-terminated UTF-8.
-    let res = unsafe {
-        ffi::gg_tray_icon_interact(
-            c_id.as_ptr(),
-            action_code,
-            screen_x,
-            screen_y,
-            rect_left,
-            rect_top,
-            rect_right,
-            rect_bottom,
-        )
-    };
-    ffi::check_result(res)
+    tauri::async_runtime::spawn_blocking(move || {
+        // SAFETY: `c_id` is valid null-terminated UTF-8.
+        let res = unsafe {
+            ffi::gg_tray_icon_interact(
+                c_id.as_ptr(),
+                action_code,
+                screen_x,
+                screen_y,
+                rect_left,
+                rect_top,
+                rect_right,
+                rect_bottom,
+            )
+        };
+        ffi::check_result(res)
+    })
+    .await
+    .map_err(|e| AppError::Invalid(format!("worker join failed: {e}")))?
 }
 
 #[tauri::command]
@@ -1460,15 +1553,21 @@ fn update_outside_click_watch(app: &AppHandle, enabled: bool) -> AppResult<()> {
 }
 
 #[tauri::command]
-pub fn set_menu_interaction_watch(
+pub async fn set_menu_interaction_watch(
     app: AppHandle,
-    state: tauri::State<'_, AppState>,
     enabled: bool,
     swallow_all_typing: bool,
 ) -> AppResult<()> {
     let swallow_mode = if swallow_all_typing { 2 } else { 1 };
-    set_menu_keyboard_hook_mode_internal(&app, &state, enabled, swallow_mode)?;
-    update_outside_click_watch(&app, enabled)
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app
+            .try_state::<AppState>()
+            .ok_or_else(|| AppError::Invalid("app state unavailable".into()))?;
+        set_menu_keyboard_hook_mode_internal(&app, &state, enabled, swallow_mode)?;
+        update_outside_click_watch(&app, enabled)
+    })
+    .await
+    .map_err(|e| AppError::Invalid(format!("worker join failed: {e}")))?
 }
 
 pub fn compute_shell_popover_host_rect(
@@ -1548,7 +1647,6 @@ pub fn compute_shell_popover_host_rect(
 #[tauri::command]
 pub async fn open_shell_popover(
     app: AppHandle,
-    state: tauri::State<'_, AppState>,
     mut payload: serde_json::Value,
 ) -> AppResult<ShellPopoverHostRect> {
     let kind = payload
@@ -1571,30 +1669,53 @@ pub async fn open_shell_popover(
         .and_then(|v| v.as_f64())
         .unwrap_or(24.0)
         .round() as i32;
+    let requested_mon_idx = payload.get("monitorIndex").and_then(|v| v.as_u64());
 
-    let mons = read_monitors_internal()?;
-    let requested_mon = payload
-        .get("monitorIndex")
-        .and_then(|v| v.as_u64())
-        .and_then(|idx| mons.iter().find(|m| m.index == idx as usize));
-    let target_mon = requested_mon
-        .or_else(|| {
-            mons.iter().find(|m| {
-                anchor_x >= m.left
-                    && anchor_x <= m.right
-                    && anchor_bottom >= m.top
-                    && anchor_bottom <= m.bottom
-            })
-        })
-        .or_else(|| mons.iter().find(|m| m.is_primary))
-        .or_else(|| mons.first())
-        .ok_or_else(|| AppError::Invalid("no monitor available for shell popover".into()))?;
-
-    let host_rect =
-        compute_shell_popover_host_rect(&kind, anchor_x, anchor_bottom, anchor_right, target_mon);
     let win = get_or_create_popover_window(&app)?;
     let hwnd = hwnd_from_webview(&win)?;
-    let reveal_seq = begin_cloaked_popover_transition(&state, hwnd);
+
+    let app_for_worker = app.clone();
+    let (host_rect, reveal_seq) = tauri::async_runtime::spawn_blocking(move || {
+        let state = app_for_worker
+            .try_state::<AppState>()
+            .ok_or_else(|| AppError::Invalid("app state unavailable".into()))?;
+        let mons = read_monitors_internal()?;
+        let requested_mon =
+            requested_mon_idx.and_then(|idx| mons.iter().find(|m| m.index == idx as usize));
+        let target_mon = requested_mon
+            .or_else(|| {
+                mons.iter().find(|m| {
+                    anchor_x >= m.left
+                        && anchor_x <= m.right
+                        && anchor_bottom >= m.top
+                        && anchor_bottom <= m.bottom
+                })
+            })
+            .or_else(|| mons.iter().find(|m| m.is_primary))
+            .or_else(|| mons.first())
+            .ok_or_else(|| AppError::Invalid("no monitor available for shell popover".into()))?;
+
+        let host_rect =
+            compute_shell_popover_host_rect(&kind, anchor_x, anchor_bottom, anchor_right, target_mon);
+        let reveal_seq = begin_cloaked_popover_transition(&state, hwnd);
+
+        // SAFETY: Positioned cloaked, non-activating, and topmost until frontend commits the new popover frame.
+        let res = unsafe {
+            ffi::gg_position_window(
+                hwnd,
+                host_rect.left,
+                host_rect.top,
+                host_rect.width,
+                host_rect.height,
+                1,
+                1,
+            )
+        };
+        ffi::check_result(res)?;
+        Ok::<_, AppError>((host_rect, reveal_seq))
+    })
+    .await
+    .map_err(|e| AppError::Invalid(format!("worker join failed: {e}")))??;
 
     if let Some(obj) = payload.as_object_mut() {
         obj.insert(
@@ -1605,26 +1726,14 @@ pub async fn open_shell_popover(
         obj.remove("_backdrop");
     }
 
-    if let Ok(mut dock_guard) = state.pending_dock_menu.lock() {
-        *dock_guard = None;
+    if let Some(state) = app.try_state::<AppState>() {
+        if let Ok(mut dock_guard) = state.pending_dock_menu.lock() {
+            *dock_guard = None;
+        }
+        if let Ok(mut guard) = state.pending_shell_popover.lock() {
+            *guard = Some(payload.clone());
+        }
     }
-    if let Ok(mut guard) = state.pending_shell_popover.lock() {
-        *guard = Some(payload.clone());
-    }
-
-    // SAFETY: Positioned cloaked, non-activating, and topmost until frontend commits the new popover frame.
-    let res = unsafe {
-        ffi::gg_position_window(
-            hwnd,
-            host_rect.left,
-            host_rect.top,
-            host_rect.width,
-            host_rect.height,
-            1,
-            1,
-        )
-    };
-    ffi::check_result(res)?;
 
     let _ = app.emit("ggshell://shell-popover", payload);
     spawn_popover_reveal_fallback(app, reveal_seq);
@@ -1641,62 +1750,72 @@ pub fn get_pending_shell_popover(state: tauri::State<'_, AppState>) -> Option<se
 }
 
 #[tauri::command]
-pub fn begin_close_shell_popover(
+pub async fn begin_close_shell_popover(
     app: AppHandle,
-    state: tauri::State<'_, AppState>,
     seq: Option<u64>,
     close_anim: Option<PopoverCloseAnimDto>,
 ) -> AppResult<()> {
-    if let Some(expected) = seq {
-        if state
-            .popover_reveal_seq
-            .load(std::sync::atomic::Ordering::Acquire)
-            != expected
-        {
-            return Ok(());
-        }
-    }
-    if let Ok(mut guard) = state.pending_shell_popover.lock() {
-        *guard = None;
-    }
-    if let Ok(mut dock_guard) = state.pending_dock_menu.lock() {
-        *dock_guard = None;
-    }
-    let _ = set_menu_keyboard_hook_mode_internal(&app, &state, false, 0);
-    let _ = update_outside_click_watch(&app, false);
-    let _ = app.emit("ggshell://shell-popover-closing", ());
-
-    if let Some(win) = app.get_webview_window("popover") {
-        if let Ok(hwnd) = hwnd_from_webview(&win) {
-            let native_anim = close_anim.as_ref().map(PopoverCloseAnimDto::to_ffi);
-            let anim_ptr = native_anim
-                .as_ref()
-                .map_or(std::ptr::null(), std::ptr::from_ref);
-            // SAFETY: Plays synchronized DirectComposition shrink/fade animation on companion blur HWND.
-            unsafe {
-                let _ = ffi::gg_play_window_backdrop_close_animation(hwnd, anim_ptr);
+    if let Some(state) = app.try_state::<AppState>() {
+        if let Some(expected) = seq {
+            if state
+                .popover_reveal_seq
+                .load(std::sync::atomic::Ordering::Acquire)
+                != expected
+            {
+                return Ok(());
             }
         }
+        if let Ok(mut guard) = state.pending_shell_popover.lock() {
+            *guard = None;
+        }
+        if let Ok(mut dock_guard) = state.pending_dock_menu.lock() {
+            *dock_guard = None;
+        }
     }
+    let _ = app.emit("ggshell://shell-popover-closing", ());
+
+    tauri::async_runtime::spawn_blocking(move || {
+        if let Some(state) = app.try_state::<AppState>() {
+            let _ = set_menu_keyboard_hook_mode_internal(&app, &state, false, 0);
+        }
+        let _ = update_outside_click_watch(&app, false);
+        if let Some(win) = app.get_webview_window("popover") {
+            if let Ok(hwnd) = hwnd_from_webview(&win) {
+                let native_anim = close_anim.as_ref().map(PopoverCloseAnimDto::to_ffi);
+                let anim_ptr = native_anim
+                    .as_ref()
+                    .map_or(std::ptr::null(), std::ptr::from_ref);
+                // SAFETY: Plays synchronized DirectComposition shrink/fade animation on companion blur HWND.
+                unsafe {
+                    let _ = ffi::gg_play_window_backdrop_close_animation(hwnd, anim_ptr);
+                }
+            }
+        }
+    })
+    .await
+    .map_err(|e| AppError::Invalid(format!("worker join failed: {e}")))?;
     Ok(())
 }
 
 #[tauri::command]
-pub fn request_close_shell_popover(
-    app: AppHandle,
-    state: tauri::State<'_, AppState>,
-) -> AppResult<()> {
-    let seq = state
-        .popover_reveal_seq
-        .load(std::sync::atomic::Ordering::Acquire);
-    let _ = set_menu_keyboard_hook_mode_internal(&app, &state, false, 0);
-    let _ = update_outside_click_watch(&app, false);
+pub async fn request_close_shell_popover(app: AppHandle) -> AppResult<()> {
+    let seq = app
+        .try_state::<AppState>()
+        .map_or(0, |st| {
+            st.popover_reveal_seq
+                .load(std::sync::atomic::Ordering::Acquire)
+        });
     let _ = app.emit("ggshell://shell-popover-close-request", seq);
 
-    let app_fallback = app.clone();
+    let app_hooks = app.clone();
     drop(tauri::async_runtime::spawn_blocking(move || {
+        if let Some(state) = app_hooks.try_state::<AppState>() {
+            let _ = set_menu_keyboard_hook_mode_internal(&app_hooks, &state, false, 0);
+        }
+        let _ = update_outside_click_watch(&app_hooks, false);
+
         std::thread::sleep(std::time::Duration::from_millis(360));
-        if let Some(st) = app_fallback.try_state::<AppState>() {
+        if let Some(st) = app_hooks.try_state::<AppState>() {
             if st
                 .popover_reveal_seq
                 .load(std::sync::atomic::Ordering::Acquire)
@@ -1711,8 +1830,8 @@ pub fn request_close_shell_popover(
                 if let Ok(mut dock_guard) = st.pending_dock_menu.lock() {
                     *dock_guard = None;
                 }
-                let _ = hide_and_cloak_popover(&app_fallback, &st);
-                let _ = app_fallback.emit("ggshell://shell-popover-closed", ());
+                let _ = hide_and_cloak_popover(&app_hooks, &st);
+                let _ = app_hooks.emit("ggshell://shell-popover-closed", ());
             }
         }
     }));
@@ -1720,29 +1839,38 @@ pub fn request_close_shell_popover(
 }
 
 #[tauri::command]
-pub fn close_shell_popover(
+pub async fn close_shell_popover(
     app: AppHandle,
-    state: tauri::State<'_, AppState>,
     expected_seq: Option<u64>,
 ) -> AppResult<()> {
-    if let Some(seq) = expected_seq {
-        if state
-            .popover_reveal_seq
-            .load(std::sync::atomic::Ordering::Acquire)
-            != seq
-        {
-            return Ok(());
+    if let Some(state) = app.try_state::<AppState>() {
+        if let Some(seq) = expected_seq {
+            if state
+                .popover_reveal_seq
+                .load(std::sync::atomic::Ordering::Acquire)
+                != seq
+            {
+                return Ok(());
+            }
+        }
+        if let Ok(mut guard) = state.pending_shell_popover.lock() {
+            *guard = None;
+        }
+        if let Ok(mut dock_guard) = state.pending_dock_menu.lock() {
+            *dock_guard = None;
         }
     }
-    if let Ok(mut guard) = state.pending_shell_popover.lock() {
-        *guard = None;
-    }
-    if let Ok(mut dock_guard) = state.pending_dock_menu.lock() {
-        *dock_guard = None;
-    }
-    let _ = set_menu_keyboard_hook_mode_internal(&app, &state, false, 0);
-    let _ = update_outside_click_watch(&app, false);
-    hide_and_cloak_popover(&app, &state)?;
+    let app_worker = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app_worker
+            .try_state::<AppState>()
+            .ok_or_else(|| AppError::Invalid("app state unavailable".into()))?;
+        let _ = set_menu_keyboard_hook_mode_internal(&app_worker, &state, false, 0);
+        let _ = update_outside_click_watch(&app_worker, false);
+        hide_and_cloak_popover(&app_worker, &state)
+    })
+    .await
+    .map_err(|e| AppError::Invalid(format!("worker join failed: {e}")))??;
     let _ = app.emit("ggshell://shell-popover-closed", ());
     Ok(())
 }
@@ -1768,6 +1896,7 @@ pub async fn open_settings_window(app: AppHandle, pane: Option<String>) -> AppRe
 
     let url = format!("index.html?window=settings&pane={target_pane}");
     let win = WebviewWindowBuilder::new(&app, "settings", WebviewUrl::App(url.into()))
+        .initialization_script(DISABLE_BROWSER_CONTEXT_MENU_SCRIPT)
         .title("System Settings")
         .inner_size(940.0, 680.0)
         .min_inner_size(780.0, 520.0)
@@ -1795,6 +1924,7 @@ pub async fn open_force_quit_window(app: AppHandle) -> AppResult<()> {
         "force-quit",
         WebviewUrl::App("index.html?window=force-quit".into()),
     )
+    .initialization_script(DISABLE_BROWSER_CONTEXT_MENU_SCRIPT)
     .title("Force Quit Applications")
     .inner_size(420.0, 390.0)
     .resizable(false)
@@ -1845,6 +1975,7 @@ pub async fn open_power_dialog_window(
         "power-dialog",
         WebviewUrl::App("index.html?window=power-dialog".into()),
     )
+    .initialization_script(DISABLE_BROWSER_CONTEXT_MENU_SCRIPT)
     .title("GGShell Power Confirmation")
     .inner_size(450.0, 210.0)
     .resizable(false)
@@ -2305,5 +2436,90 @@ mod tests {
         drop(coalescer);
         let recorded = applied.lock().unwrap_or_else(|e| e.into_inner()).clone();
         assert_eq!(recorded, vec![10, 90]);
+    }
+
+    fn dummy_status(battery_percent: u8) -> SystemStatusDto {
+        SystemStatusDto {
+            has_battery: true,
+            on_ac_power: true,
+            is_charging: false,
+            battery_percent,
+            battery_seconds_remaining: None,
+            network_kind: "wifi".to_string(),
+            wifi_signal: 90,
+            network_name: "TestNet".to_string(),
+            ipv4: "127.0.0.1".to_string(),
+            volume_level: 0.5,
+            volume_muted: false,
+            audio_devices: vec![],
+            username: "tester".to_string(),
+            os_prefers_24h: true,
+            input_source_code: "EN".to_string(),
+            input_source_name: "English".to_string(),
+            input_sources: vec![],
+            bluetooth_available: false,
+            bluetooth_enabled: false,
+            bluetooth_devices: vec![],
+            brightness_supported: false,
+            brightness_percent: 100,
+            media: MediaStatusDto {
+                active: false,
+                playing: false,
+                title: String::new(),
+                artist: String::new(),
+                app: String::new(),
+            },
+            nearby_share_mode: 0,
+        }
+    }
+
+    #[test]
+    fn system_status_cache_coalesces_within_ttl_and_refreshes_after_invalidate() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let flight = Mutex::new(());
+        let cache = Mutex::new(None);
+        let calls = AtomicUsize::new(0);
+
+        let first = query_system_status_with_cache_slot(
+            &flight,
+            &cache,
+            std::time::Duration::from_secs(5),
+            || {
+                let n = calls.fetch_add(1, Ordering::AcqRel) + 1;
+                Ok(dummy_status(n as u8))
+            },
+        )
+        .expect("first fetch succeeds");
+        let second = query_system_status_with_cache_slot(
+            &flight,
+            &cache,
+            std::time::Duration::from_secs(5),
+            || {
+                let n = calls.fetch_add(1, Ordering::AcqRel) + 1;
+                Ok(dummy_status(n as u8))
+            },
+        )
+        .expect("cached fetch succeeds");
+
+        assert_eq!(calls.load(Ordering::Acquire), 1);
+        assert_eq!(first.battery_percent, 1);
+        assert_eq!(second.battery_percent, 1);
+
+        {
+            let mut guard = cache.lock().unwrap_or_else(|e| e.into_inner());
+            *guard = None;
+        }
+        let third = query_system_status_with_cache_slot(
+            &flight,
+            &cache,
+            std::time::Duration::from_secs(5),
+            || {
+                let n = calls.fetch_add(1, Ordering::AcqRel) + 1;
+                Ok(dummy_status(n as u8))
+            },
+        )
+        .expect("post-invalidation fetch succeeds");
+        assert_eq!(calls.load(Ordering::Acquire), 2);
+        assert_eq!(third.battery_percent, 2);
     }
 }

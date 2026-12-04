@@ -27,10 +27,19 @@ constexpr uint32_t kTrayCopyDataSignature = 0x34753423u;
 constexpr uint32_t kNidMinSize = 24u;
 constexpr UINT_PTR kMaintTimerId = 1;
 constexpr UINT_PTR kNotifyTimerId = 2;
+constexpr UINT_PTR kResyncTimerId = 3;
+constexpr UINT_PTR kStartupResyncTimerId = 4;
 constexpr UINT kMaintTimerMs = 1500;
 constexpr UINT kNotifyDebounceMs = 60;
 constexpr UINT WM_GG_TRAY_REFRESH = WM_APP + 401;
+constexpr UINT WM_GG_TRAY_POST_YIELD = WM_APP + 402;
+constexpr UINT kPostYieldResyncDelayMs = 450;
+constexpr UINT kZOrderRecoveryResyncDelayMs = 300;
+constexpr UINT kStartupResyncFirstMs = 2000;
+constexpr UINT kStartupResyncSecondMs = 4000;
 constexpr ULONGLONG kRefreshCooldownMs = 2000;
+constexpr ULONGLONG kAutoResyncCooldownMs = 1500;
+constexpr ULONGLONG kSelfBroadcastWindowMs = 3000;
 
 struct TrayIconEntry {
   std::string id;
@@ -71,6 +80,8 @@ struct TrayMonitorState {
   uint64_t generation = 0;
   bool dirty = false;
   ULONGLONG last_self_broadcast_ms = 0;
+  bool pending_resync = false;
+  int startup_resync_stage = 0;
 
   // Thread-local WIC factory owned exclusively by the tray message-loop thread.
   IWICImagingFactory* wic = nullptr;
@@ -83,6 +94,8 @@ TrayMonitorState& tray_state() {
 
 std::recursive_mutex g_shadow_yield_mtx;
 std::atomic<int> g_shadow_yield_depth{0};
+std::atomic<uint64_t> g_last_self_broadcast_ms{0};
+std::atomic<uintptr_t> g_last_self_broadcast_explorer_hwnd{0};
 
 uint32_t read_u32_le(const uint8_t* ptr) noexcept {
   uint32_t val = 0;
@@ -328,9 +341,9 @@ void schedule_notify_locked(TrayMonitorState& st) noexcept {
   }
 }
 
-void ensure_topmost_shadow(HWND hwnd) noexcept {
-  if (!hwnd || !IsWindow(hwnd)) return;
-  if (g_shadow_yield_depth.load(std::memory_order_acquire) > 0) return;
+bool ensure_topmost_shadow(HWND hwnd) noexcept {
+  if (!hwnd || !IsWindow(hwnd)) return false;
+  if (g_shadow_yield_depth.load(std::memory_order_acquire) > 0) return false;
   if (FindWindowW(L"Shell_TrayWnd", nullptr) != hwnd) {
     SetWindowPos(
         hwnd,
@@ -340,7 +353,9 @@ void ensure_topmost_shadow(HWND hwnd) noexcept {
         0,
         0,
         SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+    return true;
   }
+  return false;
 }
 
 LRESULT forward_copydata_to_explorer(WPARAM wparam, LPARAM lparam, UINT timeout_ms) noexcept {
@@ -384,12 +399,12 @@ bool handle_notify_icon_copydata(const COPYDATASTRUCT* cds) {
   }
 
   const uint32_t raw_hwnd = read_u32_le(nid + 0x04);
-  HWND owner_hwnd = reinterpret_cast<HWND>(static_cast<intptr_t>(static_cast<int32_t>(raw_hwnd)));
+  HWND owner_hwnd = reinterpret_cast<HWND>(static_cast<uintptr_t>(raw_hwnd));
   const uint32_t uid = read_u32_le(nid + 0x08);
   const uint32_t flags = read_u32_le(nid + 0x0C);
   const uint32_t callback_msg = read_u32_le(nid + 0x10);
   const uint32_t raw_hicon = read_u32_le(nid + 0x14);
-  HICON hicon = reinterpret_cast<HICON>(static_cast<intptr_t>(static_cast<int32_t>(raw_hicon)));
+  HICON hicon = reinterpret_cast<HICON>(static_cast<uintptr_t>(raw_hicon));
 
   bool has_tip = false;
   std::string tip;
@@ -556,7 +571,7 @@ LRESULT handle_get_rect_copydata(const COPYDATASTRUCT* cds, WPARAM wparam, LPARA
     if (read_u32_le(data + 0x00) == kTrayCopyDataSignature) {
       const uint32_t sub = read_u32_le(data + 0x04);
       const uint32_t raw_hwnd = read_u32_le(data + 0x10);
-      HWND owner_hwnd = reinterpret_cast<HWND>(static_cast<intptr_t>(static_cast<int32_t>(raw_hwnd)));
+      HWND owner_hwnd = reinterpret_cast<HWND>(static_cast<uintptr_t>(raw_hwnd));
       const uint32_t uid = read_u32_le(data + 0x14);
       GUID guid{};
       std::memcpy(&guid, data + 0x18, sizeof(GUID));
@@ -593,10 +608,29 @@ LRESULT handle_get_rect_copydata(const COPYDATASTRUCT* cds, WPARAM wparam, LPARA
   return forward_copydata_to_explorer(wparam, lparam, 200);
 }
 
-void trigger_taskbar_created_broadcast(TrayMonitorState& st) noexcept {
-  if (st.wm_taskbar_created == 0) return;
-  st.last_self_broadcast_ms = GetTickCount64();
+void schedule_resync_on_tray_thread(HWND hwnd, TrayMonitorState& st, UINT delay_ms) noexcept {
+  st.pending_resync = true;
+  if (hwnd && IsWindow(hwnd)) {
+    SetTimer(hwnd, kResyncTimerId, delay_ms, nullptr);
+  }
+}
+
+bool trigger_taskbar_created_broadcast(TrayMonitorState& st) noexcept {
+  if (st.wm_taskbar_created == 0) return false;
+  if (g_shadow_yield_depth.load(std::memory_order_acquire) > 0) {
+    schedule_resync_on_tray_thread(st.tray_hwnd, st, 250);
+    return false;
+  }
+  ensure_topmost_shadow(st.tray_hwnd);
+  g_last_self_broadcast_explorer_hwnd.store(
+      reinterpret_cast<uintptr_t>(gg::find_explorer_shell_tray_hwnd()),
+      std::memory_order_release);
+  const ULONGLONG now_ms = GetTickCount64();
+  st.last_self_broadcast_ms = now_ms;
+  g_last_self_broadcast_ms.store(now_ms, std::memory_order_release);
+  st.pending_resync = false;
   SendNotifyMessageW(HWND_BROADCAST, st.wm_taskbar_created, 0, 0);
+  return true;
 }
 
 LRESULT CALLBACK tray_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
@@ -619,7 +653,9 @@ LRESULT CALLBACK tray_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam
 
   if (msg == WM_TIMER) {
     if (wparam == kMaintTimerId) {
-      ensure_topmost_shadow(hwnd);
+      if (ensure_topmost_shadow(hwnd)) {
+        schedule_resync_on_tray_thread(hwnd, st, kZOrderRecoveryResyncDelayMs);
+      }
       bool pruned_visible = false;
       {
         std::lock_guard<std::mutex> lk(st.mtx);
@@ -659,21 +695,66 @@ LRESULT CALLBACK tray_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam
       }
       return 0;
     }
+
+    if (wparam == kResyncTimerId) {
+      KillTimer(hwnd, kResyncTimerId);
+      if (!st.pending_resync) return 0;
+      if (g_shadow_yield_depth.load(std::memory_order_acquire) > 0) {
+        SetTimer(hwnd, kResyncTimerId, 250, nullptr);
+        return 0;
+      }
+      ensure_topmost_shadow(hwnd);
+      const ULONGLONG now_ms = GetTickCount64();
+      const ULONGLONG elapsed = now_ms - st.last_self_broadcast_ms;
+      if (st.last_self_broadcast_ms != 0 && elapsed < kAutoResyncCooldownMs) {
+        SetTimer(hwnd, kResyncTimerId, static_cast<UINT>(kAutoResyncCooldownMs - elapsed + 50), nullptr);
+        return 0;
+      }
+      trigger_taskbar_created_broadcast(st);
+      return 0;
+    }
+
+    if (wparam == kStartupResyncTimerId) {
+      KillTimer(hwnd, kStartupResyncTimerId);
+      if (st.startup_resync_stage == 0) {
+        st.startup_resync_stage = 1;
+        SetTimer(hwnd, kStartupResyncTimerId, kStartupResyncSecondMs, nullptr);
+      } else {
+        st.startup_resync_stage = 2;
+      }
+      trigger_taskbar_created_broadcast(st);
+      return 0;
+    }
+  }
+
+  if (msg == WM_GG_TRAY_POST_YIELD) {
+    ensure_topmost_shadow(hwnd);
+    schedule_resync_on_tray_thread(hwnd, st, kPostYieldResyncDelayMs);
+    return 0;
   }
 
   if (msg == WM_GG_TRAY_REFRESH) {
+    if (g_shadow_yield_depth.load(std::memory_order_acquire) > 0) {
+      schedule_resync_on_tray_thread(hwnd, st, 200);
+      return 0;
+    }
     ensure_topmost_shadow(hwnd);
     const ULONGLONG now_ms = GetTickCount64();
-    if (now_ms - st.last_self_broadcast_ms >= kRefreshCooldownMs) {
+    if (st.last_self_broadcast_ms == 0 || (now_ms - st.last_self_broadcast_ms) >= kRefreshCooldownMs) {
       trigger_taskbar_created_broadcast(st);
+    } else {
+      schedule_resync_on_tray_thread(
+          hwnd,
+          st,
+          static_cast<UINT>(kRefreshCooldownMs - (now_ms - st.last_self_broadcast_ms) + 50));
     }
     return 0;
   }
 
   if (st.wm_taskbar_created != 0 && msg == st.wm_taskbar_created) {
-    const ULONGLONG now_ms = GetTickCount64();
-    if (now_ms - st.last_self_broadcast_ms >= 2000) {
+    if (!gg::is_self_taskbar_created_broadcast()) {
       ensure_topmost_shadow(hwnd);
+      schedule_resync_on_tray_thread(hwnd, st, 500);
     }
     return 0;
   }
@@ -781,6 +862,7 @@ ScopedYieldShadowTray::~ScopedYieldShadowTray() noexcept {
     if (yielded_hwnd_) {
       if (g_shadow_yield_depth.fetch_sub(1, std::memory_order_acq_rel) == 1 && IsWindow(yielded_hwnd_)) {
         SetWindowPos(yielded_hwnd_, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        PostMessageW(yielded_hwnd_, WM_GG_TRAY_POST_YIELD, 0, 0);
       }
     }
   } catch (...) {
@@ -792,6 +874,19 @@ ScopedYieldShadowTray::~ScopedYieldShadowTray() noexcept {
 
 void shutdown_tray_monitor() noexcept {
   gg_stop_tray_monitor();
+}
+
+bool is_self_taskbar_created_broadcast() noexcept {
+  const uint64_t last_ms = g_last_self_broadcast_ms.load(std::memory_order_acquire);
+  if (last_ms == 0) return false;
+  const uint64_t now_ms = GetTickCount64();
+  if (now_ms < last_ms || (now_ms - last_ms) >= kSelfBroadcastWindowMs) {
+    return false;
+  }
+  const HWND cur_explorer = gg::find_explorer_shell_tray_hwnd();
+  const HWND recorded_explorer =
+      reinterpret_cast<HWND>(g_last_self_broadcast_explorer_hwnd.load(std::memory_order_acquire));
+  return cur_explorer == recorded_explorer;
 }
 
 }  // namespace gg
@@ -904,7 +999,10 @@ GgResult gg_start_tray_monitor(GgTrayChangedCallback cb, void* user_data) {
       st.cv.notify_all();
 
       if (tray) {
+        st.pending_resync = false;
+        st.startup_resync_stage = 0;
         trigger_taskbar_created_broadcast(st);
+        SetTimer(tray, kStartupResyncTimerId, kStartupResyncFirstMs, nullptr);
         MSG msg{};
         while (GetMessageW(&msg, nullptr, 0, 0) > 0) {
           TranslateMessage(&msg);
@@ -912,6 +1010,8 @@ GgResult gg_start_tray_monitor(GgTrayChangedCallback cb, void* user_data) {
         }
         KillTimer(tray, kMaintTimerId);
         KillTimer(tray, kNotifyTimerId);
+        KillTimer(tray, kResyncTimerId);
+        KillTimer(tray, kStartupResyncTimerId);
         if (notify && IsWindow(notify)) {
           DestroyWindow(notify);
         }
@@ -964,6 +1064,14 @@ void gg_stop_tray_monitor(void) {
   }
   if (joiner.joinable()) {
     joiner.join();
+  }
+  g_last_self_broadcast_ms.store(0, std::memory_order_release);
+  g_last_self_broadcast_explorer_hwnd.store(0, std::memory_order_release);
+  {
+    std::lock_guard<std::mutex> lk(st.mtx);
+    st.last_self_broadcast_ms = 0;
+    st.pending_resync = false;
+    st.startup_resync_stage = 0;
   }
 }
 

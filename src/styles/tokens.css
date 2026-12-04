@@ -1,4 +1,85 @@
 /* GGShell M1 Design Tokens & Surface Styling (plain CSS variables, zero Tailwind) */
+@property --gg-glass-tint {
+  syntax: "<color>";
+  inherits: true;
+  initial-value: transparent;
+}
+@property --gg-glass-scrim {
+  syntax: "<color>";
+  inherits: true;
+  initial-value: transparent;
+}
+@property --gg-glass-border {
+  syntax: "<color>";
+  inherits: true;
+  initial-value: transparent;
+}
+@property --gg-glass-inner-glow {
+  syntax: "<color>";
+  inherits: true;
+  initial-value: transparent;
+}
+@property --gg-glass-specular-top {
+  syntax: "<color>";
+  inherits: true;
+  initial-value: transparent;
+}
+@property --gg-glass-specular-bottom {
+  syntax: "<color>";
+  inherits: true;
+  initial-value: transparent;
+}
+@property --gg-text-primary {
+  syntax: "<color>";
+  inherits: true;
+  initial-value: transparent;
+}
+@property --gg-text-secondary {
+  syntax: "<color>";
+  inherits: true;
+  initial-value: transparent;
+}
+@property --gg-text-disabled {
+  syntax: "<color>";
+  inherits: true;
+  initial-value: transparent;
+}
+@property --gg-separator {
+  syntax: "<color>";
+  inherits: true;
+  initial-value: transparent;
+}
+@property --gg-hover-pill {
+  syntax: "<color>";
+  inherits: true;
+  initial-value: transparent;
+}
+@property --gg-emblem-cutout {
+  syntax: "<color>";
+  inherits: true;
+  initial-value: transparent;
+}
+@property --gg-battery-plug {
+  syntax: "<color>";
+  inherits: true;
+  initial-value: transparent;
+}
+@property --gg-battery-bolt {
+  syntax: "<color>";
+  inherits: true;
+  initial-value: transparent;
+}
+@property --gg-plate-top {
+  syntax: "<color>";
+  inherits: true;
+  initial-value: transparent;
+}
+@property --gg-plate-bottom {
+  syntax: "<color>";
+  inherits: true;
+  initial-value: transparent;
+}
+
 :root {
   --gg-font-sans: "Inter Variable", "Segoe UI Variable", system-ui, -apple-system, sans-serif;
   --gg-font-mono: "Cascadia Mono", "Cascadia Code", ui-monospace, Consolas, monospace;
@@ -6,12 +87,29 @@
   --gg-tracking-display: -0.022em;
   --gg-accent: #0060df;
   --gg-specular-duration: 0.16s;
+  --gg-theme-duration: 0.36s;
+  --gg-theme-ease: cubic-bezier(0.22, 1, 0.36, 1);
+  --gg-glass-transition-duration: 0.24s;
   --gg-text-scale: 1;
   --gg-ui-scale: clamp(1, var(--gg-text-scale, 1), 1.35);
 }
 
 .gg-reduced-motion {
   --gg-specular-duration: 0.04s;
+  --gg-theme-duration: 0.04s;
+  --gg-glass-transition-duration: 0.04s;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --gg-theme-duration: 0.04s;
+    --gg-glass-transition-duration: 0.04s;
+    --gg-specular-duration: 0.04s;
+  }
+}
+
+.gg-theme-transitioning {
+  --gg-glass-transition-duration: var(--gg-theme-duration);
 }
 
 .gg-theme-light {
@@ -19,6 +117,13 @@
   --gg-emblem-cutout: rgba(255, 255, 255, 0.72);
   --gg-battery-bolt: #0a84ff;
   --gg-battery-plug: #ffffff;
+  --gg-text-primary: rgba(15, 19, 28, 0.94);
+  --gg-text-secondary: rgba(52, 61, 76, 0.78);
+  --gg-text-disabled: rgba(74, 82, 96, 0.52);
+  --gg-separator: rgba(16, 20, 28, 0.12);
+  --gg-hover-pill: rgba(15, 23, 42, 0.08);
+  --gg-plate-top: rgba(255, 255, 255, 0.94);
+  --gg-plate-bottom: rgba(238, 242, 249, 0.88);
 }
 
 .gg-theme-dark {
@@ -26,6 +131,13 @@
   --gg-emblem-cutout: rgba(0, 0, 0, 0.45);
   --gg-battery-bolt: #ffd60a;
   --gg-battery-plug: #111622;
+  --gg-text-primary: rgba(243, 246, 251, 0.96);
+  --gg-text-secondary: rgba(196, 206, 224, 0.76);
+  --gg-text-disabled: rgba(182, 190, 206, 0.5);
+  --gg-separator: rgba(255, 255, 255, 0.12);
+  --gg-hover-pill: rgba(255, 255, 255, 0.12);
+  --gg-plate-top: rgba(58, 63, 74, 0.92);
+  --gg-plate-bottom: rgba(36, 40, 48, 0.94);
 }
 
 /* Override ReactBits GlassSurface base padding so capsules/menus control exact geometry */
@@ -43,9 +155,11 @@
     inset 0 0 0 1px var(--gg-glass-border),
     var(--gg-glass-shadow);
   transition:
-    background var(--gg-specular-duration) ease,
-    box-shadow var(--gg-specular-duration) ease,
-    border-color var(--gg-specular-duration) ease;
+    background-color var(--gg-glass-transition-duration) var(--gg-theme-ease),
+    box-shadow var(--gg-glass-transition-duration) var(--gg-theme-ease),
+    border-color var(--gg-glass-transition-duration) var(--gg-theme-ease),
+    color var(--gg-glass-transition-duration) var(--gg-theme-ease),
+    opacity 0.26s ease-out;
 }
 
 .gg-glass-backdrop-host {
@@ -83,6 +197,9 @@
   background: var(--gg-glass-scrim, transparent);
   pointer-events: none;
   z-index: 0;
+  transition:
+    background-color var(--gg-glass-transition-duration) var(--gg-theme-ease),
+    opacity var(--gg-glass-transition-duration) var(--gg-theme-ease);
 }
 
 .gg-glass.gg-glass--dock:not(.gg-glass--opaque) {
@@ -164,17 +281,35 @@
 }
 
 .gg-squircle-icon--plated {
-  background: linear-gradient(180deg, rgba(255, 255, 255, 0.94) 0%, rgba(238, 242, 249, 0.88) 100%);
+  background: linear-gradient(180deg, var(--gg-plate-top, rgba(255, 255, 255, 0.94)) 0%, var(--gg-plate-bottom, rgba(238, 242, 249, 0.88)) 100%);
   box-shadow:
     inset 0 1px 0 rgba(255, 255, 255, 0.95),
     inset 0 0 0 0.75px rgba(15, 23, 42, 0.08),
     0 3px 8px rgba(0, 0, 0, 0.18);
+  transition:
+    --gg-plate-top var(--gg-theme-duration) var(--gg-theme-ease),
+    --gg-plate-bottom var(--gg-theme-duration) var(--gg-theme-ease),
+    box-shadow var(--gg-theme-duration) var(--gg-theme-ease);
 }
 
 .gg-theme-dark .gg-squircle-icon--plated {
-  background: linear-gradient(180deg, rgba(58, 63, 74, 0.92) 0%, rgba(36, 40, 48, 0.94) 100%);
+  background: linear-gradient(180deg, var(--gg-plate-top, rgba(58, 63, 74, 0.92)) 0%, var(--gg-plate-bottom, rgba(36, 40, 48, 0.94)) 100%);
   box-shadow:
     inset 0 1px 0 rgba(255, 255, 255, 0.24),
     inset 0 0 0 0.75px rgba(255, 255, 255, 0.12),
     0 4px 10px rgba(0, 0, 0, 0.42);
+}
+
+.gg-squircle-icon.gg-dock-trash-frame {
+  overflow: visible;
+  border-radius: 0 !important;
+}
+
+.gg-dock-trash-img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  display: block;
+  pointer-events: none;
+  user-select: none;
 }

@@ -945,4 +945,36 @@ GgResult gg_get_cursor_and_modifiers(int32_t* out_x, int32_t* out_y, uint8_t* ou
   return gg::ok_result();
 }
 
+GgResult gg_query_recycle_bin_state(GgRecycleBinState* out_state) {
+  if (!out_state) {
+    return gg::err_result(ERROR_INVALID_PARAMETER, "null out_state parameter");
+  }
+  std::memset(out_state, 0, sizeof(*out_state));
+  SHQUERYRBINFO info{};
+  info.cbSize = sizeof(SHQUERYRBINFO);
+  const HRESULT hr = SHQueryRecycleBinW(nullptr, &info);
+  if (FAILED(hr)) {
+    return gg::hr_err(hr, "SHQueryRecycleBinW failed");
+  }
+  const uint64_t items = info.i64NumItems > 0 ? static_cast<uint64_t>(info.i64NumItems) : 0ULL;
+  const uint64_t bytes = info.i64Size > 0 ? static_cast<uint64_t>(info.i64Size) : 0ULL;
+  out_state->item_count = items;
+  out_state->total_size_bytes = bytes;
+  out_state->has_items = (items > 0ULL || bytes > 0ULL) ? 1 : 0;
+  return gg::ok_result();
+}
+
+GgResult gg_empty_recycle_bin(void) {
+  gg::ScopedComInit com;
+  if (gg::is_game_dock_overlay_active()) {
+    gg_set_game_dock_overlay(0, 0, 0);
+  }
+  const HRESULT hr = SHEmptyRecycleBinW(nullptr, nullptr, 0);
+  if (SUCCEEDED(hr) || hr == E_UNEXPECTED || hr == E_ABORT ||
+      hr == HRESULT_FROM_WIN32(ERROR_CANCELLED)) {
+    return gg::ok_result();
+  }
+  return gg::hr_err(hr, "SHEmptyRecycleBinW failed");
+}
+
 }  // extern "C"

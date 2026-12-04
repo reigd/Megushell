@@ -177,7 +177,11 @@ export function GlassDockCapsule({
                     }}
                     transition={spring}
                   >
-                    <SquircleFrame size={scaledSize} fullBleed={entry.fullBleed}>
+                    <SquircleFrame
+                      size={scaledSize}
+                      fullBleed={entry.fullBleed}
+                      className={entry.icon === "trash" ? "gg-dock-trash-frame" : undefined}
+                    >
                       <DockSampleIcon kind={entry.icon} size={scaledSize} />
                     </SquircleFrame>
                   </motion.button>

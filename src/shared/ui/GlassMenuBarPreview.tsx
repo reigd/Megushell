@@ -57,14 +57,17 @@ export function GlassMenuBarPreview({
         height: `${MENUBAR_METRICS.height}px`,
         paddingInline: `${MENUBAR_METRICS.paddingX}px`,
         color: tone.textColor,
-        textShadow: tone.textShadow,
+        textShadow: tone.textShadow === "none" ? "0 0 0 rgba(0, 0, 0, 0)" : tone.textShadow,
         ["--gg-emblem-cutout" as string]: tone.emblemCutoutColor,
         ["--gg-bar-hover" as string]: tone.hoverPillBg,
         ["--gg-bar-active" as string]: tone.activePillBg,
         ["--gg-bar-hover-shadow" as string]: tone.hoverPillShadow,
         ["--gg-bar-active-shadow" as string]: tone.activePillShadow,
         ["--gg-bar-pill-backdrop" as string]: tone.pillBackdropFilter,
-        ["--gg-mb-icon-shadow" as string]: tone.iconDropShadow,
+        ["--gg-mb-icon-shadow" as string]:
+          tone.iconDropShadow === "none"
+            ? "drop-shadow(0 0 0 rgba(0, 0, 0, 0))"
+            : tone.iconDropShadow,
       }}
     >
       <div className="gg-menubar-left">
@@ -166,7 +169,10 @@ export function GlassMenuBarPreview({
       style={{
         backgroundColor: barAppearance.backgroundColor,
         backgroundImage: barAppearance.backgroundImage,
-        borderBottom: barAppearance.borderBottom,
+        borderBottom:
+          barAppearance.borderBottom === "none"
+            ? "1px solid transparent"
+            : barAppearance.borderBottom,
         boxShadow: barAppearance.boxShadow,
         backdropFilter: barAppearance.backdropFilter,
         WebkitBackdropFilter: barAppearance.backdropFilter,

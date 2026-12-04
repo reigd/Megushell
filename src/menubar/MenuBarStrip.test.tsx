@@ -2,6 +2,7 @@ import { act, cleanup, fireEvent, render } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { useAppearanceStore } from "../design/appearanceStore";
 import * as bridgeModule from "../shared/ipc/bridge";
+import { installGlobalContextMenuBlocker } from "../shared/contextMenuBlocker";
 import { createMockNativeBridge } from "../shared/ipc/mockNative";
 import { MenuBarStrip } from "./MenuBarStrip";
 import { MenuBarWindowApp } from "./MenuBarWindowApp";
@@ -611,6 +612,31 @@ describe("MenuBarStrip Show Desktop corner", () => {
     const ctxEv = new MouseEvent("contextmenu", { bubbles: true, cancelable: true });
     btn.dispatchEvent(ctxEv);
     expect(ctxEv.defaultPrevented).toBe(true);
+  });
+
+  it("blocks browser default contextmenu globally while letting custom handlers run", () => {
+    const cleanupBlocker = installGlobalContextMenuBlocker();
+    try {
+      const { container } = renderStrip();
+      const strip = container.querySelector(".gg-mb-strip") as HTMLElement;
+      expect(strip).toBeTruthy();
+
+      const stripEv = new MouseEvent("contextmenu", { bubbles: true, cancelable: true });
+      strip.dispatchEvent(stripEv);
+      expect(stripEv.defaultPrevented).toBe(true);
+
+      const child = document.createElement("button");
+      const customHandler = vi.fn();
+      child.addEventListener("contextmenu", customHandler);
+      strip.appendChild(child);
+
+      const childEv = new MouseEvent("contextmenu", { bubbles: true, cancelable: true });
+      child.dispatchEvent(childEv);
+      expect(childEv.defaultPrevented).toBe(true);
+      expect(customHandler).toHaveBeenCalledTimes(1);
+    } finally {
+      cleanupBlocker();
+    }
   });
 
   it("folds excess tray icons into the overflow trigger on narrow strips", () => {

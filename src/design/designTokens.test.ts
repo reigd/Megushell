@@ -497,6 +497,9 @@ describe("M4 matrix invariants (themes, slider extremes, reduce transparency/mot
     expect(MOTION_TIMINGS.dockLaunchBounce.safetyTimeoutMs).toBeGreaterThanOrEqual(10000);
     expect(MOTION_TIMINGS.menu.openDurationSec).toBeLessThanOrEqual(0.12);
     expect(MOTION_TIMINGS.menu.closeFadeDurationSec).toBeLessThanOrEqual(0.12);
+    expect(MOTION_TIMINGS.themeSwitch.durationSec).toBeGreaterThanOrEqual(0.28);
+    expect(MOTION_TIMINGS.themeSwitch.durationSec).toBeLessThanOrEqual(0.5);
+    expect(MOTION_TIMINGS.themeSwitch.reducedDurationSec).toBeLessThanOrEqual(0.08);
 
     // Jelly menu & popover springs must be underdamped (zeta in (0.42, 0.62)) and heavy (mass >= 1.08) for slow settle after overshoot.
     for (const spec of [MOTION_SPRINGS.menuJellyY, MOTION_SPRINGS.popoverAppear]) {

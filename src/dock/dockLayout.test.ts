@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   FINDER_SLOT_ID,
   TRASH_SLOT_ID,
+  buildContextMenuPayload,
   buildDockEntries,
   computeDockDragShifts,
   computeDockMagnificationShifts,
@@ -588,6 +589,33 @@ describe("Dock click rules & drag behavior", () => {
       });
       const postPinIdxRest = computeDockRestCenters(postPinIdxEntries, baseSize);
       expect(gapCenter).toBeCloseTo(postPinIdxRest.restCenters.get("pin:vscode")!, 3);
+    }
+  });
+
+  it("propagates trashFull into the Trash slot and DockContextMenu payload", () => {
+    const config = makeBaseConfig();
+    const emptyEntries = buildDockEntries({
+      config,
+      windows: [],
+      backgroundProcesses: [],
+      trashFull: false,
+    });
+    const emptyTrash = emptyEntries.find((e) => e.type === "item" && e.item.slotId === TRASH_SLOT_ID);
+    expect(emptyTrash?.type === "item" && emptyTrash.item.trashFull).toBe(false);
+    if (emptyTrash?.type === "item") {
+      expect(buildContextMenuPayload(emptyTrash.item, false, 100, 100, "bottom").trashHasItems).toBe(false);
+    }
+
+    const fullEntries = buildDockEntries({
+      config,
+      windows: [],
+      backgroundProcesses: [],
+      trashFull: true,
+    });
+    const fullTrash = fullEntries.find((e) => e.type === "item" && e.item.slotId === TRASH_SLOT_ID);
+    expect(fullTrash?.type === "item" && fullTrash.item.trashFull).toBe(true);
+    if (fullTrash?.type === "item") {
+      expect(buildContextMenuPayload(fullTrash.item, false, 100, 100, "bottom").trashHasItems).toBe(true);
     }
   });
 });

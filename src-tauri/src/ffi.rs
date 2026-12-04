@@ -123,6 +123,14 @@ pub struct GgResolvedDropApp {
 }
 
 #[repr(C)]
+#[derive(Debug, Default, Copy, Clone)]
+pub struct GgRecycleBinState {
+    pub has_items: u8,
+    pub item_count: u64,
+    pub total_size_bytes: u64,
+}
+
+#[repr(C)]
 #[derive(Debug, Copy, Clone)]
 pub struct GgSystemStatus {
     pub has_battery: u8,
@@ -454,6 +462,8 @@ extern "C" {
         out_y: *mut i32,
         out_alt_down: *mut u8,
     ) -> GgResult;
+    pub fn gg_query_recycle_bin_state(out_state: *mut GgRecycleBinState) -> GgResult;
+    pub fn gg_empty_recycle_bin() -> GgResult;
 
     pub fn gg_sample_monitor_top_luminance(
         monitor_index: u32,
