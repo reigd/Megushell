@@ -2,6 +2,7 @@ import {
   DOCK_METRICS,
   computeDockMagnificationArchLift,
   computeDockMagnificationScale,
+  resolveIconSquircleRadius,
 } from "../design/dock.tokens";
 import type {
   BackgroundAppProcess,
@@ -10,8 +11,10 @@ import type {
   DockPinRecord,
   DockPosition,
   DockRecentRecord,
+  RegionRect,
   TrackedWindow,
 } from "../shared/ipc/types";
+import { clampRectToViewport } from "./dockAutoHide";
 import type { DockClickAction, DockRenderEntry, DockSlotItem } from "./dockTypes";
 
 export const FINDER_SLOT_ID = "__finder__";
@@ -986,6 +989,158 @@ export function resolveHoveredDockSlot(params: {
   }
 
   return { slotId: null, withinLocalEnvelope: true };
+}
+
+export interface DockClickThroughInput {
+  capsuleRect: { left: number; top: number; width: number; height: number };
+  restCapsuleRect: { left: number; top: number; width: number; height: number };
+  capsuleRadius: number;
+  position: DockPosition;
+  baseSize: number;
+  dpr: number;
+  viewportWidth: number;
+  viewportHeight: number;
+  entries: readonly DockRenderEntry[];
+  restCenters: ReadonlyMap<string, number>;
+  itemShifts: ReadonlyMap<string, number>;
+  itemLayoutShifts: ReadonlyMap<string, number>;
+  itemSizes: ReadonlyMap<string, number>;
+  pointerInside: boolean;
+  externalDragActive: boolean;
+}
+
+/**
+ * Computes tight physical-pixel interactive regions for the Dock window:
+ * - At rest: exact visible capsule bounds only (zero invisible dead zone above/around the Dock).
+ * - During active external drag: slight 8 CSS px inward edge cushion so OLE drag jitter stays smooth.
+ * - While actively hovered inside the Dock: capsule bounds + per-icon protruding rects strictly
+ *   for magnified icons rising above the capsule rim.
+ */
+export function computeDockClickThroughRects(params: DockClickThroughInput): RegionRect[] {
+  const {
+    capsuleRect,
+    restCapsuleRect,
+    capsuleRadius,
+    position,
+    baseSize,
+    dpr,
+    viewportWidth,
+    viewportHeight,
+    entries,
+    restCenters,
+    itemShifts,
+    itemLayoutShifts,
+    itemSizes,
+    pointerInside,
+    externalDragActive,
+  } = params;
+
+  const baseCss = externalDragActive
+    ? position === "bottom"
+      ? {
+          left: capsuleRect.left,
+          top: capsuleRect.top - 8,
+          width: capsuleRect.width,
+          height: capsuleRect.height + 8,
+        }
+      : position === "left"
+        ? {
+            left: capsuleRect.left,
+            top: capsuleRect.top,
+            width: capsuleRect.width + 8,
+            height: capsuleRect.height,
+          }
+        : {
+            left: capsuleRect.left - 8,
+            top: capsuleRect.top,
+            width: capsuleRect.width + 8,
+            height: capsuleRect.height,
+          }
+    : capsuleRect;
+
+  const clampedBase = clampRectToViewport(baseCss, viewportWidth, viewportHeight);
+  if (!clampedBase) {
+    return [];
+  }
+
+  const basePhysW = Math.ceil(clampedBase.width * dpr);
+  const basePhysH = Math.ceil(clampedBase.height * dpr);
+  const rects: RegionRect[] = [
+    {
+      x: Math.floor(clampedBase.left * dpr),
+      y: Math.floor(clampedBase.top * dpr),
+      width: basePhysW,
+      height: basePhysH,
+      radius: Math.min(Math.round(capsuleRadius * dpr), Math.floor(Math.min(basePhysW, basePhysH) / 2)),
+    },
+  ];
+
+  if (pointerInside && !externalDragActive) {
+    const vertical = position === "left" || position === "right";
+    const capCenterMain = vertical
+      ? restCapsuleRect.top + restCapsuleRect.height / 2
+      : restCapsuleRect.left + restCapsuleRect.width / 2;
+
+    for (const entry of entries) {
+      if (entry.type !== "item") continue;
+      const slotId = entry.item.slotId;
+      const sz = itemSizes.get(slotId) ?? baseSize;
+      const archLift = computeDockMagnificationArchLift(sz, baseSize);
+      const protrusion = sz - baseSize + archLift - DOCK_METRICS.capsulePaddingY;
+      if (protrusion <= 0.5) continue;
+
+      const iconCenter =
+        capCenterMain +
+        (restCenters.get(slotId) ?? 0) +
+        (itemShifts.get(slotId) ?? 0) +
+        (itemLayoutShifts.get(slotId) ?? 0);
+      const halfMain = sz * 0.5 + DOCK_METRICS.capsuleGap * 0.5;
+      const rawIconCss =
+        position === "bottom"
+          ? {
+              left: iconCenter - halfMain,
+              top: restCapsuleRect.top - protrusion - 2,
+              width: halfMain * 2,
+              height: protrusion + DOCK_METRICS.capsulePaddingY + 6,
+            }
+          : position === "left"
+            ? {
+                left: restCapsuleRect.left + restCapsuleRect.width - DOCK_METRICS.capsulePaddingY - 4,
+                top: iconCenter - halfMain,
+                width: protrusion + DOCK_METRICS.capsulePaddingY + 6,
+                height: halfMain * 2,
+              }
+            : {
+                left: restCapsuleRect.left - protrusion - 2,
+                top: iconCenter - halfMain,
+                width: protrusion + DOCK_METRICS.capsulePaddingY + 6,
+                height: halfMain * 2,
+              };
+
+      const clampedLeft = Math.max(0, rawIconCss.left);
+      const clampedTop = Math.max(0, rawIconCss.top);
+      const clampedRight = Math.min(viewportWidth, rawIconCss.left + rawIconCss.width);
+      const clampedBottom = Math.min(viewportHeight, rawIconCss.top + rawIconCss.height);
+      const clampedW = clampedRight - clampedLeft;
+      const clampedH = clampedBottom - clampedTop;
+      if (clampedW < 1 || clampedH < 1) continue;
+
+      const physW = Math.ceil(clampedW * dpr);
+      const physH = Math.ceil(clampedH * dpr);
+      rects.push({
+        x: Math.floor(clampedLeft * dpr),
+        y: Math.floor(clampedTop * dpr),
+        width: physW,
+        height: physH,
+        radius: Math.min(
+          Math.round(resolveIconSquircleRadius(sz) * dpr),
+          Math.floor(Math.min(physW, physH) / 2)
+        ),
+      });
+    }
+  }
+
+  return rects;
 }
 
 export function buildContextMenuPayload(

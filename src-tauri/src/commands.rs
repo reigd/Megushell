@@ -358,12 +358,25 @@ pub async fn set_window_click_through_rects(
     .map_err(|e| AppError::Invalid(format!("worker join failed: {e}")))??;
 
     if label_is_dock && count > 0 {
-        let dock_win = win.clone();
-        let _ = win.run_on_main_thread(move || {
-            let _ = dock_win;
-            // SAFETY: `hwnd` belongs to the active Dock window on the main UI thread.
-            let _ = unsafe { ffi::gg_sync_webview_drop_targets(hwnd) };
-        });
+        static DROP_TARGET_SYNC_EPOCH: std::sync::OnceLock<std::time::Instant> =
+            std::sync::OnceLock::new();
+        static LAST_DROP_TARGET_SYNC_MS: std::sync::atomic::AtomicU64 =
+            std::sync::atomic::AtomicU64::new(0);
+        let epoch = DROP_TARGET_SYNC_EPOCH.get_or_init(std::time::Instant::now);
+        let now_ms = (epoch.elapsed().as_millis() as u64).saturating_add(1);
+        let prev_ms = LAST_DROP_TARGET_SYNC_MS.load(Ordering::Acquire);
+        if (prev_ms == 0 || now_ms.saturating_sub(prev_ms) >= 2000)
+            && LAST_DROP_TARGET_SYNC_MS
+                .compare_exchange(prev_ms, now_ms, Ordering::AcqRel, Ordering::Acquire)
+                .is_ok()
+        {
+            let dock_win = win.clone();
+            let _ = win.run_on_main_thread(move || {
+                let _ = dock_win;
+                // SAFETY: `hwnd` belongs to the active Dock window on the main UI thread.
+                let _ = unsafe { ffi::gg_sync_webview_drop_targets(hwnd) };
+            });
+        }
     }
     Ok(())
 }

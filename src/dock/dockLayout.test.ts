@@ -4,6 +4,7 @@ import {
   TRASH_SLOT_ID,
   buildContextMenuPayload,
   buildDockEntries,
+  computeDockClickThroughRects,
   computeDockDragShifts,
   computeDockMagnificationShifts,
   computeDockRestCenters,
@@ -19,7 +20,11 @@ import {
   resolveDockMagnificationFocusOffset,
   resolveHoveredDockSlot,
 } from "./dockLayout";
-import { computeDockMagnificationScale } from "../design/dock.tokens";
+import {
+  DOCK_METRICS,
+  computeDockMagnificationArchLift,
+  computeDockMagnificationScale,
+} from "../design/dock.tokens";
 import type { DockPersistedConfig, TrackedWindow } from "../shared/ipc/types";
 
 function makeBaseConfig(): DockPersistedConfig {
@@ -617,5 +622,157 @@ describe("Dock click rules & drag behavior", () => {
     if (fullTrash?.type === "item") {
       expect(buildContextMenuPayload(fullTrash.item, false, 100, 100, "bottom").trashHasItems).toBe(true);
     }
+  });
+
+  it("emits exact capsule click-through rect at rest and tight per-icon protrusions only while hovered", () => {
+    const config = makeBaseConfig();
+    config.settings.showSuggestedAndRecentApps = false;
+    const baseSize = 64;
+    const entries = buildDockEntries({ config, windows: [], backgroundProcesses: [] });
+    const { restCenters, restOuterSpan } = computeDockRestCenters(entries, baseSize);
+
+    const itemSizes = new Map<string, number>();
+    for (const e of entries) {
+      if (e.type === "item") itemSizes.set(e.item.slotId, baseSize);
+    }
+    itemSizes.set("pin:terminal", 104); // +40px growth + arch lift above capsule
+    const magShifts = computeDockMagnificationShifts(entries, baseSize, restOuterSpan, itemSizes);
+    const emptyLayoutShifts = new Map<string, number>();
+
+    // 1. At rest (pointerInside = false), returns ONLY the exact capsule rect across bottom/left/right even if itemSizes has entries
+    for (const position of ["bottom", "left", "right"] as const) {
+      const restCap =
+        position === "bottom"
+          ? { left: 400, top: 980, width: 400, height: 83 }
+          : position === "left"
+            ? { left: 8, top: 300, width: 83, height: 400 }
+            : { left: 1829, top: 300, width: 83, height: 400 };
+      const restingRects = computeDockClickThroughRects({
+        capsuleRect: restCap,
+        restCapsuleRect: restCap,
+        capsuleRadius: 28,
+        position,
+        baseSize,
+        dpr: 1,
+        viewportWidth: 1920,
+        viewportHeight: 1080,
+        entries,
+        restCenters,
+        itemShifts: magShifts.itemShifts,
+        itemLayoutShifts: emptyLayoutShifts,
+        itemSizes,
+        pointerInside: false,
+        externalDragActive: false,
+      });
+      expect(restingRects).toEqual([
+        {
+          x: restCap.left,
+          y: restCap.top,
+          width: restCap.width,
+          height: restCap.height,
+          radius: 28,
+        },
+      ]);
+    }
+
+    // 2. While pointerInside = true, emits capsule + tight protrusion ONLY for pin:terminal (leaving unmagnified Finder/Trash overhead clear)
+    const bottomCap = { left: 400, top: 980, width: 400, height: 83 };
+    const hoveredBottom = computeDockClickThroughRects({
+      capsuleRect: bottomCap,
+      restCapsuleRect: bottomCap,
+      capsuleRadius: 28,
+      position: "bottom",
+      baseSize,
+      dpr: 1.5,
+      viewportWidth: 1920,
+      viewportHeight: 1080,
+      entries,
+      restCenters,
+      itemShifts: magShifts.itemShifts,
+      itemLayoutShifts: emptyLayoutShifts,
+      itemSizes,
+      pointerInside: true,
+      externalDragActive: false,
+    });
+    expect(hoveredBottom.length).toBe(2);
+    const expectedProtrusion = 104 - baseSize + computeDockMagnificationArchLift(104, baseSize) - DOCK_METRICS.capsulePaddingY;
+    const termRect = hoveredBottom[1]!;
+    expect(termRect.y).toBe(Math.floor((bottomCap.top - expectedProtrusion - 2) * 1.5));
+    expect(termRect.y + termRect.height).toBeGreaterThanOrEqual(Math.ceil(bottomCap.top * 1.5));
+
+    // Left and right orientations protrude inward horizontally
+    const leftCap = { left: 8, top: 300, width: 83, height: 400 };
+    const hoveredLeft = computeDockClickThroughRects({
+      capsuleRect: leftCap,
+      restCapsuleRect: leftCap,
+      capsuleRadius: 28,
+      position: "left",
+      baseSize,
+      dpr: 1,
+      viewportWidth: 1920,
+      viewportHeight: 1080,
+      entries,
+      restCenters,
+      itemShifts: magShifts.itemShifts,
+      itemLayoutShifts: emptyLayoutShifts,
+      itemSizes,
+      pointerInside: true,
+      externalDragActive: false,
+    });
+    expect(hoveredLeft.length).toBe(2);
+    expect(hoveredLeft[1]!.x).toBeLessThan(leftCap.left + leftCap.width);
+    expect(hoveredLeft[1]!.x + hoveredLeft[1]!.width).toBe(
+      Math.ceil(leftCap.left + leftCap.width + expectedProtrusion + 2)
+    );
+
+    const rightCap = { left: 1829, top: 300, width: 83, height: 400 };
+    const hoveredRight = computeDockClickThroughRects({
+      capsuleRect: rightCap,
+      restCapsuleRect: rightCap,
+      capsuleRadius: 28,
+      position: "right",
+      baseSize,
+      dpr: 1,
+      viewportWidth: 1920,
+      viewportHeight: 1080,
+      entries,
+      restCenters,
+      itemShifts: magShifts.itemShifts,
+      itemLayoutShifts: emptyLayoutShifts,
+      itemSizes,
+      pointerInside: true,
+      externalDragActive: false,
+    });
+    expect(hoveredRight.length).toBe(2);
+    expect(hoveredRight[1]!.x).toBe(Math.floor(rightCap.left - expectedProtrusion - 2));
+    expect(hoveredRight[1]!.x + hoveredRight[1]!.width).toBeGreaterThan(rightCap.left);
+
+    // 3. During active external drag, adds only an 8px inward cushion on the capsule
+    const extRects = computeDockClickThroughRects({
+      capsuleRect: bottomCap,
+      restCapsuleRect: bottomCap,
+      capsuleRadius: 28,
+      position: "bottom",
+      baseSize,
+      dpr: 1,
+      viewportWidth: 1920,
+      viewportHeight: 1080,
+      entries,
+      restCenters,
+      itemShifts: magShifts.itemShifts,
+      itemLayoutShifts: emptyLayoutShifts,
+      itemSizes,
+      pointerInside: false,
+      externalDragActive: true,
+    });
+    expect(extRects).toEqual([
+      {
+        x: bottomCap.left,
+        y: bottomCap.top - 8,
+        width: bottomCap.width,
+        height: bottomCap.height + 8,
+        radius: 28,
+      },
+    ]);
   });
 });

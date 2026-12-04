@@ -376,11 +376,16 @@ export function DockWindowApp() {
     if (!bridge.isNative || rectsInFlightRef.current) return;
     const next = pendingClickRectsRef.current;
     if (!next) return;
+    const nextSig = next.map((r) => `${r.x},${r.y},${r.width},${r.height},${r.radius}`).join("|");
     pendingClickRectsRef.current = null;
     rectsInFlightRef.current = true;
     void bridge
       .setWindowClickThroughRects("dock", next)
-      .catch(() => {})
+      .catch(() => {
+        if (!pendingClickRectsRef.current && lastRectSigRef.current === nextSig) {
+          lastRectSigRef.current = "";
+        }
+      })
       .finally(() => {
         rectsInFlightRef.current = false;
         if (!unmountedRef.current && pendingClickRectsRef.current) {

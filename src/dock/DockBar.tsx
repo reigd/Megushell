@@ -38,6 +38,7 @@ import { DockContextMenu } from "./DockContextMenu";
 import {
   TRASH_SLOT_ID,
   canonicalAppKey,
+  computeDockClickThroughRects,
   computeDockDragShifts,
   computeDockMagnificationShifts,
   computeDockRestCenters,
@@ -356,6 +357,8 @@ export function DockBar({
     y: 0,
     inside: false,
   });
+  const effectiveInsideRef = useRef<boolean>(false);
+  const lastReportedEffectiveInsideRef = useRef<boolean>(false);
   const smoothPointerMainRef = useRef<number | null>(null);
   const hoveredSlotIdRef = useRef<string | null>(null);
   const lastFrameSizesRef = useRef<Map<string, number>>(new Map());
@@ -536,35 +539,38 @@ export function DockBar({
       }
 
       if (isDockHidden) {
+        effectiveInsideRef.current = false;
+        lastReportedEffectiveInsideRef.current = false;
         onGlassCapsuleRectChange?.(null);
         onClickThroughRectsChange?.([]);
         return;
       }
 
+      const backingRaw = backingRef.current?.getBoundingClientRect();
+      const hasLiveBacking = Boolean(backingRaw && backingRaw.width > 0 && backingRaw.height > 0);
+      const liveCapsuleRect =
+        hasLiveBacking && backingRaw
+          ? {
+              left: backingRaw.left,
+              top: backingRaw.top,
+              width: backingRaw.width,
+              height: backingRaw.height,
+            }
+          : (() => {
+              const liveRaw = cap.getBoundingClientRect();
+              return {
+                left: liveRaw.left - (vertical ? 0 : halfDelta),
+                top: liveRaw.top - (vertical ? halfDelta : 0),
+                width: liveRaw.width + (vertical ? 0 : halfDelta * 2),
+                height: liveRaw.height + (vertical ? halfDelta * 2 : 0),
+              };
+            })();
+
       if (onGlassCapsuleRectChange) {
         if (reduceTransparency) {
           onGlassCapsuleRectChange(null);
         } else {
-          const backingRaw = backingRef.current?.getBoundingClientRect();
-          const hasLiveBacking = Boolean(backingRaw && backingRaw.width > 0 && backingRaw.height > 0);
-          const liveRect =
-            hasLiveBacking && backingRaw
-              ? {
-                  left: backingRaw.left,
-                  top: backingRaw.top,
-                  width: backingRaw.width,
-                  height: backingRaw.height,
-                }
-              : (() => {
-                  const liveRaw = cap.getBoundingClientRect();
-                  return {
-                    left: liveRaw.left - (vertical ? 0 : halfDelta),
-                    top: liveRaw.top - (vertical ? halfDelta : 0),
-                    width: liveRaw.width + (vertical ? 0 : halfDelta * 2),
-                    height: liveRaw.height + (vertical ? halfDelta * 2 : 0),
-                  };
-                })();
-          const clamped = clampRectToViewport(liveRect, window.innerWidth, window.innerHeight);
+          const clamped = clampRectToViewport(liveCapsuleRect, window.innerWidth, window.innerHeight);
           if (!clamped) {
             onGlassCapsuleRectChange(null);
           } else {
@@ -586,41 +592,38 @@ export function DockBar({
       }
 
       if (onClickThroughRectsChange) {
-        const rects: RegionRect[] = [];
-        const positiveHalf = Math.max(0, halfDelta);
-        const clickHalfDelta = positiveHalf > 0.5 ? Math.ceil(positiveHalf / 16) * 16 : 0;
-        const magHeadroom = settings.magnificationEnabled
-          ? Math.ceil(peakSize - baseSize + computeDockMagnificationArchLift(peakSize, baseSize) + 48)
-          : 36;
-        if (position === "bottom") {
-          const yCss = r.top - magHeadroom;
-          rects.push({
-            x: Math.floor((r.left - clickHalfDelta - 8) * dpr),
-            y: Math.floor(yCss * dpr),
-            width: Math.ceil((r.width + clickHalfDelta * 2 + 16) * dpr),
-            height: Math.ceil(Math.max(r.height + magHeadroom + 8, window.innerHeight - yCss) * dpr),
-            radius: Math.round(capsuleRadius * dpr),
-          });
-        } else if (position === "left") {
-          const rightCss = r.left + r.width + magHeadroom;
-          rects.push({
-            x: 0,
-            y: Math.floor((r.top - clickHalfDelta - 8) * dpr),
-            width: Math.ceil(Math.max(r.width + magHeadroom + 8, rightCss) * dpr),
-            height: Math.ceil((r.height + clickHalfDelta * 2 + 16) * dpr),
-            radius: Math.round(capsuleRadius * dpr),
-          });
-        } else {
-          const xCss = r.left - magHeadroom;
-          rects.push({
-            x: Math.floor(xCss * dpr),
-            y: Math.floor((r.top - clickHalfDelta - 8) * dpr),
-            width: Math.ceil(Math.max(r.width + magHeadroom + 8, window.innerWidth - xCss) * dpr),
-            height: Math.ceil((r.height + clickHalfDelta * 2 + 16) * dpr),
-            radius: Math.round(capsuleRadius * dpr),
-          });
+        const p = latestPropsRef.current;
+        const { restCenters } = computeDockRestCenters(p.entries, baseSize);
+        const itemLayoutShifts = new Map<string, number>();
+        if (effectiveInsideRef.current) {
+          for (const entry of p.entries) {
+            if (entry.type !== "item") continue;
+            const st = motionMapRef.current.get(entry.item.slotId);
+            if (st && st.layoutShift !== 0) {
+              itemLayoutShifts.set(entry.item.slotId, st.layoutShift);
+            }
+          }
         }
-        onClickThroughRectsChange(rects);
+        lastReportedEffectiveInsideRef.current = effectiveInsideRef.current;
+        onClickThroughRectsChange(
+          computeDockClickThroughRects({
+            capsuleRect: liveCapsuleRect,
+            restCapsuleRect: r,
+            capsuleRadius,
+            position,
+            baseSize,
+            dpr,
+            viewportWidth: window.innerWidth,
+            viewportHeight: window.innerHeight,
+            entries: p.entries,
+            restCenters,
+            itemShifts: lastXformRef.current.itemShifts,
+            itemLayoutShifts,
+            itemSizes: lastFrameSizesRef.current,
+            pointerInside: effectiveInsideRef.current,
+            externalDragActive: externalDragRef.current.active,
+          })
+        );
       }
     },
     [
@@ -631,10 +634,8 @@ export function DockBar({
       onClickThroughRectsChange,
       onDockRestRectChange,
       onGlassCapsuleRectChange,
-      peakSize,
       position,
       reduceTransparency,
-      settings.magnificationEnabled,
       vertical,
     ]
   );
@@ -812,7 +813,8 @@ export function DockBar({
 
   useLayoutEffect(() => {
     syncTransformsNowRef.current?.();
-  }, [externalDragActive, externalPreviewApp]);
+    reportRegions(totalDeltaRef.current);
+  }, [externalDragActive, externalPreviewApp, reportRegions]);
 
   useEffect(() => {
     const cap = capsuleRef.current;
@@ -1114,6 +1116,7 @@ export function DockBar({
         });
         effectiveInside = preHover.withinLocalEnvelope;
       }
+      effectiveInsideRef.current = effectiveInside;
 
       let anyMoving = false;
       let focusOffset: number | null = null;
@@ -1536,11 +1539,13 @@ export function DockBar({
       }
 
       const deltaChanged = Math.abs(combinedDelta - lastReportedDeltaRef.current) > 0.01;
+      const insideChanged = effectiveInside !== lastReportedEffectiveInsideRef.current;
       if (
         (onClickThroughRectsChange || onGlassCapsuleRectChange) &&
-        (anyMoving || pointerPosRef.current.inside || deltaChanged)
+        (anyMoving || pointerPosRef.current.inside || deltaChanged || insideChanged)
       ) {
         lastReportedDeltaRef.current = combinedDelta;
+        lastReportedEffectiveInsideRef.current = effectiveInside;
         reportRegions(combinedDelta);
       }
 
@@ -1657,6 +1662,8 @@ export function DockBar({
 
     if (isDockHidden) {
       pointerPosRef.current.inside = false;
+      effectiveInsideRef.current = false;
+      lastReportedEffectiveInsideRef.current = false;
       smoothPointerMainRef.current = null;
       setHoveredSlotSync(null);
       return;
@@ -2608,6 +2615,7 @@ export function DockBar({
           }}
           onPointerEnter={(e) => {
             pointerPosRef.current = { x: e.clientX, y: e.clientY, inside: true };
+            effectiveInsideRef.current = true;
             smoothPointerMainRef.current = vertical ? e.clientY : e.clientX;
             if (hideTimerRef.current !== null) {
               window.clearTimeout(hideTimerRef.current);
@@ -2619,6 +2627,7 @@ export function DockBar({
           }}
           onPointerLeave={() => {
             pointerPosRef.current.inside = false;
+            effectiveInsideRef.current = false;
             smoothPointerMainRef.current = null;
             setHoveredSlotSync(null);
             reportRegions();
