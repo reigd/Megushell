@@ -518,6 +518,34 @@
   animation: ggHoverPillIn 0.1s cubic-bezier(0.22, 1, 0.36, 1) forwards;
 }
 
+.gg-dock-remove-pill--below {
+  bottom: auto;
+  top: calc(100% + 10px);
+}
+
+.gg-dock-drag-ghost-stage {
+  width: 100vw;
+  height: 100vh;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: transparent;
+  pointer-events: none;
+  overflow: visible;
+}
+
+.gg-dock-drag-ghost-tile {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
+}
+
+.gg-dock-drag-ghost-tile .gg-squircle-icon {
+  filter: drop-shadow(0 14px 26px rgba(0, 0, 0, 0.38));
+}
+
 .gg-poof-layer {
   position: fixed;
   inset: 0;

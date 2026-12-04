@@ -10,6 +10,8 @@ import type {
   BlurredWallpaperResult,
   CursorAndModifiers,
   DockContextMenuPayload,
+  DockDragGhostPayload,
+  DockDragGhostUpdate,
   DockLaunchTarget,
   DockMenuActionEvent,
   DockPersistedConfig,
@@ -174,6 +176,58 @@ function createTauriNativeBridge(): NativeBridge {
     },
     onDockMenuAction: async (cb: (action: DockMenuActionEvent) => void) => {
       return await listen<DockMenuActionEvent>("ggshell://dock-menu-action", (event) =>
+        cb(event.payload)
+      );
+    },
+    openDockDragGhost: (payload: DockDragGhostPayload) =>
+      callCommand<number>("open_dock_drag_ghost", { payload }),
+    getPendingDockDragGhost: () =>
+      callCommand<DockDragGhostPayload | null>("get_pending_dock_drag_ghost"),
+    notifyDockDragGhostReady: (seq: number) =>
+      callCommand<void>("notify_dock_drag_ghost_ready", { seq }),
+    setDockDragGhostVisible: (
+      seq: number,
+      visible: boolean,
+      screenX: number,
+      screenY: number
+    ) =>
+      callCommand<void>("set_dock_drag_ghost_visible", {
+        seq,
+        visible,
+        screenX,
+        screenY,
+      }),
+    moveDockDragGhost: (seq: number, screenX: number, screenY: number) =>
+      callCommand<void>("move_dock_drag_ghost", { seq, screenX, screenY }),
+    updateDockDragGhost: (
+      seq: number,
+      showRemove: boolean,
+      removePillBelow: boolean,
+      poof: boolean
+    ) =>
+      callCommand<void>("update_dock_drag_ghost", {
+        seq,
+        showRemove,
+        removePillBelow,
+        poof,
+      }),
+    closeDockDragGhost: (expectedSeq?: number) =>
+      callCommand<void>("close_dock_drag_ghost", { expectedSeq: expectedSeq ?? null }),
+    onDockDragGhostPayload: async (cb: (payload: DockDragGhostPayload) => void) => {
+      return await listen<DockDragGhostPayload>("ggshell://dock-drag-ghost", (event) =>
+        cb(event.payload)
+      );
+    },
+    onDockDragGhostUpdate: async (cb: (update: DockDragGhostUpdate) => void) => {
+      return await listen<DockDragGhostUpdate>("ggshell://dock-drag-ghost-update", (event) =>
+        cb(event.payload)
+      );
+    },
+    onDockDragGhostReady: async (cb: (seq: number) => void) => {
+      return await listen<number>("ggshell://dock-drag-ghost-ready", (event) => cb(event.payload));
+    },
+    onDockDragGhostClosed: async (cb: (seq: number | null) => void) => {
+      return await listen<number | null>("ggshell://dock-drag-ghost-closed", (event) =>
         cb(event.payload)
       );
     },

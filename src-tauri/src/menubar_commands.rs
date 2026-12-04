@@ -1730,6 +1730,9 @@ pub async fn open_shell_popover(
         if let Ok(mut dock_guard) = state.pending_dock_menu.lock() {
             *dock_guard = None;
         }
+        if let Ok(mut ghost_guard) = state.pending_dock_drag_ghost.lock() {
+            *ghost_guard = None;
+        }
         if let Ok(mut guard) = state.pending_shell_popover.lock() {
             *guard = Some(payload.clone());
         }
@@ -1770,6 +1773,9 @@ pub async fn begin_close_shell_popover(
         }
         if let Ok(mut dock_guard) = state.pending_dock_menu.lock() {
             *dock_guard = None;
+        }
+        if let Ok(mut ghost_guard) = state.pending_dock_drag_ghost.lock() {
+            *ghost_guard = None;
         }
     }
     let _ = app.emit("ggshell://shell-popover-closing", ());
@@ -1830,6 +1836,9 @@ pub async fn request_close_shell_popover(app: AppHandle) -> AppResult<()> {
                 if let Ok(mut dock_guard) = st.pending_dock_menu.lock() {
                     *dock_guard = None;
                 }
+                if let Ok(mut ghost_guard) = st.pending_dock_drag_ghost.lock() {
+                    *ghost_guard = None;
+                }
                 let _ = hide_and_cloak_popover(&app_hooks, &st);
                 let _ = app_hooks.emit("ggshell://shell-popover-closed", ());
             }
@@ -1858,6 +1867,9 @@ pub async fn close_shell_popover(
         }
         if let Ok(mut dock_guard) = state.pending_dock_menu.lock() {
             *dock_guard = None;
+        }
+        if let Ok(mut ghost_guard) = state.pending_dock_drag_ghost.lock() {
+            *ghost_guard = None;
         }
     }
     let app_worker = app.clone();

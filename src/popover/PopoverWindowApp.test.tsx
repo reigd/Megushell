@@ -16,7 +16,13 @@ import { MacMenuPanel } from "../menubar/MacMenuPanel";
 import { buildMenuBarMenus } from "../menubar/menuGeometry";
 import * as bridgeModule from "../shared/ipc/bridge";
 import { createMockNativeBridge } from "../shared/ipc/mockNative";
-import type { NativeBridge, ShellPopoverPayload, SystemStatusSnapshot } from "../shared/ipc/types";
+import type {
+  DockDragGhostPayload,
+  DockDragGhostUpdate,
+  NativeBridge,
+  ShellPopoverPayload,
+  SystemStatusSnapshot,
+} from "../shared/ipc/types";
 import { PopoverWindowApp } from "./PopoverWindowApp";
 
 function sampleStatus(): SystemStatusSnapshot {
@@ -125,6 +131,9 @@ describe("PopoverWindowApp two-stage reveal synchronization", () => {
   function setupNativeBridge() {
     const shellListeners = new Set<(payload: ShellPopoverPayload) => void>();
     const closeReqListeners = new Set<() => void>();
+    const ghostListeners = new Set<(payload: DockDragGhostPayload) => void>();
+    const ghostUpdateListeners = new Set<(upd: DockDragGhostUpdate) => void>();
+    const ghostClosedListeners = new Set<(seq: number | null) => void>();
     let resolveBlurSync: (() => void) | null = null;
 
     const syncBlurSpy = vi.fn().mockImplementation(() => {
@@ -134,12 +143,16 @@ describe("PopoverWindowApp two-stage reveal synchronization", () => {
     });
     const revealSpy = vi.fn().mockResolvedValue(undefined);
     const beginCloseSpy = vi.fn().mockResolvedValue(undefined);
+    const setClickThroughSpy = vi.fn().mockResolvedValue(undefined);
+    const notifyGhostReadySpy = vi.fn().mockResolvedValue(undefined);
+    const closeGhostSpy = vi.fn().mockResolvedValue(undefined);
 
     const mockBridge: NativeBridge = {
       ...createMockNativeBridge(),
       isNative: true,
       getPendingDockMenuPayload: vi.fn().mockResolvedValue(null),
       getPendingShellPopover: vi.fn().mockResolvedValue(null),
+      getPendingDockDragGhost: vi.fn().mockResolvedValue(null),
       onShellPopoverPayload: vi.fn().mockImplementation(async (cb) => {
         shellListeners.add(cb);
         return () => shellListeners.delete(cb);
@@ -148,10 +161,24 @@ describe("PopoverWindowApp two-stage reveal synchronization", () => {
         closeReqListeners.add(cb);
         return () => closeReqListeners.delete(cb);
       }),
+      onDockDragGhostPayload: vi.fn().mockImplementation(async (cb) => {
+        ghostListeners.add(cb);
+        return () => ghostListeners.delete(cb);
+      }),
+      onDockDragGhostUpdate: vi.fn().mockImplementation(async (cb) => {
+        ghostUpdateListeners.add(cb);
+        return () => ghostUpdateListeners.delete(cb);
+      }),
+      onDockDragGhostClosed: vi.fn().mockImplementation(async (cb) => {
+        ghostClosedListeners.add(cb);
+        return () => ghostClosedListeners.delete(cb);
+      }),
       syncWindowBackdropBlurRects: syncBlurSpy,
       revealPopoverWindow: revealSpy,
       beginCloseShellPopover: beginCloseSpy,
-      setWindowClickThroughRects: vi.fn().mockResolvedValue(undefined),
+      setWindowClickThroughRects: setClickThroughSpy,
+      notifyDockDragGhostReady: notifyGhostReadySpy,
+      closeDockDragGhost: closeGhostSpy,
     };
 
     vi.spyOn(bridgeModule, "getNativeBridge").mockReturnValue(mockBridge);
@@ -160,9 +187,24 @@ describe("PopoverWindowApp two-stage reveal synchronization", () => {
       syncBlurSpy,
       revealSpy,
       beginCloseSpy,
+      setClickThroughSpy,
+      notifyGhostReadySpy,
+      closeGhostSpy,
       emitShellPayload: async (payload: ShellPopoverPayload) => {
         await act(async () => {
           shellListeners.forEach((cb) => cb(payload));
+          await Promise.resolve();
+        });
+      },
+      emitGhostPayload: async (payload: DockDragGhostPayload) => {
+        await act(async () => {
+          ghostListeners.forEach((cb) => cb(payload));
+          await Promise.resolve();
+        });
+      },
+      emitGhostUpdate: async (upd: DockDragGhostUpdate) => {
+        await act(async () => {
+          ghostUpdateListeners.forEach((cb) => cb(upd));
           await Promise.resolve();
         });
       },
@@ -308,5 +350,96 @@ describe("PopoverWindowApp two-stage reveal synchronization", () => {
       await Promise.resolve();
     });
     expect(onPanelRectsChange.mock.calls.at(-1)?.[0]).toHaveLength(1);
+  });
+
+  it("renders floating Dock drag ghost with zero blur, empty click-through, ready signal, Remove pill flip, poof burst, and clean handoff", async () => {
+    vi.useFakeTimers();
+    const harness = setupNativeBridge();
+    const { container } = render(<PopoverWindowApp />);
+
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    await harness.emitGhostPayload({
+      seq: 99,
+      slotId: "pin:safari",
+      kind: "app",
+      label: "Safari",
+      iconKey: "browser",
+      iconDataUrl: null,
+      iconFullBleed: true,
+      sizePx: 69,
+      screenX: 800,
+      screenY: 600,
+      scale: 1,
+      theme: "dark",
+      showRemove: false,
+      removePillBelow: false,
+    });
+
+    expect(container.querySelector(".gg-dock-drag-ghost-stage")).toBeTruthy();
+    expect(container.querySelector(".gg-dock-drag-ghost-tile")).toBeTruthy();
+    expect(container.querySelector(".gg-dock-remove-pill")).toBeNull();
+    expect(harness.syncBlurSpy).toHaveBeenLastCalledWith(
+      "popover",
+      expect.objectContaining({ enabled: false, rects: [] })
+    );
+    expect(harness.setClickThroughSpy).toHaveBeenLastCalledWith("popover", []);
+
+    // Wait 2 rAFs before notifying Dock that the ghost surface is ready
+    await flushOneFrame(16);
+    expect(harness.notifyGhostReadySpy).not.toHaveBeenCalled();
+    await flushOneFrame(32);
+    expect(harness.notifyGhostReadySpy).toHaveBeenCalledWith(99);
+
+    // Show Remove pill and flip it below
+    await harness.emitGhostUpdate({
+      seq: 99,
+      showRemove: true,
+      removePillBelow: true,
+      poof: false,
+    });
+    const pill = container.querySelector(".gg-dock-remove-pill");
+    expect(pill).toBeTruthy();
+    expect(pill?.classList.contains("gg-dock-remove-pill--below")).toBe(true);
+
+    // Trigger poof -> renders DockPoofBurstLayer and auto-closes after duration
+    await harness.emitGhostUpdate({
+      seq: 99,
+      showRemove: false,
+      removePillBelow: false,
+      poof: true,
+    });
+    expect(container.querySelector(".gg-poof-layer")).toBeTruthy();
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(500);
+    });
+    expect(harness.closeGhostSpy).toHaveBeenCalledWith(99);
+    expect(container.querySelector(".gg-dock-drag-ghost-stage")).toBeNull();
+
+    // Instant handoff: if a shell popover opens while a ghost is active, the ghost clears cleanly
+    await harness.emitGhostPayload({
+      seq: 100,
+      slotId: "pin:safari",
+      kind: "app",
+      label: "Safari",
+      iconKey: "browser",
+      iconDataUrl: null,
+      iconFullBleed: true,
+      sizePx: 69,
+      screenX: 800,
+      screenY: 600,
+      scale: 1,
+      theme: "dark",
+      showRemove: false,
+      removePillBelow: false,
+    });
+    expect(container.querySelector(".gg-dock-drag-ghost-stage")).toBeTruthy();
+    await harness.emitShellPayload(makeMenuPayload(101));
+    expect(container.querySelector(".gg-dock-drag-ghost-stage")).toBeNull();
+
+    vi.useRealTimers();
   });
 });

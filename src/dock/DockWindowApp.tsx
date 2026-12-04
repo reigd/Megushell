@@ -7,6 +7,7 @@ import { getNativeBridge } from "../shared/ipc/bridge";
 import type { BackdropBlurSpec, DockWindowBounds, MonitorSnapshot, RegionRect } from "../shared/ipc/types";
 import { buildDockKeepOpenScreenRect, evaluateDockEdgeHover } from "./dockAutoHide";
 import { DockBar } from "./DockBar";
+import { computeDockOverlayWindowBounds } from "./dockLayout";
 import { useDockController } from "./useDockController";
 
 export function DockWindowApp() {
@@ -122,42 +123,12 @@ export function DockWindowApp() {
     };
   }, [bridge]);
 
-  // Synchronize Dock overlay HWND bounds + AppBar reservation cleanly with Monitor & Settings
+  // Synchronize stationary compact Dock overlay HWND bounds + AppBar reservation with Monitor & Settings
   useEffect(() => {
     if (!monitor || !bridge.isNative) return;
     let alive = true;
     const scale = Math.max(1, (monitor.dpiX || 96) / 96);
-    const thickLogical = settings.iconSize + 24;
-    const peakLogical = settings.magnificationEnabled
-      ? Math.max(settings.iconSize, settings.magnifiedSize)
-      : settings.iconSize;
-    const archLiftLogical = settings.magnificationEnabled
-      ? computeDockMagnificationArchLift(peakLogical, settings.iconSize)
-      : 0;
-    const magHeadroomLogical = peakLogical + archLiftLogical + 80;
-    const totalDepthPx = Math.round((thickLogical + magHeadroomLogical) * scale);
-
-    const bounds: DockWindowBounds =
-      settings.position === "bottom"
-        ? {
-            left: monitor.left,
-            top: Math.max(monitor.top, monitor.bottom - totalDepthPx),
-            width: monitor.right - monitor.left,
-            height: totalDepthPx,
-          }
-        : settings.position === "left"
-          ? {
-              left: monitor.left,
-              top: monitor.top,
-              width: totalDepthPx,
-              height: monitor.bottom - monitor.top,
-            }
-          : {
-              left: Math.max(monitor.left, monitor.right - totalDepthPx),
-              top: monitor.top,
-              width: totalDepthPx,
-              height: monitor.bottom - monitor.top,
-            };
+    const bounds = computeDockOverlayWindowBounds({ monitor, settings });
 
     const boundsSig = `${bounds.left},${bounds.top},${bounds.width},${bounds.height}`;
     if (boundsSig !== lastBoundsSigRef.current) {
@@ -166,6 +137,7 @@ export function DockWindowApp() {
         .then(() => {
           if (!alive) return;
           lastBoundsSigRef.current = boundsSig;
+          winBoundsRef.current = bounds;
           setWinBounds(bounds);
           requestAnimationFrame(() => {
             if (alive) window.dispatchEvent(new Event("resize"));
@@ -174,10 +146,12 @@ export function DockWindowApp() {
         .catch(() => {
           if (alive) {
             lastBoundsSigRef.current = boundsSig;
+            winBoundsRef.current = bounds;
             setWinBounds(bounds);
           }
         });
     } else if (!winBoundsRef.current) {
+      winBoundsRef.current = bounds;
       setWinBounds(bounds);
     }
 
@@ -557,11 +531,15 @@ export function DockWindowApp() {
         onDropFiles={(item, paths) => void dock.dropFilesOnSlot(item, paths)}
         onReorderPinned={(src, idx) => void dock.reorderPinnedSlot(src, idx)}
         onPinExternalApps={(apps, idx) => void dock.pinExternalApps(apps, idx)}
-        onRemovePinned={(item, x, y) => void dock.removePinnedSlot(item, x, y)}
+        onRemovePinned={(item, x, y, skipLocalPoof) =>
+          void dock.removePinnedSlot(item, x, y, skipLocalPoof)
+        }
         onClickThroughRectsChange={handleClickThroughRects}
         onGlassCapsuleRectChange={handleGlassCapsuleRect}
         onDockRestRectChange={handleDockRestRectChange}
         onDraggingChange={handleDraggingChange}
+        windowBounds={winBounds}
+        monitorBounds={monitor}
       />
     </div>
   );

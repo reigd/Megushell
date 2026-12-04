@@ -69,7 +69,12 @@ export interface DockControllerResult {
   handleMenuAction: (action: DockMenuActionEvent) => Promise<void>;
   reorderPinnedSlot: (sourceSlotId: string, targetPinnedIndex: number) => Promise<void>;
   pinExternalApps: (apps: ResolvedDropApp[], targetPinnedIndex: number) => Promise<void>;
-  removePinnedSlot: (item: DockSlotItem, poofX: number, poofY: number) => Promise<void>;
+  removePinnedSlot: (
+    item: DockSlotItem,
+    poofX: number,
+    poofY: number,
+    skipLocalPoof?: boolean
+  ) => Promise<void>;
   spawnPoof: (x: number, y: number) => void;
   toggleMockFlash: (hwnd: number) => void;
   setSimulatedFullscreen: (fullscreen: boolean, d3d?: boolean) => void;
@@ -896,9 +901,11 @@ export function useDockController(options?: {
   );
 
   const removePinnedSlot = useCallback(
-    async (item: DockSlotItem, poofX: number, poofY: number) => {
+    async (item: DockSlotItem, poofX: number, poofY: number, skipLocalPoof = false) => {
       if (item.kind !== "app" || (!item.isPinned && !item.isRecent)) return;
-      spawnPoof(poofX, poofY);
+      if (!skipLocalPoof) {
+        spawnPoof(poofX, poofY);
+      }
       const curr = configRef.current;
       const nextPinned = item.isPinned
         ? curr.pinnedApps.filter(

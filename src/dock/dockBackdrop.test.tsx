@@ -1955,4 +1955,342 @@ describe("DockBar backdrop mode", () => {
     expect(onDismissFull).toHaveBeenCalled();
     vi.useRealTimers();
   });
+
+  it("allows dragging Dock icons across the full sandbox viewport and flips Remove pill below near top edge", () => {
+    vi.useFakeTimers();
+    let nowMs = 5000;
+    const rafQueue: Array<{ id: number; cb: FrameRequestCallback }> = [];
+    let rafId = 1;
+    const spyPerf = vi.spyOn(performance, "now").mockImplementation(() => nowMs);
+    const spyRaf = vi.spyOn(window, "requestAnimationFrame").mockImplementation((cb) => {
+      const id = rafId++;
+      rafQueue.push({ id, cb });
+      return id;
+    });
+    const spyCaf = vi.spyOn(window, "cancelAnimationFrame").mockImplementation((id) => {
+      const idx = rafQueue.findIndex((q) => q.id === id);
+      if (idx >= 0) rafQueue.splice(idx, 1);
+    });
+    const flushFrames = (count: number, stepMs = 16) => {
+      for (let i = 0; i < count; i += 1) {
+        nowMs += stepMs;
+        const batch = rafQueue.splice(0, rafQueue.length);
+        for (const item of batch) item.cb(nowMs);
+      }
+    };
+
+    const origInnerW = window.innerWidth;
+    const origInnerH = window.innerHeight;
+    Object.defineProperty(window, "innerWidth", { value: 1920, configurable: true });
+    Object.defineProperty(window, "innerHeight", { value: 1080, configurable: true });
+
+    const capRect = { left: 760, top: 997, width: 400, height: 83, right: 1160, bottom: 1080 };
+    const spyRect = vi
+      .spyOn(HTMLElement.prototype, "getBoundingClientRect")
+      .mockImplementation(function (this: HTMLElement) {
+        if (this.classList.contains("gg-dock-glass-backing")) {
+          const leftExpand = parseFloat(this.style.left || "0") || 0;
+          const rightExpand = parseFloat(this.style.right || "0") || 0;
+          return {
+            left: capRect.left + leftExpand,
+            top: capRect.top,
+            width: capRect.width - leftExpand - rightExpand,
+            height: capRect.height,
+            right: capRect.right - rightExpand,
+            bottom: capRect.bottom,
+          } as DOMRect;
+        }
+        return capRect as DOMRect;
+      });
+
+    const safariEntry: DockRenderEntry = {
+      type: "item",
+      item: {
+        slotId: "pin:safari",
+        kind: "app",
+        section: "pinned",
+        label: "Safari",
+        exePath: "C:\\Apps\\safari.exe",
+        aumid: "",
+        args: "",
+        iconKey: "browser",
+        iconDataUrl: null,
+        iconFullBleed: true,
+        isPinned: true,
+        isRecent: false,
+        indicator: "none",
+        isForeground: false,
+        isFlashing: false,
+        windows: [],
+        pids: [],
+      },
+    };
+
+    const initialEntries: DockRenderEntry[] = [
+      BASE_ENTRIES[0]!,
+      safariEntry,
+      { type: "separator", id: "sep-left" },
+      BASE_ENTRIES[2]!,
+    ];
+
+    const onRemovePinned = vi.fn();
+    const { container } = render(
+      <DockBar
+        entries={initialEntries}
+        settings={{ ...BASE_SETTINGS, iconSize: 64, magnificationEnabled: false }}
+        slider={0.5}
+        theme="dark"
+        reduceTransparency={false}
+        reduceMotion={false}
+        launchingSlotIds={new Set()}
+        flashingSlotIds={new Set()}
+        poofs={[]}
+        isFullscreenHidden={false}
+        isD3dExclusive={false}
+        activeMenu={null}
+        onDismissMenu={() => {}}
+        onClickSlot={() => {}}
+        onOpenContextMenu={() => {}}
+        onMenuAction={() => {}}
+        onDropFiles={() => {}}
+        onReorderPinned={() => {}}
+        onRemovePinned={onRemovePinned}
+      />
+    );
+
+    const safariBtn = container.querySelector('button[aria-label="Safari"]') as HTMLElement;
+    const safariTile = safariBtn.querySelector(".gg-dock-tile") as HTMLElement;
+
+    act(() => {
+      fireEvent.pointerDown(safariBtn, { button: 0, pointerId: 11, clientX: 890, clientY: 1037 });
+      fireEvent.pointerMove(window, { pointerId: 11, clientX: 890, clientY: 20 });
+      flushFrames(8);
+    });
+
+    const yMatch = safariTile.style.transform.match(/translate3d\(-50%,\s*(-?[\d.]+)px/);
+    expect(Number(yMatch?.[1] ?? 0)).toBeLessThan(-900);
+    const removePill = container.querySelector(".gg-dock-remove-pill");
+    expect(removePill).toBeTruthy();
+    expect(removePill?.classList.contains("gg-dock-remove-pill--below")).toBe(true);
+
+    act(() => {
+      fireEvent.pointerUp(window, { pointerId: 11, clientX: 890, clientY: 20 });
+    });
+    expect(onRemovePinned).toHaveBeenCalledWith(safariEntry.item, 890, 44, false);
+
+    Object.defineProperty(window, "innerWidth", { value: origInnerW, configurable: true });
+    Object.defineProperty(window, "innerHeight", { value: origInnerH, configurable: true });
+    spyRect.mockRestore();
+    spyCaf.mockRestore();
+    spyRaf.mockRestore();
+    spyPerf.mockRestore();
+    vi.useRealTimers();
+  });
+
+  it("keeps Dock HWND stationary during native drag and drives floating drag ghost across the full monitor", async () => {
+    vi.useFakeTimers();
+    let nowMs = 7000;
+    const rafQueue: Array<{ id: number; cb: FrameRequestCallback }> = [];
+    let rafId = 1;
+    const spyPerf = vi.spyOn(performance, "now").mockImplementation(() => nowMs);
+    const spyRaf = vi.spyOn(window, "requestAnimationFrame").mockImplementation((cb) => {
+      const id = rafId++;
+      rafQueue.push({ id, cb });
+      return id;
+    });
+    const spyCaf = vi.spyOn(window, "cancelAnimationFrame").mockImplementation((id) => {
+      const idx = rafQueue.findIndex((q) => q.id === id);
+      if (idx >= 0) rafQueue.splice(idx, 1);
+    });
+    const flushFrames = (count: number, stepMs = 16) => {
+      for (let i = 0; i < count; i += 1) {
+        nowMs += stepMs;
+        const batch = rafQueue.splice(0, rafQueue.length);
+        for (const item of batch) item.cb(nowMs);
+      }
+    };
+
+    const origInnerW = window.innerWidth;
+    const origInnerH = window.innerHeight;
+    Object.defineProperty(window, "innerWidth", { value: 1920, configurable: true });
+    Object.defineProperty(window, "innerHeight", { value: 297, configurable: true });
+
+    const capRect = { left: 660, top: 214, width: 600, height: 83, right: 1260, bottom: 297 };
+    const spyRect = vi
+      .spyOn(HTMLElement.prototype, "getBoundingClientRect")
+      .mockImplementation(function (this: HTMLElement) {
+        if (this.classList.contains("gg-dock-glass-backing")) {
+          const leftExpand = parseFloat(this.style.left || "0") || 0;
+          const rightExpand = parseFloat(this.style.right || "0") || 0;
+          return {
+            left: capRect.left + leftExpand,
+            top: capRect.top,
+            width: capRect.width - leftExpand - rightExpand,
+            height: capRect.height,
+            right: capRect.right - rightExpand,
+            bottom: capRect.bottom,
+          } as DOMRect;
+        }
+        return capRect as DOMRect;
+      });
+
+    const ghostReadyListeners = new Set<(seq: number) => void>();
+    const ensureDockOverlaySpy = vi.fn().mockResolvedValue(undefined);
+    const openGhostSpy = vi.fn().mockResolvedValue(42);
+    const setGhostVisibleSpy = vi.fn().mockResolvedValue(undefined);
+    const moveGhostSpy = vi.fn().mockResolvedValue(undefined);
+    const updateGhostSpy = vi.fn().mockResolvedValue(undefined);
+    const closeGhostSpy = vi.fn().mockResolvedValue(undefined);
+
+    const baseBridge = createMockNativeBridge();
+    const mockBridge = {
+      ...baseBridge,
+      isNative: true,
+      getMonitors: vi.fn().mockResolvedValue([
+        {
+          index: 0,
+          devicePath: "\\\\.\\DISPLAY1",
+          left: 0,
+          top: 0,
+          right: 1920,
+          bottom: 1080,
+          workLeft: 0,
+          workTop: 0,
+          workRight: 1920,
+          workBottom: 1080,
+          dpiX: 96,
+          dpiY: 96,
+          isPrimary: true,
+          wallpaperPosition: 0,
+          bgColorRgb: 0,
+        },
+      ]),
+      enumerateWindows: vi.fn().mockResolvedValue([
+        {
+          hwnd: 5001,
+          pid: 9101,
+          title: "Untitled - Notepad",
+          exePath: "C:\\Windows\\System32\\notepad.exe",
+          aumid: "",
+          isMinimized: false,
+          isForeground: false,
+          isFlashing: false,
+          isUwp: false,
+          iconDataUrl: null,
+          iconFullBleed: true,
+        },
+      ]),
+      getFullscreenState: vi.fn().mockResolvedValue({
+        isFullscreen: false,
+        isMaximized: false,
+        isD3dExclusive: false,
+        qunsCode: 5,
+        foregroundHwnd: 0,
+      }),
+      ensureDockOverlayWindow: ensureDockOverlaySpy,
+      setWindowClickThroughRects: vi.fn().mockResolvedValue(undefined),
+      syncWindowBackdropBlur: vi.fn().mockResolvedValue(undefined),
+      openDockDragGhost: openGhostSpy,
+      setDockDragGhostVisible: setGhostVisibleSpy,
+      moveDockDragGhost: moveGhostSpy,
+      updateDockDragGhost: updateGhostSpy,
+      closeDockDragGhost: closeGhostSpy,
+      onDockDragGhostReady: vi.fn().mockImplementation(async (cb: (seq: number) => void) => {
+        ghostReadyListeners.add(cb);
+        return () => ghostReadyListeners.delete(cb);
+      }),
+    };
+    const spyBridge = vi.spyOn(bridgeModule, "getNativeBridge").mockReturnValue(mockBridge);
+
+    const { container } = render(<DockWindowApp />);
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+      flushFrames(4);
+    });
+
+    expect(ensureDockOverlaySpy).toHaveBeenCalledTimes(1);
+    expect(ensureDockOverlaySpy).toHaveBeenCalledWith(true, {
+      left: 0,
+      top: 783,
+      width: 1920,
+      height: 297,
+    });
+
+    // 1. Start internal drag on pinned Safari -> opens cloaked ghost without resizing Dock HWND
+    const safariBtn = container.querySelector('button[aria-label="Safari"]') as HTMLElement;
+    const safariSlot = safariBtn.parentElement as HTMLElement;
+    await act(async () => {
+      fireEvent.pointerDown(safariBtn, { button: 0, pointerId: 21, clientX: 800, clientY: 254 });
+      fireEvent.pointerMove(window, { pointerId: 21, clientX: 800, clientY: -750 });
+      await Promise.resolve();
+    });
+    expect(ensureDockOverlaySpy).toHaveBeenCalledTimes(1);
+    expect(openGhostSpy).toHaveBeenCalledTimes(1);
+
+    // Ghost becomes ready -> reveals floating ghost, hides inline slot (opacity 0), moves to top of monitor & flips pill below
+    await act(async () => {
+      ghostReadyListeners.forEach((cb) => cb(42));
+      flushFrames(4);
+      await Promise.resolve();
+    });
+    expect(setGhostVisibleSpy).toHaveBeenCalledWith(42, true, expect.any(Number), expect.any(Number));
+    expect(safariSlot.style.opacity).toBe("0");
+    const lastVisY = setGhostVisibleSpy.mock.calls.at(-1)?.[3] as number;
+    expect(lastVisY).toBeLessThanOrEqual(45);
+    expect(updateGhostSpy).toHaveBeenCalledWith(42, true, true, false);
+
+    // 2. Release to remove -> triggers poof inside Popover ghost without local Dock poof
+    await act(async () => {
+      fireEvent.pointerUp(window, { pointerId: 21, clientX: 800, clientY: -750 });
+      await Promise.resolve();
+    });
+    expect(updateGhostSpy).toHaveBeenCalledWith(42, false, false, true);
+    expect(container.querySelector(".gg-poof-layer")).toBeNull();
+    expect(ensureDockOverlaySpy).toHaveBeenCalledTimes(1);
+
+    // 3. Running unpinned app (Notepad) dragged high and released -> flies back via moveDockDragGhost and closes ghost
+    openGhostSpy.mockResolvedValueOnce(43);
+    setGhostVisibleSpy.mockClear();
+    moveGhostSpy.mockClear();
+    closeGhostSpy.mockClear();
+
+    const notepadBtn = container.querySelector('button[aria-label="Notepad"]') as HTMLElement;
+    const notepadSlot = notepadBtn.parentElement as HTMLElement;
+    await act(async () => {
+      fireEvent.pointerDown(notepadBtn, { button: 0, pointerId: 22, clientX: 1120, clientY: 254 });
+      fireEvent.pointerMove(window, { pointerId: 22, clientX: 1120, clientY: -400 });
+      await Promise.resolve();
+      ghostReadyListeners.forEach((cb) => cb(43));
+      flushFrames(4);
+      await Promise.resolve();
+    });
+    expect(setGhostVisibleSpy).toHaveBeenCalledWith(43, true, expect.any(Number), expect.any(Number));
+    expect(notepadSlot.style.opacity).toBe("0");
+
+    await act(async () => {
+      fireEvent.pointerUp(window, { pointerId: 22, clientX: 1120, clientY: -400 });
+      flushFrames(3);
+      await Promise.resolve();
+    });
+    expect(moveGhostSpy).toHaveBeenCalled();
+
+    await act(async () => {
+      flushFrames(40);
+      await Promise.resolve();
+    });
+    expect(closeGhostSpy).toHaveBeenCalledWith(43);
+    expect(notepadSlot.style.opacity).not.toBe("0");
+    expect(ensureDockOverlaySpy).toHaveBeenCalledTimes(1);
+
+    Object.defineProperty(window, "innerWidth", { value: origInnerW, configurable: true });
+    Object.defineProperty(window, "innerHeight", { value: origInnerH, configurable: true });
+    spyBridge.mockRestore();
+    spyRect.mockRestore();
+    spyCaf.mockRestore();
+    spyRaf.mockRestore();
+    spyPerf.mockRestore();
+    vi.useRealTimers();
+  });
 });

@@ -7,6 +7,7 @@ import {
   computeDockClickThroughRects,
   computeDockDragShifts,
   computeDockMagnificationShifts,
+  computeDockOverlayWindowBounds,
   computeDockRestCenters,
   computeDragTargetPinnedIndex,
   computeDragVisualCrossOffset,
@@ -774,5 +775,67 @@ describe("Dock click rules & drag behavior", () => {
         radius: 28,
       },
     ]);
+  });
+
+  it("computes compact Dock overlay bounds across positions and DPI", () => {
+    const mon100 = { left: 0, top: 0, right: 1920, bottom: 1080, dpiX: 96 };
+    const mon200 = { left: 1920, top: 0, right: 5760, bottom: 2160, dpiX: 192 };
+    const baseSettings = {
+      iconSize: 64,
+      magnificationEnabled: true,
+      magnifiedSize: 104,
+      position: "bottom" as const,
+    };
+
+    expect(
+      computeDockOverlayWindowBounds({
+        monitor: mon100,
+        settings: baseSettings,
+      })
+    ).toEqual({ left: 0, top: 1080 - 297, width: 1920, height: 297 });
+
+    expect(
+      computeDockOverlayWindowBounds({
+        monitor: mon100,
+        settings: { ...baseSettings, position: "left" },
+      })
+    ).toEqual({ left: 0, top: 0, width: 297, height: 1080 });
+
+    expect(
+      computeDockOverlayWindowBounds({
+        monitor: mon100,
+        settings: { ...baseSettings, position: "right" },
+      })
+    ).toEqual({ left: 1920 - 297, top: 0, width: 297, height: 1080 });
+
+    expect(
+      computeDockOverlayWindowBounds({
+        monitor: mon200,
+        settings: baseSettings,
+      })
+    ).toEqual({ left: 1920, top: 2160 - 594, width: 3840, height: 594 });
+  });
+
+  it("clears the Dock and detaches smoothly when dragged far beyond the main-axis ends", () => {
+    const bottomRect = { left: 400, top: 980, right: 900, bottom: 1063 };
+    expect(isDragClearOfDock(360, 1020, bottomRect, "bottom", 64)).toBe(false);
+    expect(isDragClearOfDock(340, 1020, bottomRect, "bottom", 64)).toBe(true);
+    expect(isDragClearOfDock(960, 1020, bottomRect, "bottom", 64)).toBe(true);
+
+    const leftRect = { left: 8, top: 200, right: 91, bottom: 700 };
+    expect(isDragClearOfDock(45, 140, leftRect, "left", 64)).toBe(true);
+    expect(isDragClearOfDock(45, 760, leftRect, "left", 64)).toBe(true);
+
+    const rightRect = { left: 1829, top: 200, right: 1912, bottom: 700 };
+    expect(isDragClearOfDock(1870, 140, rightRect, "right", 64)).toBe(true);
+    expect(isDragClearOfDock(1870, 760, rightRect, "right", 64)).toBe(true);
+
+    const cornerDetach = computeDragVisualCrossOffset({
+      rawCrossLiftPx: 4,
+      removeThresholdPx: 50,
+      mainOutOfCapsulePx: 60,
+    });
+    expect(cornerDetach.liftProgress).toBe(1);
+    expect(cornerDetach.visualCrossLiftPx).toBeCloseTo(4, 3);
   });
 });

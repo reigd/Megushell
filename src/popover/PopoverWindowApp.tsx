@@ -8,13 +8,17 @@ import {
   resolveJellyNativeOpenAnim,
 } from "../design/motion.tokens";
 import { DockContextMenu } from "../dock/DockContextMenu";
+import { DockPoofBurstLayer } from "../dock/DockPoofBurst";
+import { DockSlotIcon } from "../dock/DockSlotIcon";
 import { MacMenuPanel } from "../menubar/MacMenuPanel";
 import { executeMenuAction } from "../menubar/menuExecutor";
 import { MenuBarStatusPopover, type FloatingGlassTileRect } from "../menubar/MenuBarPopovers";
 import type { MenuActionDescriptor, TopMenuDefinition, TopMenuKey } from "../menubar/menuTypes";
+import { useI18n } from "../shared/i18n";
 import { getNativeBridge } from "../shared/ipc/bridge";
 import type {
   DockContextMenuPayload,
+  DockDragGhostPayload,
   DockMenuActionEvent,
   MovableStatusItemId,
   PopoverCloseAnimSpec,
@@ -167,10 +171,12 @@ function computePopoverCloseAnimSpec(
 
 export function PopoverWindowApp() {
   const bridge = useMemo(() => getNativeBridge(), []);
+  const { t } = useI18n();
   const store = useAppearanceStore();
 
   const [dockPayload, setDockPayload] = useState<DockContextMenuPayload | null>(null);
   const [shellPayload, setShellPayload] = useState<ShellPopoverPayload | null>(null);
+  const [dragGhostPayload, setDragGhostPayload] = useState<DockDragGhostPayload | null>(null);
   const [altHeld, setAltHeld] = useState(false);
   const [liveStatus, setLiveStatus] = useState<SystemStatusSnapshot>(FALLBACK_STATUS);
   const [liveTrayIcons, setLiveTrayIcons] = useState<TrayIconEntry[]>([]);
@@ -179,7 +185,7 @@ export function PopoverWindowApp() {
 
   const openedAtRef = useRef<number>(0);
   const statusPopoverWrapRef = useRef<HTMLDivElement | null>(null);
-  const lastRectSigRef = useRef<string>("");
+  const lastRectSigRef = useRef<string>("__unset__");
   const lastBlurRectsSigRef = useRef<string>("");
   const ccCssRectsRef = useRef<FloatingGlassTileRect[]>([]);
   const revealedSeqRef = useRef<number | null>(null);
@@ -191,6 +197,9 @@ export function PopoverWindowApp() {
   shellPayloadRef.current = shellPayload;
   const dockPayloadRef = useRef<DockContextMenuPayload | null>(null);
   dockPayloadRef.current = dockPayload;
+  const dragGhostPayloadRef = useRef<DockDragGhostPayload | null>(null);
+  dragGhostPayloadRef.current = dragGhostPayload;
+  const dragGhostPoofTimerRef = useRef<number | null>(null);
   const activeRevealSeq = dockPayload?._revealSeq ?? shellPayload?._revealSeq ?? null;
   const activeRevealSeqRef = useRef<number | null>(null);
   activeRevealSeqRef.current = activeRevealSeq;
@@ -354,10 +363,20 @@ export function PopoverWindowApp() {
     let unlistenShellPayload: (() => void) | null = null;
     let unlistenShellCloseRequest: (() => void) | null = null;
     let unlistenShellClosed: (() => void) | null = null;
+    let unlistenDragGhostPayload: (() => void) | null = null;
+    let unlistenDragGhostUpdate: (() => void) | null = null;
+    let unlistenDragGhostClosed: (() => void) | null = null;
     let unlistenOutsideClick: (() => void) | null = null;
     let unlistenSettings: (() => void) | null = null;
     let unlistenWin: (() => void) | null = null;
     let unlistenMenuKey: (() => void) | null = null;
+
+    const clearDragGhostPoofTimer = () => {
+      if (dragGhostPoofTimerRef.current !== null) {
+        window.clearTimeout(dragGhostPoofTimerRef.current);
+        dragGhostPoofTimerRef.current = null;
+      }
+    };
 
     const resetClosingState = () => {
       if (closeTimerRef.current !== null) {
@@ -375,9 +394,11 @@ export function PopoverWindowApp() {
     void bridge
       .onDockContextMenuPayload((next) => {
         if (!alive) return;
+        clearDragGhostPoofTimer();
+        setDragGhostPayload(null);
         resetClosingState();
         openedAtRef.current = performance.now();
-        lastRectSigRef.current = "";
+        lastRectSigRef.current = "__unset__";
         lastBlurRectsSigRef.current = "";
         ccCssRectsRef.current = [];
         setShellPayload(null);
@@ -391,9 +412,11 @@ export function PopoverWindowApp() {
     void bridge
       .onShellPopoverPayload((next) => {
         if (!alive) return;
+        clearDragGhostPoofTimer();
+        setDragGhostPayload(null);
         resetClosingState();
         openedAtRef.current = performance.now();
-        lastRectSigRef.current = "";
+        lastRectSigRef.current = "__unset__";
         lastBlurRectsSigRef.current = "";
         ccCssRectsRef.current = [];
         setDockPayload(null);
@@ -420,6 +443,8 @@ export function PopoverWindowApp() {
     void bridge
       .onShellPopoverClosed(() => {
         if (alive) {
+          clearDragGhostPoofTimer();
+          setDragGhostPayload(null);
           resetClosingState();
           setDockPayload(null);
           setShellPayload(null);
@@ -428,6 +453,54 @@ export function PopoverWindowApp() {
       .then((fn) => {
         if (!alive) fn();
         else unlistenShellClosed = fn;
+      });
+
+    void bridge
+      .onDockDragGhostPayload((next) => {
+        if (!alive) return;
+        clearDragGhostPoofTimer();
+        resetClosingState();
+        lastRectSigRef.current = "__unset__";
+        lastBlurRectsSigRef.current = "";
+        ccCssRectsRef.current = [];
+        setDockPayload(null);
+        setShellPayload(null);
+        setDragGhostPayload(next);
+      })
+      .then((fn) => {
+        if (!alive) fn();
+        else unlistenDragGhostPayload = fn;
+      });
+
+    void bridge
+      .onDockDragGhostUpdate((upd) => {
+        if (!alive) return;
+        setDragGhostPayload((cur) => {
+          if (!cur || (cur.seq !== undefined && cur.seq !== upd.seq)) return cur;
+          return {
+            ...cur,
+            showRemove: upd.showRemove,
+            removePillBelow: upd.removePillBelow,
+            poof: upd.poof,
+          };
+        });
+      })
+      .then((fn) => {
+        if (!alive) fn();
+        else unlistenDragGhostUpdate = fn;
+      });
+
+    void bridge
+      .onDockDragGhostClosed((closedSeq) => {
+        if (!alive) return;
+        const cur = dragGhostPayloadRef.current;
+        if (closedSeq !== null && cur?.seq !== undefined && cur.seq !== closedSeq) return;
+        clearDragGhostPoofTimer();
+        setDragGhostPayload(null);
+      })
+      .then((fn) => {
+        if (!alive) fn();
+        else unlistenDragGhostClosed = fn;
       });
 
     void bridge
@@ -493,6 +566,15 @@ export function PopoverWindowApp() {
       .catch(() => {});
 
     void bridge
+      .getPendingDockDragGhost()
+      .then((pending) => {
+        if (alive && pending) {
+          setDragGhostPayload((cur) => cur ?? pending);
+        }
+      })
+      .catch(() => {});
+
+    void bridge
       .onWindowEvent((ev) => {
         if (!alive) return;
         if (ev.kind === "input-lang") {
@@ -515,6 +597,7 @@ export function PopoverWindowApp() {
 
     return () => {
       alive = false;
+      clearDragGhostPoofTimer();
       if (closeTimerRef.current !== null) {
         window.clearTimeout(closeTimerRef.current);
         closeTimerRef.current = null;
@@ -523,6 +606,9 @@ export function PopoverWindowApp() {
       if (unlistenShellPayload) unlistenShellPayload();
       if (unlistenShellCloseRequest) unlistenShellCloseRequest();
       if (unlistenShellClosed) unlistenShellClosed();
+      if (unlistenDragGhostPayload) unlistenDragGhostPayload();
+      if (unlistenDragGhostUpdate) unlistenDragGhostUpdate();
+      if (unlistenDragGhostClosed) unlistenDragGhostClosed();
       if (unlistenOutsideClick) unlistenOutsideClick();
       if (unlistenSettings) unlistenSettings();
       if (unlistenWin) unlistenWin();
@@ -532,10 +618,10 @@ export function PopoverWindowApp() {
 
   // Reset native click-through cache once hidden so next open always refreshes SetWindowRgn
   useEffect(() => {
-    if (!dockPayload && !shellPayload) {
-      lastRectSigRef.current = "";
+    if (!dockPayload && !shellPayload && !dragGhostPayload) {
+      lastRectSigRef.current = "__unset__";
     }
-  }, [dockPayload, shellPayload]);
+  }, [dockPayload, dragGhostPayload, shellPayload]);
 
   useEffect(() => {
     setLiveTrayIcons(shellPayload?.trayIcons ?? []);
@@ -758,6 +844,99 @@ export function PopoverWindowApp() {
     },
     [bridge, shellPayload]
   );
+
+  // Keep drag ghost 100% click-through with zero backdrop blur and notify Dock once 2 frames commit
+  const dragGhostSeq = dragGhostPayload?.seq;
+  useEffect(() => {
+    if (!dragGhostPayload || dragGhostSeq === undefined) return;
+    void syncPopoverBlurAndRects([], undefined, false);
+    pushClickThroughRects([]);
+    let alive = true;
+    let raf1 = 0;
+    let raf2 = 0;
+    raf1 = window.requestAnimationFrame(() => {
+      if (!alive) return;
+      raf2 = window.requestAnimationFrame(() => {
+        if (!alive) return;
+        void bridge.notifyDockDragGhostReady(dragGhostSeq).catch(() => {});
+      });
+    });
+    return () => {
+      alive = false;
+      window.cancelAnimationFrame(raf1);
+      window.cancelAnimationFrame(raf2);
+    };
+  }, [bridge, dragGhostPayload, dragGhostSeq, pushClickThroughRects, syncPopoverBlurAndRects]);
+
+  const dragGhostPoof = Boolean(dragGhostPayload?.poof);
+  useEffect(() => {
+    if (!dragGhostPoof || dragGhostSeq === undefined) return;
+    if (dragGhostPoofTimerRef.current !== null) {
+      window.clearTimeout(dragGhostPoofTimerRef.current);
+    }
+    dragGhostPoofTimerRef.current = window.setTimeout(() => {
+      dragGhostPoofTimerRef.current = null;
+      setDragGhostPayload(null);
+      void bridge.closeDockDragGhost(dragGhostSeq).catch(() => {});
+    }, MOTION_TIMINGS.dockRemovePoof.durationMs + 80);
+    return () => {
+      if (dragGhostPoofTimerRef.current !== null) {
+        window.clearTimeout(dragGhostPoofTimerRef.current);
+        dragGhostPoofTimerRef.current = null;
+      }
+    };
+  }, [bridge, dragGhostPoof, dragGhostSeq]);
+
+  // 0) Floating Dock Drag Ghost + Poof (reuses Popover window without resizing Dock)
+  if (dragGhostPayload) {
+    const pillThemeClass =
+      dragGhostPayload.theme === "light" ? "gg-dock-pill--light" : "gg-dock-pill--dark";
+    return (
+      <div className="gg-dock-drag-ghost-stage" aria-hidden="true">
+        {dragGhostPayload.poof ? (
+          <DockPoofBurstLayer
+            bursts={[
+              {
+                id: dragGhostPayload.seq ?? 1,
+                x: (window.innerWidth || 240) / 2,
+                y: (window.innerHeight || 240) / 2,
+              },
+            ]}
+            reduceMotion={store.reduceMotion}
+          />
+        ) : (
+          <div
+            className="gg-dock-drag-ghost-tile"
+            style={{
+              width: `${dragGhostPayload.sizePx}px`,
+              height: `${dragGhostPayload.sizePx}px`,
+            }}
+          >
+            {dragGhostPayload.showRemove ? (
+              <span
+                className={`gg-dock-remove-pill ${pillThemeClass} ${
+                  dragGhostPayload.removePillBelow ? "gg-dock-remove-pill--below" : ""
+                }`}
+              >
+                {t("dock.remove")}
+              </span>
+            ) : null}
+            <DockSlotIcon
+              item={{
+                kind: dragGhostPayload.kind,
+                label: dragGhostPayload.label,
+                iconKey: dragGhostPayload.iconKey,
+                iconDataUrl: dragGhostPayload.iconDataUrl ?? null,
+                iconFullBleed: dragGhostPayload.iconFullBleed,
+                trashFull: dragGhostPayload.trashFull,
+              }}
+              size={dragGhostPayload.sizePx}
+            />
+          </div>
+        )}
+      </div>
+    );
+  }
 
   // 1) M2 Dock Context Menu Popover
   if (dockPayload) {

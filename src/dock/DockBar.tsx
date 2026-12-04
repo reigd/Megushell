@@ -25,6 +25,8 @@ import type {
   DockMenuActionEvent,
   DockPosition,
   DockSettingsState,
+  DockWindowBounds,
+  MonitorSnapshot,
   RegionRect,
   ResolvedDropApp,
 } from "../shared/ipc/types";
@@ -79,11 +81,18 @@ export interface DockBarProps {
   onDropFiles: (item: DockSlotItem, paths: string[]) => void;
   onReorderPinned: (sourceSlotId: string, targetPinnedIndex: number) => void;
   onPinExternalApps?: (apps: ResolvedDropApp[], targetPinnedIndex: number) => void;
-  onRemovePinned: (item: DockSlotItem, poofX: number, poofY: number) => void;
+  onRemovePinned: (
+    item: DockSlotItem,
+    poofX: number,
+    poofY: number,
+    skipLocalPoof?: boolean
+  ) => void;
   onClickThroughRectsChange?: (rects: RegionRect[]) => void;
   onGlassCapsuleRectChange?: (rect: RegionRect | null) => void;
   onDockRestRectChange?: (rect: RegionRect | null, pointerInsideDock: boolean) => void;
   onDraggingChange?: (dragging: boolean) => void;
+  windowBounds?: DockWindowBounds | null;
+  monitorBounds?: Pick<MonitorSnapshot, "left" | "top" | "right" | "bottom"> | null;
   embedded?: boolean;
 }
 
@@ -170,6 +179,7 @@ interface ActiveDragState {
   currentX: number;
   currentY: number;
   grabMainOffset: number;
+  grabCrossOffset: number;
   active: boolean;
   targetPinnedIndex: number;
   overPinnedZone: boolean;
@@ -179,6 +189,7 @@ interface ActiveDragState {
 interface DiscreteDragUiState {
   sourceSlotId: string;
   clearOfDock: boolean;
+  removePillBelow?: boolean;
 }
 
 interface ExternalDragState {
@@ -252,6 +263,52 @@ function entryKey(entry: DockRenderEntry): string {
   return entry.type === "separator" ? `sep:${entry.id}` : `item:${entry.item.slotId}`;
 }
 
+function computeSlotScreenCenter(params: {
+  capRect: { left: number; top: number; width: number; height: number };
+  position: DockPosition;
+  baseSize: number;
+  mainCenterOffset: number;
+  totalCrossLift: number;
+  tileSpan: number;
+  windowBounds: DockWindowBounds;
+  dpr: number;
+}): { screenX: number; screenY: number } {
+  const {
+    capRect,
+    position,
+    baseSize,
+    mainCenterOffset,
+    totalCrossLift,
+    tileSpan,
+    windowBounds,
+    dpr,
+  } = params;
+  const capCenterMain =
+    position === "bottom"
+      ? capRect.left + capRect.width * 0.5
+      : capRect.top + capRect.height * 0.5;
+  const centerMainCss = capCenterMain + mainCenterOffset;
+  let centerCssX = 0;
+  let centerCssY = 0;
+  if (position === "bottom") {
+    const tileRestBottom = capRect.top + DOCK_METRICS.capsulePaddingY + baseSize;
+    centerCssX = centerMainCss;
+    centerCssY = tileRestBottom - totalCrossLift - tileSpan * 0.5;
+  } else if (position === "left") {
+    const tileRestLeft = capRect.left + 11;
+    centerCssX = tileRestLeft + totalCrossLift + tileSpan * 0.5;
+    centerCssY = centerMainCss;
+  } else {
+    const tileRestRight = capRect.left + capRect.width - 11;
+    centerCssX = tileRestRight - totalCrossLift - tileSpan * 0.5;
+    centerCssY = centerMainCss;
+  }
+  return {
+    screenX: Math.round(windowBounds.left + centerCssX * dpr),
+    screenY: Math.round(windowBounds.top + centerCssY * dpr),
+  };
+}
+
 export function DockBar({
   entries,
   settings,
@@ -280,6 +337,8 @@ export function DockBar({
   onGlassCapsuleRectChange,
   onDockRestRectChange,
   onDraggingChange,
+  windowBounds = null,
+  monitorBounds = null,
   embedded = false,
 }: DockBarProps) {
   const bridge = useMemo(() => getNativeBridge(), []);
@@ -335,6 +394,11 @@ export function DockBar({
   const [dropTargetSlotId, setDropTargetSlotId] = useState<string | null>(null);
   const [autoHideVisible, setAutoHideVisible] = useState<boolean>(!settings.autoHide);
   const [dragUi, setDragUi] = useState<DiscreteDragUiState | null>(null);
+  const dragUiRef = useRef<DiscreteDragUiState | null>(null);
+  const setDragUiSync = useCallback((next: DiscreteDragUiState | null) => {
+    dragUiRef.current = next;
+    setDragUi(next);
+  }, []);
   const [externalDragActive, setExternalDragActive] = useState<boolean>(false);
   const [externalPreviewApp, setExternalPreviewApp] = useState<ResolvedDropApp | null>(null);
   const [exitingGhosts, setExitingGhosts] = useState<ExitingGhost[]>([]);
@@ -384,6 +448,95 @@ export function DockBar({
   const cameFromExternalDropKeysRef = useRef<Set<string>>(new Set());
   const lastAppliedDragSpanDeltaRef = useRef<number>(0);
   const html5DragDepthRef = useRef<number>(0);
+
+  const dragGhostSeqRef = useRef<number | null>(null);
+  const dragGhostReadyRef = useRef<boolean>(false);
+  const readyGhostSeqsRef = useRef<Set<number>>(new Set());
+  const dragGhostVisibleRef = useRef<boolean>(false);
+  const dragGhostOpeningRef = useRef<boolean>(false);
+  const dragGhostGenRef = useRef<number>(0);
+  const dragGhostLastStateRef = useRef<{ showRemove: boolean; removePillBelow: boolean } | null>(null);
+  const dragGhostMoveInFlightRef = useRef<boolean>(false);
+  const dragGhostQueuedMoveRef = useRef<{ seq: number; screenX: number; screenY: number } | null>(
+    null
+  );
+  const dragGhostLastSentPosRef = useRef<{ seq: number; screenX: number; screenY: number } | null>(
+    null
+  );
+  const returningGhostSlotIdRef = useRef<string | null>(null);
+
+  const detachGhostRefs = useCallback(() => {
+    dragGhostGenRef.current += 1;
+    dragGhostSeqRef.current = null;
+    dragGhostReadyRef.current = false;
+    readyGhostSeqsRef.current.clear();
+    dragGhostVisibleRef.current = false;
+    dragGhostOpeningRef.current = false;
+    dragGhostLastStateRef.current = null;
+    dragGhostQueuedMoveRef.current = null;
+    dragGhostLastSentPosRef.current = null;
+    returningGhostSlotIdRef.current = null;
+  }, []);
+
+  const closeActiveGhost = useCallback(() => {
+    const seq = dragGhostSeqRef.current;
+    detachGhostRefs();
+    if (seq !== null && bridge.isNative) {
+      void bridge.closeDockDragGhost(seq).catch(() => {});
+    }
+  }, [bridge, detachGhostRefs]);
+
+  const enqueueGhostMove = useCallback(
+    (seq: number, screenX: number, screenY: number) => {
+      if (!bridge.isNative) return;
+      const last = dragGhostLastSentPosRef.current;
+      if (last && last.seq === seq && last.screenX === screenX && last.screenY === screenY) {
+        return;
+      }
+      if (dragGhostMoveInFlightRef.current) {
+        dragGhostQueuedMoveRef.current = { seq, screenX, screenY };
+        return;
+      }
+      dragGhostMoveInFlightRef.current = true;
+      dragGhostLastSentPosRef.current = { seq, screenX, screenY };
+      void bridge
+        .moveDockDragGhost(seq, screenX, screenY)
+        .catch(() => {})
+        .finally(() => {
+          dragGhostMoveInFlightRef.current = false;
+          const queued = dragGhostQueuedMoveRef.current;
+          dragGhostQueuedMoveRef.current = null;
+          if (queued && dragGhostSeqRef.current === queued.seq && dragGhostVisibleRef.current) {
+            enqueueGhostMove(queued.seq, queued.screenX, queued.screenY);
+          }
+        });
+    },
+    [bridge]
+  );
+
+  useEffect(() => {
+    if (!bridge.isNative) return;
+    let alive = true;
+    let unlisten: (() => void) | null = null;
+    void bridge
+      .onDockDragGhostReady((readySeq) => {
+        if (!alive) return;
+        readyGhostSeqsRef.current.add(readySeq);
+        if (dragGhostSeqRef.current === readySeq) {
+          dragGhostReadyRef.current = true;
+          wakeRef.current?.();
+        }
+      })
+      .then((fn) => {
+        if (!alive) fn();
+        else unlisten = fn;
+      });
+    return () => {
+      alive = false;
+      if (unlisten) unlisten();
+      closeActiveGhost();
+    };
+  }, [bridge, closeActiveGhost]);
 
   const rafRef = useRef<number>(0);
   const wakeRef = useRef<(() => void) | null>(null);
@@ -444,6 +597,9 @@ export function DockBar({
     isHiddenMode,
     launchingSlotIds,
     flashingSlotIds,
+    theme,
+    windowBounds,
+    monitorBounds,
   });
   latestPropsRef.current = {
     entries,
@@ -460,6 +616,9 @@ export function DockBar({
     isHiddenMode,
     launchingSlotIds,
     flashingSlotIds,
+    theme,
+    windowBounds,
+    monitorBounds,
   };
 
   const syncHoverPillPosition = useCallback((slotId: string | null) => {
@@ -650,7 +809,9 @@ export function DockBar({
     if (prev && prev.baseSize === baseSize) {
       const structuralChange =
         prev.entrySig !== entrySig ||
-        Math.abs(lastAppliedDragSpanDeltaRef.current) > 0.1 ||
+        (!dragRef.current?.active &&
+          !externalDragRef.current.active &&
+          Math.abs(lastAppliedDragSpanDeltaRef.current) > 0.1) ||
         pendingDropSettleRef.current !== null;
 
       if (structuralChange) {
@@ -935,7 +1096,12 @@ export function DockBar({
               : `translate3d(${totalShift.toFixed(2)}px, 0, 0)`;
 
         const isBeingDragged = dragRef.current?.active && dragRef.current.sourceSlotId === item.slotId;
-        if (isBeingDragged && dragRef.current?.clearOfDock) {
+        const isGhostActiveForSlot =
+          dragGhostVisibleRef.current &&
+          (isBeingDragged || returningGhostSlotIdRef.current === item.slotId);
+        if (isGhostActiveForSlot) {
+          node.style.opacity = "0";
+        } else if (isBeingDragged && dragRef.current?.clearOfDock) {
           node.style.opacity = "0.94";
         } else {
           node.style.opacity = st.opacity >= 0.995 ? "" : st.opacity.toFixed(3);
@@ -1369,13 +1535,69 @@ export function DockBar({
             p.position
           );
           const removeThreshold = Math.max(44, Math.round(p.baseSize * 0.78));
+          const mainOutOfCapsulePx = p.vertical
+            ? Math.max(
+                capRect.top - curDrag.currentY,
+                curDrag.currentY - (capRect.top + capRect.height),
+                0
+              )
+            : Math.max(
+                capRect.left - curDrag.currentX,
+                curDrag.currentX - (capRect.left + capRect.width),
+                0
+              );
           const { visualCrossLiftPx, liftProgress } = computeDragVisualCrossOffset({
             rawCrossLiftPx: rawCrossLift,
             removeThresholdPx: removeThreshold,
+            mainOutOfCapsulePx,
             railDeadzonePx: MOTION_TIMINGS.dockDrag.railCrossDeadzonePx,
             railDamping: MOTION_TIMINGS.dockDrag.railCrossDamping,
             railLiftPx: MOTION_TIMINGS.dockDrag.railLiftPx,
           });
+
+          const cursorCrossLift =
+            (p.position === "bottom"
+              ? capRect.top + DOCK_METRICS.capsulePaddingY + p.baseSize * 0.5 - curDrag.currentY
+              : p.position === "left"
+                ? curDrag.currentX - (capRect.left + padIndicatorEdge + p.baseSize * 0.5)
+                : capRect.left + capRect.width - padIndicatorEdge - p.baseSize * 0.5 - curDrag.currentX) -
+            curDrag.grabCrossOffset;
+
+          const desiredCrossLift =
+            liftProgress > 0
+              ? visualCrossLiftPx + (cursorCrossLift - rawCrossLift) * liftProgress
+              : visualCrossLiftPx;
+
+          const nextScale =
+            MOTION_TIMINGS.dockDrag.railScale +
+            (MOTION_TIMINGS.dockDrag.liftedScale - MOTION_TIMINGS.dockDrag.railScale) * liftProgress;
+          const tileSpan = p.baseSize * nextScale;
+          const dpr = window.devicePixelRatio || 1;
+          const hasNativeMonitorWindow = Boolean(bridge.isNative && p.windowBounds);
+          const monLeftCss =
+            hasNativeMonitorWindow && p.windowBounds
+              ? p.monitorBounds
+                ? (p.monitorBounds.left - p.windowBounds.left) / dpr
+                : 0
+              : 0;
+          const monRightCss =
+            hasNativeMonitorWindow && p.windowBounds
+              ? p.monitorBounds
+                ? (p.monitorBounds.right - p.windowBounds.left) / dpr
+                : window.innerWidth
+              : window.innerWidth;
+          const monTopCss =
+            hasNativeMonitorWindow && p.windowBounds
+              ? p.monitorBounds
+                ? (p.monitorBounds.top - p.windowBounds.top) / dpr
+                : Math.min(0, -p.windowBounds.top / dpr)
+              : 0;
+          const monBotCss =
+            hasNativeMonitorWindow && p.windowBounds
+              ? p.monitorBounds
+                ? (p.monitorBounds.bottom - p.windowBounds.top) / dpr
+                : window.innerHeight
+              : window.innerHeight;
 
           let finalMainOffset = desiredCenterOffset;
           if (item.section === "pinned" && pinnedRestCenters.length > 0) {
@@ -1389,25 +1611,112 @@ export function DockBar({
                   : desiredCenterOffset;
             finalMainOffset = clampedRail + (desiredCenterOffset - clampedRail) * liftProgress;
           }
+          if (liftProgress > 0) {
+            const boundMinCss = p.vertical ? monTopCss : monLeftCss;
+            const boundMaxCss = p.vertical ? monBotCss : monRightCss;
+            const minMain = tileSpan * 0.5 + 4 + boundMinCss - capCenter;
+            const maxMain = boundMaxCss - tileSpan * 0.5 - 4 - capCenter;
+            if (maxMain >= minMain) {
+              const clampedScreenMain = Math.max(minMain, Math.min(maxMain, finalMainOffset));
+              finalMainOffset = finalMainOffset + (clampedScreenMain - finalMainOffset) * liftProgress;
+            }
+          }
 
-          // Clamp cross-lift gently inside viewport so the Remove pill stays visible
-          const maxUpwardInViewport =
-            p.position === "bottom"
-              ? Math.max(removeThreshold + 28, capRect.top + DOCK_METRICS.capsulePaddingY - 40)
-              : p.position === "left"
-                ? Math.max(removeThreshold + 28, window.innerWidth - (capRect.left + capRect.width) - 40)
-                : Math.max(removeThreshold + 28, capRect.left - 40);
-          const clampedCross = Math.max(-10, Math.min(maxUpwardInViewport, visualCrossLiftPx));
+          let minCross = -10;
+          let maxCross = removeThreshold + 28;
+          let tileTop = 0;
+          let clampedCross = desiredCrossLift;
+          if (p.position === "bottom") {
+            const tileRestBottom = capRect.top + DOCK_METRICS.capsulePaddingY + p.baseSize;
+            maxCross = Math.max(removeThreshold + 28, tileRestBottom - tileSpan - (monTopCss + 4));
+            minCross = Math.min(-10, tileRestBottom - (monBotCss - 4));
+            clampedCross = Math.max(minCross, Math.min(maxCross, desiredCrossLift));
+            tileTop = tileRestBottom - tileSpan - clampedCross;
+            st.crossOffset = clampedCross;
+          } else if (p.position === "left") {
+            const tileRestLeft = capRect.left + padIndicatorEdge;
+            maxCross = Math.max(removeThreshold + 28, monRightCss - 4 - (tileRestLeft + tileSpan));
+            minCross = Math.min(-10, monLeftCss + 4 - tileRestLeft);
+            clampedCross = Math.max(minCross, Math.min(maxCross, desiredCrossLift));
+            tileTop = capCenter + finalMainOffset - tileSpan * 0.5;
+            st.crossOffset = clampedCross;
+          } else {
+            const tileRestRight = capRect.left + capRect.width - padIndicatorEdge;
+            maxCross = Math.max(removeThreshold + 28, tileRestRight - tileSpan - (monLeftCss + 4));
+            minCross = Math.min(-10, tileRestRight - (monRightCss - 4));
+            clampedCross = Math.max(minCross, Math.min(maxCross, desiredCrossLift));
+            tileTop = capCenter + finalMainOffset - tileSpan * 0.5;
+            st.crossOffset = clampedCross;
+          }
+
+          const wantsPillBelow = curDrag.clearOfDock && tileTop < monTopCss + 42;
+          if (dragUiRef.current && Boolean(dragUiRef.current.removePillBelow) !== wantsPillBelow) {
+            setDragUiSync({ ...dragUiRef.current, removePillBelow: wantsPillBelow });
+          }
 
           st.layoutShift = finalMainOffset - restCenter;
           st.layoutShiftVel = 0;
-          st.crossOffset = clampedCross;
           st.crossOffsetVel = 0;
-          st.extraScale =
-            MOTION_TIMINGS.dockDrag.railScale +
-            (MOTION_TIMINGS.dockDrag.liftedScale - MOTION_TIMINGS.dockDrag.railScale) * liftProgress;
+          st.extraScale = nextScale;
           st.extraScaleVel = 0;
           st.opacity = 1;
+
+          if (hasNativeMonitorWindow && p.windowBounds) {
+            const ghostSeq = dragGhostSeqRef.current;
+            const wantsGhost =
+              ghostSeq !== null && dragGhostReadyRef.current && liftProgress >= 0.15;
+            const archLiftLive = computeDockMagnificationArchLift(
+              frameSizes.get(item.slotId) ?? p.baseSize,
+              p.baseSize
+            );
+            const { screenX, screenY } = computeSlotScreenCenter({
+              capRect,
+              position: p.position,
+              baseSize: p.baseSize,
+              mainCenterOffset: finalMainOffset,
+              totalCrossLift: archLiftLive + st.lift + clampedCross,
+              tileSpan,
+              windowBounds: p.windowBounds,
+              dpr,
+            });
+            if (wantsGhost && ghostSeq !== null) {
+              if (!dragGhostVisibleRef.current) {
+                dragGhostVisibleRef.current = true;
+                dragGhostLastSentPosRef.current = { seq: ghostSeq, screenX, screenY };
+                dragGhostLastStateRef.current = {
+                  showRemove: curDrag.clearOfDock,
+                  removePillBelow: wantsPillBelow,
+                };
+                void bridge
+                  .setDockDragGhostVisible(ghostSeq, true, screenX, screenY)
+                  .catch(() => {});
+                void bridge
+                  .updateDockDragGhost(ghostSeq, curDrag.clearOfDock, wantsPillBelow, false)
+                  .catch(() => {});
+              } else {
+                enqueueGhostMove(ghostSeq, screenX, screenY);
+                const prevGhostState = dragGhostLastStateRef.current;
+                if (
+                  !prevGhostState ||
+                  prevGhostState.showRemove !== curDrag.clearOfDock ||
+                  prevGhostState.removePillBelow !== wantsPillBelow
+                ) {
+                  dragGhostLastStateRef.current = {
+                    showRemove: curDrag.clearOfDock,
+                    removePillBelow: wantsPillBelow,
+                  };
+                  void bridge
+                    .updateDockDragGhost(ghostSeq, curDrag.clearOfDock, wantsPillBelow, false)
+                    .catch(() => {});
+                }
+              }
+            } else if (dragGhostVisibleRef.current && ghostSeq !== null) {
+              dragGhostVisibleRef.current = false;
+              dragGhostQueuedMoveRef.current = null;
+              dragGhostLastSentPosRef.current = null;
+              void bridge.setDockDragGhostVisible(ghostSeq, false, screenX, screenY).catch(() => {});
+            }
+          }
         } else {
           const targetLayoutShift = dragShifts.itemTargetShifts.get(item.slotId) ?? 0;
           if (p.reduceMotion) {
@@ -1465,6 +1774,37 @@ export function DockBar({
               st.opacity = Math.min(1, st.opacity + dt * 6.5);
               if (st.opacity < 0.999) anyMoving = true;
               else st.opacity = 1;
+            }
+          }
+
+          if (
+            bridge.isNative &&
+            p.windowBounds &&
+            returningGhostSlotIdRef.current === item.slotId &&
+            dragGhostVisibleRef.current &&
+            dragGhostSeqRef.current !== null
+          ) {
+            if (Math.abs(st.crossOffset) <= 24) {
+              closeActiveGhost();
+            } else {
+              const dpr = window.devicePixelRatio || 1;
+              const sz = frameSizes.get(item.slotId) ?? p.baseSize;
+              const archLiftLive = computeDockMagnificationArchLift(sz, p.baseSize);
+              const magShift =
+                computeDockMagnificationShifts(p.entries, p.baseSize, restOuterSpan, frameSizes).itemShifts.get(
+                  item.slotId
+                ) ?? 0;
+              const { screenX, screenY } = computeSlotScreenCenter({
+                capRect,
+                position: p.position,
+                baseSize: p.baseSize,
+                mainCenterOffset: restCenter + magShift + st.layoutShift,
+                totalCrossLift: archLiftLive + st.lift + st.crossOffset,
+                tileSpan: sz * st.extraScale,
+                windowBounds: p.windowBounds,
+                dpr,
+              });
+              enqueueGhostMove(dragGhostSeqRef.current, screenX, screenY);
             }
           }
         }
@@ -1647,7 +1987,16 @@ export function DockBar({
         rafRef.current = 0;
       }
     };
-  }, [measureRestCapsuleRect, onClickThroughRectsChange, reportRegions, setHoveredSlotSync, syncHoverPillPosition]);
+  }, [
+    bridge,
+    closeActiveGhost,
+    enqueueGhostMove,
+    measureRestCapsuleRect,
+    onClickThroughRectsChange,
+    reportRegions,
+    setHoveredSlotSync,
+    syncHoverPillPosition,
+  ]);
 
   // Wake animation loop whenever inputs or settings change
   useEffect(() => {
@@ -2109,6 +2458,32 @@ export function DockBar({
       (motionMapRef.current.get(item.slotId)?.layoutShift ?? 0);
     const pointerMain0 = vertical ? startY : startX;
     const grabMainOffset = pointerMain0 - capCenterMain0 - (itemRestCenter0 + currentLiveShift0);
+    const size0 = lastFrameSizesRef.current.get(item.slotId) ?? baseSize;
+    const archLift0 = computeDockMagnificationArchLift(size0, baseSize);
+    const st0 = motionMapRef.current.get(item.slotId);
+    const liveVisualLift0 =
+      archLift0 + (st0?.lift ?? 0) + (st0?.crossOffset ?? 0) + (size0 - baseSize) * 0.5;
+    const restCrossCenter0 = capRect0
+      ? position === "bottom"
+        ? capRect0.top + DOCK_METRICS.capsulePaddingY + baseSize * 0.5
+        : position === "left"
+          ? capRect0.left + padIndicatorEdge + baseSize * 0.5
+          : capRect0.left + capRect0.width - padIndicatorEdge - baseSize * 0.5
+      : position === "bottom"
+        ? startY
+        : startX;
+    const rawStartLiftFromRest =
+      position === "bottom"
+        ? restCrossCenter0 - startY
+        : position === "left"
+          ? startX - restCrossCenter0
+          : restCrossCenter0 - startX;
+    const grabCrossOffset = capRect0
+      ? Math.max(
+          -baseSize * 0.45,
+          Math.min(baseSize * 0.45, (rawStartLiftFromRest - liveVisualLift0) * (baseSize / Math.max(1, size0)))
+        )
+      : 0;
 
     const pinnedList0 = entries
       .filter((e): e is { type: "item"; item: DockSlotItem } => e.type === "item" && e.item.section === "pinned")
@@ -2127,6 +2502,7 @@ export function DockBar({
       currentX: startX,
       currentY: startY,
       grabMainOffset,
+      grabCrossOffset,
       active: false,
       targetPinnedIndex: initialPinnedIndex,
       overPinnedZone: false,
@@ -2138,6 +2514,7 @@ export function DockBar({
       const cur = dragRef.current;
       if (!cur || ev.pointerId !== cur.pointerId) return;
 
+      measureRestCapsuleRect();
       const dist = Math.hypot(ev.clientX - cur.startX, ev.clientY - cur.startY);
       if (!cur.active && dist < MOTION_TIMINGS.dockDrag.startThresholdPx) return;
 
@@ -2149,6 +2526,75 @@ export function DockBar({
           // Pointer capture may not be active in synthetic jsdom tests
         }
         cur.active = true;
+        const p0 = latestPropsRef.current;
+        if (bridge.isNative && p0.windowBounds) {
+          if (dragGhostSeqRef.current !== null || returningGhostSlotIdRef.current !== null) {
+            closeActiveGhost();
+          }
+          const ghostGen = ++dragGhostGenRef.current;
+          dragGhostOpeningRef.current = true;
+          dragGhostReadyRef.current = false;
+          dragGhostVisibleRef.current = false;
+          const cap0 = restCapRectRef.current ?? measureRestCapsuleRect();
+          const dpr = window.devicePixelRatio || 1;
+          const { restCenters: rc0 } = computeDockRestCenters(p0.entries, p0.baseSize);
+          const itemRc0 = rc0.get(item.slotId) ?? 0;
+          const stStart = motionMapRef.current.get(item.slotId);
+          const szStart = lastFrameSizesRef.current.get(item.slotId) ?? p0.baseSize;
+          const archStart = computeDockMagnificationArchLift(szStart, p0.baseSize);
+          const initPos = cap0
+            ? computeSlotScreenCenter({
+                capRect: cap0,
+                position: p0.position,
+                baseSize: p0.baseSize,
+                mainCenterOffset: itemRc0 + (stStart?.layoutShift ?? 0),
+                totalCrossLift: archStart + (stStart?.lift ?? 0) + (stStart?.crossOffset ?? 0),
+                tileSpan: szStart * (stStart?.extraScale ?? 1),
+                windowBounds: p0.windowBounds,
+                dpr,
+              })
+            : {
+                screenX: Math.round(p0.windowBounds.left + ev.clientX * dpr),
+                screenY: Math.round(p0.windowBounds.top + ev.clientY * dpr),
+              };
+          void bridge
+            .openDockDragGhost({
+              slotId: item.slotId,
+              kind: item.kind,
+              label: item.kind === "trash" ? t("dock.trash") : item.label,
+              iconKey: item.iconKey,
+              iconDataUrl: item.iconDataUrl,
+              iconFullBleed: item.iconFullBleed,
+              trashFull: item.trashFull,
+              sizePx: Math.round(p0.baseSize * MOTION_TIMINGS.dockDrag.liftedScale),
+              screenX: initPos.screenX,
+              screenY: initPos.screenY,
+              scale: dpr,
+              theme: p0.theme,
+              showRemove: false,
+              removePillBelow: false,
+            })
+            .then((seq) => {
+              if (
+                dragGhostGenRef.current !== ghostGen ||
+                (!dragRef.current?.active && returningGhostSlotIdRef.current !== item.slotId)
+              ) {
+                void bridge.closeDockDragGhost(seq).catch(() => {});
+                return;
+              }
+              dragGhostOpeningRef.current = false;
+              dragGhostSeqRef.current = seq;
+              if (readyGhostSeqsRef.current.has(seq)) {
+                dragGhostReadyRef.current = true;
+              }
+              wakeRef.current?.();
+            })
+            .catch(() => {
+              if (dragGhostGenRef.current === ghostGen) {
+                dragGhostOpeningRef.current = false;
+              }
+            });
+        }
       }
 
       cur.currentX = ev.clientX;
@@ -2233,7 +2679,11 @@ export function DockBar({
       }
 
       if (justActivated || prevClear !== clear) {
-        setDragUi({ sourceSlotId: item.slotId, clearOfDock: clear });
+        setDragUiSync({
+          sourceSlotId: item.slotId,
+          clearOfDock: clear,
+          removePillBelow: dragUiRef.current?.removePillBelow,
+        });
       }
       setHoveredSlotSync(null);
       wakeRef.current?.();
@@ -2253,9 +2703,10 @@ export function DockBar({
         // Ignore release errors when pointer capture was not active
       }
 
+      measureRestCapsuleRect();
       const cur = dragRef.current;
       dragRef.current = null;
-      setDragUi(null);
+      setDragUiSync(null);
 
       if (!cur || !cur.active) return;
 
@@ -2279,10 +2730,53 @@ export function DockBar({
       if (cur.clearOfDock && (item.isPinned || item.isRecent)) {
         const clampedPoofX = Math.max(44, Math.min(window.innerWidth - 44, ev.clientX));
         const clampedPoofY = Math.max(44, Math.min(window.innerHeight - 44, ev.clientY));
-        recentlyPoofedSlotIdsRef.current.add(item.slotId);
-        onRemovePinned(item, clampedPoofX, clampedPoofY);
+        const ghostSeq = dragGhostSeqRef.current;
+        if (bridge.isNative && p.windowBounds && dragGhostVisibleRef.current && ghostSeq !== null) {
+          const capRect = restCapRectRef.current ?? measureRestCapsuleRect();
+          const dpr = window.devicePixelRatio || 1;
+          const sz = lastFrameSizesRef.current.get(item.slotId) ?? p.baseSize;
+          const archLiftLive = computeDockMagnificationArchLift(sz, p.baseSize);
+          if (capRect) {
+            const { screenX, screenY } = computeSlotScreenCenter({
+              capRect,
+              position: p.position,
+              baseSize: p.baseSize,
+              mainCenterOffset: visualCenterOffset,
+              totalCrossLift: archLiftLive + (st?.lift ?? 0) + visualCrossOffset,
+              tileSpan: sz * visualScale,
+              windowBounds: p.windowBounds,
+              dpr,
+            });
+            enqueueGhostMove(ghostSeq, screenX, screenY);
+          }
+          void bridge.updateDockDragGhost(ghostSeq, false, false, true).catch(() => {});
+          detachGhostRefs();
+          recentlyPoofedSlotIdsRef.current.add(item.slotId);
+          onRemovePinned(item, clampedPoofX, clampedPoofY, true);
+        } else {
+          closeActiveGhost();
+          recentlyPoofedSlotIdsRef.current.add(item.slotId);
+          onRemovePinned(item, clampedPoofX, clampedPoofY, false);
+        }
         wakeRef.current?.();
         return;
+      }
+
+      if (
+        bridge.isNative &&
+        p.windowBounds &&
+        dragGhostVisibleRef.current &&
+        dragGhostSeqRef.current !== null &&
+        !cur.overPinnedZone &&
+        Math.abs(st?.crossOffset ?? 0) > 24
+      ) {
+        returningGhostSlotIdRef.current = item.slotId;
+        if (dragGhostLastStateRef.current?.showRemove) {
+          dragGhostLastStateRef.current = { showRemove: false, removePillBelow: false };
+          void bridge.updateDockDragGhost(dragGhostSeqRef.current, false, false, false).catch(() => {});
+        }
+      } else {
+        closeActiveGhost();
       }
 
       if (item.section === "pinned") {
@@ -2783,6 +3277,7 @@ export function DockBar({
                     }}
                     onContextMenu={(ev) => {
                       ev.preventDefault();
+                      closeActiveGhost();
                       const rect = ev.currentTarget.getBoundingClientRect();
                       const anchorX =
                         position === "left"
@@ -2798,7 +3293,11 @@ export function DockBar({
                   >
                     <span className="gg-dock-tile" style={{ width: `${baseSize}px`, height: `${baseSize}px` }}>
                       {showRemovePill ? (
-                        <span className={`gg-dock-remove-pill ${hoverThemeClass}`}>
+                        <span
+                          className={`gg-dock-remove-pill ${hoverThemeClass} ${
+                            dragUi?.removePillBelow ? "gg-dock-remove-pill--below" : ""
+                          }`}
+                        >
                           {t("dock.remove")}
                         </span>
                       ) : null}

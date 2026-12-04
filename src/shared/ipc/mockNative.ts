@@ -5,6 +5,8 @@ import {
   BlurredWallpaperResult,
   CursorAndModifiers,
   DockContextMenuPayload,
+  DockDragGhostPayload,
+  DockDragGhostUpdate,
   DockLaunchTarget,
   DockMenuActionEvent,
   DockPersistedConfig,
@@ -326,11 +328,17 @@ export function createMockNativeBridge(): NativeBridge {
   ];
   let pendingPowerDialog: PowerDialogPayload | null = null;
   let pendingShellPopover: ShellPopoverPayload | null = null;
+  let pendingDockDragGhost: DockDragGhostPayload | null = null;
+  let mockGhostSeq = 1;
   const openAtLoginSet = new Set<string>(["terminal"]);
   const keyListeners = new Set<(ev: MenuKeyEvent) => void>();
   const winListeners = new Set<(ev: WindowTrackerEvent) => void>();
   const popoverPayloadListeners = new Set<(payload: DockContextMenuPayload) => void>();
   const menuActionListeners = new Set<(action: DockMenuActionEvent) => void>();
+  const dockDragGhostListeners = new Set<(payload: DockDragGhostPayload) => void>();
+  const dockDragGhostUpdateListeners = new Set<(update: DockDragGhostUpdate) => void>();
+  const dockDragGhostReadyListeners = new Set<(seq: number) => void>();
+  const dockDragGhostClosedListeners = new Set<(seq: number | null) => void>();
   const fileDropListeners = new Set<(ev: NativeFileDropEvent) => void>();
   const dockConfigListeners = new Set<(config: DockPersistedConfig) => void>();
   const shellSettingsListeners = new Set<(settings: ShellSettings) => void>();
@@ -1239,6 +1247,90 @@ export function createMockNativeBridge(): NativeBridge {
       trayIconsListeners.add(cb);
       return () => {
         trayIconsListeners.delete(cb);
+      };
+    },
+
+    async openDockDragGhost(payload: DockDragGhostPayload): Promise<number> {
+      const seq = ++mockGhostSeq;
+      pendingDockDragGhost = { ...payload, seq };
+      for (const listener of dockDragGhostListeners) {
+        listener(pendingDockDragGhost);
+      }
+      return seq;
+    },
+
+    async getPendingDockDragGhost(): Promise<DockDragGhostPayload | null> {
+      return pendingDockDragGhost ? structuredClone(pendingDockDragGhost) : null;
+    },
+
+    async notifyDockDragGhostReady(seq: number): Promise<void> {
+      for (const listener of dockDragGhostReadyListeners) {
+        listener(seq);
+      }
+    },
+
+    async setDockDragGhostVisible(
+      _seq: number,
+      _visible: boolean,
+      _screenX: number,
+      _screenY: number
+    ): Promise<void> {
+      // No-op in web sandbox.
+    },
+
+    async moveDockDragGhost(_seq: number, _screenX: number, _screenY: number): Promise<void> {
+      // No-op in web sandbox.
+    },
+
+    async updateDockDragGhost(
+      seq: number,
+      showRemove: boolean,
+      removePillBelow: boolean,
+      poof: boolean
+    ): Promise<void> {
+      if (pendingDockDragGhost?.seq === seq) {
+        pendingDockDragGhost = { ...pendingDockDragGhost, showRemove, removePillBelow, poof };
+      }
+      for (const listener of dockDragGhostUpdateListeners) {
+        listener({ seq, showRemove, removePillBelow, poof });
+      }
+    },
+
+    async closeDockDragGhost(expectedSeq?: number): Promise<void> {
+      if (expectedSeq !== undefined && pendingDockDragGhost && pendingDockDragGhost.seq !== expectedSeq) {
+        return;
+      }
+      pendingDockDragGhost = null;
+      for (const listener of dockDragGhostClosedListeners) {
+        listener(expectedSeq ?? null);
+      }
+    },
+
+    async onDockDragGhostPayload(cb: (payload: DockDragGhostPayload) => void): Promise<() => void> {
+      dockDragGhostListeners.add(cb);
+      return () => {
+        dockDragGhostListeners.delete(cb);
+      };
+    },
+
+    async onDockDragGhostUpdate(cb: (update: DockDragGhostUpdate) => void): Promise<() => void> {
+      dockDragGhostUpdateListeners.add(cb);
+      return () => {
+        dockDragGhostUpdateListeners.delete(cb);
+      };
+    },
+
+    async onDockDragGhostReady(cb: (seq: number) => void): Promise<() => void> {
+      dockDragGhostReadyListeners.add(cb);
+      return () => {
+        dockDragGhostReadyListeners.delete(cb);
+      };
+    },
+
+    async onDockDragGhostClosed(cb: (seq: number | null) => void): Promise<() => void> {
+      dockDragGhostClosedListeners.add(cb);
+      return () => {
+        dockDragGhostClosedListeners.delete(cb);
       };
     },
   };

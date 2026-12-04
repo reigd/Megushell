@@ -1743,6 +1743,9 @@ pub(crate) fn spawn_popover_reveal_fallback(app: AppHandle, seq: u64) {
 pub(crate) fn hide_and_cloak_popover(app: &AppHandle, state: &AppState) -> AppResult<()> {
     state.popover_reveal_seq.fetch_add(1, Ordering::AcqRel);
     state.popover_cloaked.store(true, Ordering::Release);
+    if let Ok(mut guard) = state.pending_dock_drag_ghost.lock() {
+        *guard = None;
+    }
     if let Some(win) = app.get_webview_window("popover") {
         let hwnd = hwnd_from_webview(&win)?;
         // SAFETY: Clear live companion blur, cloak before hiding, and hide non-activating popover cleanly.
@@ -1810,6 +1813,9 @@ pub async fn open_dock_context_menu_popover(
     mut payload: serde_json::Value,
 ) -> AppResult<()> {
     if let Ok(mut guard) = state.pending_shell_popover.lock() {
+        *guard = None;
+    }
+    if let Ok(mut guard) = state.pending_dock_drag_ghost.lock() {
         *guard = None;
     }
 
@@ -1906,6 +1912,9 @@ pub async fn close_popover_window(
         if let Ok(mut guard) = state.pending_shell_popover.lock() {
             *guard = None;
         }
+        if let Ok(mut guard) = state.pending_dock_drag_ghost.lock() {
+            *guard = None;
+        }
     }
     let app_worker = app.clone();
     tauri::async_runtime::spawn_blocking(move || {
@@ -1917,6 +1926,265 @@ pub async fn close_popover_window(
     .await
     .map_err(|e| AppError::Invalid(format!("worker join failed: {e}")))??;
     let _ = app.emit("ggshell://shell-popover-closed", ());
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn open_dock_drag_ghost(
+    app: AppHandle,
+    state: tauri::State<'_, AppState>,
+    mut payload: serde_json::Value,
+) -> AppResult<u64> {
+    let screen_x = payload
+        .get("screenX")
+        .and_then(|v| v.as_f64())
+        .unwrap_or(0.0)
+        .round() as i32;
+    let screen_y = payload
+        .get("screenY")
+        .and_then(|v| v.as_f64())
+        .unwrap_or(0.0)
+        .round() as i32;
+    let scale = payload
+        .get("scale")
+        .and_then(|v| v.as_f64())
+        .unwrap_or(1.0)
+        .clamp(1.0, 4.0);
+    let ghost_size_px = (240.0 * scale).round().clamp(160.0, 960.0) as i32;
+
+    if let Ok(mut guard) = state.pending_dock_menu.lock() {
+        *guard = None;
+    }
+    if let Ok(mut guard) = state.pending_shell_popover.lock() {
+        *guard = None;
+    }
+
+    let win = get_or_create_popover_window(&app)?;
+    let hwnd = hwnd_from_webview(&win)?;
+    let seq = begin_cloaked_popover_transition(&state, hwnd);
+    state
+        .dock_drag_ghost_size_px
+        .store(ghost_size_px, Ordering::Release);
+
+    // SAFETY: Keep reusable popover window 100% click-through and cloaked while pre-positioning at ghost size.
+    unsafe {
+        let _ = ffi::gg_set_window_click_through_rects(hwnd, std::ptr::null(), 0);
+        let res = ffi::gg_position_window(
+            hwnd,
+            screen_x - ghost_size_px / 2,
+            screen_y - ghost_size_px / 2,
+            ghost_size_px,
+            ghost_size_px,
+            1,
+            1,
+        );
+        ffi::check_result(res)?;
+    }
+
+    if let Some(obj) = payload.as_object_mut() {
+        obj.insert("seq".to_string(), serde_json::json!(seq));
+    }
+    if let Ok(mut guard) = state.pending_dock_drag_ghost.lock() {
+        *guard = Some(payload.clone());
+    }
+
+    let _ = app.emit("ggshell://dock-drag-ghost", payload);
+    Ok(seq)
+}
+
+#[tauri::command]
+pub fn get_pending_dock_drag_ghost(
+    state: tauri::State<'_, AppState>,
+) -> Option<serde_json::Value> {
+    state
+        .pending_dock_drag_ghost
+        .lock()
+        .ok()
+        .and_then(|guard| guard.clone())
+}
+
+#[tauri::command]
+pub fn notify_dock_drag_ghost_ready(
+    app: AppHandle,
+    state: tauri::State<'_, AppState>,
+    seq: u64,
+) -> AppResult<()> {
+    if state.popover_reveal_seq.load(Ordering::Acquire) == seq {
+        let _ = app.emit("ggshell://dock-drag-ghost-ready", seq);
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn set_dock_drag_ghost_visible(
+    app: AppHandle,
+    state: tauri::State<'_, AppState>,
+    seq: u64,
+    visible: bool,
+    screen_x: i32,
+    screen_y: i32,
+) -> AppResult<()> {
+    if state.popover_reveal_seq.load(Ordering::Acquire) != seq {
+        return Ok(());
+    }
+    let Some(win) = app.get_webview_window("popover") else {
+        return Ok(());
+    };
+    let hwnd = hwnd_from_webview(&win)?;
+    let size = state
+        .dock_drag_ghost_size_px
+        .load(Ordering::Acquire)
+        .max(160);
+    let app_handle = app.clone();
+    let _ = win.run_on_main_thread(move || {
+        let Some(st) = app_handle.try_state::<AppState>() else {
+            return;
+        };
+        if st.popover_reveal_seq.load(Ordering::Acquire) != seq {
+            return;
+        }
+        st.popover_cloaked.store(!visible, Ordering::Release);
+        // SAFETY: Atomic passthrough + move + cloak/uncloak on UI thread for valid popover HWND.
+        unsafe {
+            if visible {
+                let _ = ffi::gg_set_window_click_through_rects(hwnd, std::ptr::null(), 0);
+                let _ = ffi::gg_position_window(
+                    hwnd,
+                    screen_x - size / 2,
+                    screen_y - size / 2,
+                    size,
+                    size,
+                    1,
+                    1,
+                );
+                let _ = ffi::gg_set_window_cloaked(hwnd, 0);
+            } else {
+                let _ = ffi::gg_set_window_cloaked(hwnd, 1);
+            }
+        }
+    });
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn move_dock_drag_ghost(
+    app: AppHandle,
+    state: tauri::State<'_, AppState>,
+    seq: u64,
+    screen_x: i32,
+    screen_y: i32,
+) -> AppResult<()> {
+    if state.popover_reveal_seq.load(Ordering::Acquire) != seq {
+        return Ok(());
+    }
+    let Some(win) = app.get_webview_window("popover") else {
+        return Ok(());
+    };
+    let hwnd = hwnd_from_webview(&win)?;
+    let size = state
+        .dock_drag_ghost_size_px
+        .load(Ordering::Acquire)
+        .max(160);
+    let app_handle = app.clone();
+    let _ = win.run_on_main_thread(move || {
+        let Some(st) = app_handle.try_state::<AppState>() else {
+            return;
+        };
+        if st.popover_reveal_seq.load(Ordering::Acquire) != seq {
+            return;
+        }
+        // SAFETY: Constant-size HWND move on UI thread; no WM_SIZE / WebView2 surface reallocation.
+        unsafe {
+            let _ = ffi::gg_position_window(
+                hwnd,
+                screen_x - size / 2,
+                screen_y - size / 2,
+                size,
+                size,
+                1,
+                1,
+            );
+        }
+    });
+    Ok(())
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct DockDragGhostUpdateDto {
+    seq: u64,
+    show_remove: bool,
+    remove_pill_below: bool,
+    poof: bool,
+}
+
+#[tauri::command]
+pub fn update_dock_drag_ghost(
+    app: AppHandle,
+    state: tauri::State<'_, AppState>,
+    seq: u64,
+    show_remove: bool,
+    remove_pill_below: bool,
+    poof: bool,
+) -> AppResult<()> {
+    if state.popover_reveal_seq.load(Ordering::Acquire) != seq {
+        return Ok(());
+    }
+    if let Ok(mut guard) = state.pending_dock_drag_ghost.lock() {
+        if let Some(obj) = guard.as_mut().and_then(|v| v.as_object_mut()) {
+            let same_seq = obj.get("seq").and_then(|v| v.as_u64()) == Some(seq);
+            if same_seq {
+                obj.insert("showRemove".to_string(), serde_json::json!(show_remove));
+                obj.insert(
+                    "removePillBelow".to_string(),
+                    serde_json::json!(remove_pill_below),
+                );
+                obj.insert("poof".to_string(), serde_json::json!(poof));
+            }
+        }
+    }
+    let _ = app.emit(
+        "ggshell://dock-drag-ghost-update",
+        DockDragGhostUpdateDto {
+            seq,
+            show_remove,
+            remove_pill_below,
+            poof,
+        },
+    );
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn close_dock_drag_ghost(
+    app: AppHandle,
+    expected_seq: Option<u64>,
+) -> AppResult<()> {
+    if let Some(state) = app.try_state::<AppState>() {
+        if let Some(seq) = expected_seq {
+            if state.popover_reveal_seq.load(Ordering::Acquire) != seq {
+                return Ok(());
+            }
+        }
+        if let Ok(mut guard) = state.pending_dock_drag_ghost.lock() {
+            *guard = None;
+        }
+    }
+    let _ = app.emit("ggshell://dock-drag-ghost-closed", expected_seq);
+    let app_worker = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        if let Some(state) = app_worker.try_state::<AppState>() {
+            if let Some(seq) = expected_seq {
+                if state.popover_reveal_seq.load(Ordering::Acquire) != seq {
+                    return Ok(());
+                }
+            }
+            hide_and_cloak_popover(&app_worker, &state)?;
+        }
+        Ok::<_, AppError>(())
+    })
+    .await
+    .map_err(|e| AppError::Invalid(format!("worker join failed: {e}")))??;
     Ok(())
 }
 

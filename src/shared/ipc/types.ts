@@ -252,6 +252,32 @@ export interface DockContextMenuPayload {
   _revealSeq?: number;
 }
 
+export interface DockDragGhostPayload {
+  seq?: number;
+  slotId: string;
+  kind: "finder" | "app" | "trash";
+  label: string;
+  iconKey?: string;
+  iconDataUrl?: string | null;
+  iconFullBleed: boolean;
+  trashFull?: boolean;
+  sizePx: number;
+  screenX: number;
+  screenY: number;
+  scale: number;
+  theme: "light" | "dark";
+  showRemove: boolean;
+  removePillBelow: boolean;
+  poof?: boolean;
+}
+
+export interface DockDragGhostUpdate {
+  seq: number;
+  showRemove: boolean;
+  removePillBelow: boolean;
+  poof: boolean;
+}
+
 export interface DockMenuActionEvent {
   slotId: string;
   action:
@@ -538,6 +564,32 @@ export interface ShellPopoverPayload {
   _revealSeq?: number;
 }
 
+export interface DockDragGhostPayload {
+  seq?: number;
+  slotId: string;
+  kind: "finder" | "app" | "trash";
+  label: string;
+  iconKey?: string;
+  iconDataUrl?: string | null;
+  iconFullBleed: boolean;
+  trashFull?: boolean;
+  sizePx: number;
+  screenX: number;
+  screenY: number;
+  scale: number;
+  theme: "light" | "dark";
+  showRemove: boolean;
+  removePillBelow: boolean;
+  poof?: boolean;
+}
+
+export interface DockDragGhostUpdate {
+  seq: number;
+  showRemove: boolean;
+  removePillBelow: boolean;
+  poof: boolean;
+}
+
 export interface PowerDialogPayload {
   kind: PowerDialogKind;
   username: string;
@@ -594,6 +646,27 @@ export interface NativeBridge {
   dispatchDockMenuAction(action: DockMenuActionEvent): Promise<void>;
   onDockContextMenuPayload(cb: (payload: DockContextMenuPayload) => void): Promise<() => void>;
   onDockMenuAction(cb: (action: DockMenuActionEvent) => void): Promise<() => void>;
+  openDockDragGhost(payload: DockDragGhostPayload): Promise<number>;
+  getPendingDockDragGhost(): Promise<DockDragGhostPayload | null>;
+  notifyDockDragGhostReady(seq: number): Promise<void>;
+  setDockDragGhostVisible(
+    seq: number,
+    visible: boolean,
+    screenX: number,
+    screenY: number
+  ): Promise<void>;
+  moveDockDragGhost(seq: number, screenX: number, screenY: number): Promise<void>;
+  updateDockDragGhost(
+    seq: number,
+    showRemove: boolean,
+    removePillBelow: boolean,
+    poof: boolean
+  ): Promise<void>;
+  closeDockDragGhost(expectedSeq?: number): Promise<void>;
+  onDockDragGhostPayload(cb: (payload: DockDragGhostPayload) => void): Promise<() => void>;
+  onDockDragGhostUpdate(cb: (update: DockDragGhostUpdate) => void): Promise<() => void>;
+  onDockDragGhostReady(cb: (seq: number) => void): Promise<() => void>;
+  onDockDragGhostClosed(cb: (seq: number | null) => void): Promise<() => void>;
   getRecycleBinState(): Promise<RecycleBinState>;
   emptyRecycleBin(): Promise<RecycleBinState>;
   onRecycleBinChanged(cb: (state: RecycleBinState) => void): Promise<() => void>;

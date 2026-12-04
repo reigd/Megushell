@@ -11,6 +11,9 @@ import type {
   DockPinRecord,
   DockPosition,
   DockRecentRecord,
+  DockSettingsState,
+  DockWindowBounds,
+  MonitorSnapshot,
   RegionRect,
   TrackedWindow,
 } from "../shared/ipc/types";
@@ -393,6 +396,49 @@ export function decideDockClickAction(item: DockSlotItem): DockClickAction {
   return firstMin ? { type: "activate", hwnd: firstMin.hwnd } : { type: "launch" };
 }
 
+export function computeDockOverlayWindowBounds(params: {
+  monitor: Pick<MonitorSnapshot, "left" | "top" | "right" | "bottom" | "dpiX">;
+  settings: Pick<
+    DockSettingsState,
+    "iconSize" | "magnificationEnabled" | "magnifiedSize" | "position"
+  >;
+}): DockWindowBounds {
+  const { monitor, settings } = params;
+  const scale = Math.max(1, (monitor.dpiX || 96) / 96);
+  const thickLogical = settings.iconSize + 24;
+  const peakLogical = settings.magnificationEnabled
+    ? Math.max(settings.iconSize, settings.magnifiedSize)
+    : settings.iconSize;
+  const archLiftLogical = settings.magnificationEnabled
+    ? computeDockMagnificationArchLift(peakLogical, settings.iconSize)
+    : 0;
+  const magHeadroomLogical = peakLogical + archLiftLogical + 80;
+  const totalDepthPx = Math.round((thickLogical + magHeadroomLogical) * scale);
+
+  if (settings.position === "bottom") {
+    return {
+      left: monitor.left,
+      top: Math.max(monitor.top, monitor.bottom - totalDepthPx),
+      width: monitor.right - monitor.left,
+      height: totalDepthPx,
+    };
+  }
+  if (settings.position === "left") {
+    return {
+      left: monitor.left,
+      top: monitor.top,
+      width: totalDepthPx,
+      height: monitor.bottom - monitor.top,
+    };
+  }
+  return {
+    left: Math.max(monitor.left, monitor.right - totalDepthPx),
+    top: monitor.top,
+    width: totalDepthPx,
+    height: monitor.bottom - monitor.top,
+  };
+}
+
 export function isDragClearOfDock(
   pointerX: number,
   pointerY: number,
@@ -402,12 +448,15 @@ export function isDragClearOfDock(
 ): boolean {
   const threshold = Math.max(44, Math.round(iconSize * 0.78));
   if (position === "bottom") {
-    return capsuleRect.top - pointerY >= threshold;
+    const mainOut = Math.max(capsuleRect.left - pointerX, pointerX - capsuleRect.right, 0);
+    return capsuleRect.top - pointerY >= threshold || mainOut >= threshold;
   }
   if (position === "left") {
-    return pointerX - capsuleRect.right >= threshold;
+    const mainOut = Math.max(capsuleRect.top - pointerY, pointerY - capsuleRect.bottom, 0);
+    return pointerX - capsuleRect.right >= threshold || mainOut >= threshold;
   }
-  return capsuleRect.left - pointerX >= threshold;
+  const mainOut = Math.max(capsuleRect.top - pointerY, pointerY - capsuleRect.bottom, 0);
+  return capsuleRect.left - pointerX >= threshold || mainOut >= threshold;
 }
 
 export function reorderPinnedList(
@@ -519,6 +568,7 @@ export function computeDragTargetPinnedIndex(params: {
 export function computeDragVisualCrossOffset(params: {
   rawCrossLiftPx: number;
   removeThresholdPx: number;
+  mainOutOfCapsulePx?: number;
   railDeadzonePx?: number;
   railDamping?: number;
   railLiftPx?: number;
@@ -526,18 +576,20 @@ export function computeDragVisualCrossOffset(params: {
   const {
     rawCrossLiftPx,
     removeThresholdPx,
+    mainOutOfCapsulePx = 0,
     railDeadzonePx = 18,
     railDamping = 0.14,
     railLiftPx = 3,
   } = params;
 
+  const detachDrive = Math.max(rawCrossLiftPx, mainOutOfCapsulePx);
   const dampedRail = railLiftPx + Math.max(-4, Math.min(4, rawCrossLiftPx * railDamping));
-  if (rawCrossLiftPx <= railDeadzonePx) {
+  if (detachDrive <= railDeadzonePx) {
     return { visualCrossLiftPx: dampedRail, liftProgress: 0 };
   }
 
   const rampSpan = Math.max(12, removeThresholdPx - railDeadzonePx);
-  const t = Math.max(0, Math.min(1, (rawCrossLiftPx - railDeadzonePx) / rampSpan));
+  const t = Math.max(0, Math.min(1, (detachDrive - railDeadzonePx) / rampSpan));
   const smooth = t * t * (3 - 2 * t);
   const visualCrossLiftPx = dampedRail + (rawCrossLiftPx - dampedRail) * smooth;
   return { visualCrossLiftPx, liftProgress: smooth };
