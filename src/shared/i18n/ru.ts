@@ -186,6 +186,12 @@ export const RU_MESSAGES: Record<MessageKey, string> = {
     "Выкл. (Apple) — значки трея отображаются прямо в строке меню; вкл. (GGShell) — значки собираются в компактный трей.",
   "settings.customization.menubarTrayDrawer.appleTitle": "Стиль Apple (значки прямо в строке меню)",
   "settings.customization.menubarTrayDrawer.ggshellTitle": "Стиль GGShell (компактный выпадающий трей)",
+  "settings.customization.section.settingsWindow": "Окно настроек",
+  "settings.customization.settingsTheme.title": "Красно-чёрная тема настроек",
+  "settings.customization.settingsTheme.desc":
+    "Выкл. (Apple) — классический дизайн системных настроек; вкл. (GGShell) — фирменное оформление с красным на чёрном.",
+  "settings.customization.settingsTheme.appleTitle": "Стиль Apple (классический дизайн настроек)",
+  "settings.customization.settingsTheme.ggshellTitle": "Стиль GGShell (красно-чёрная тема настроек)",
 
   "settings.tray.section.general": "Системный трей",
   "settings.tray.section.icons": "Значки трея",
@@ -458,7 +464,7 @@ export const RU_MESSAGES: Record<MessageKey, string> = {
   "spotlight.sys.tray.title": "Настройки трея",
   "spotlight.sys.tray.sub": "Скрытие и отображение отдельных значков системного трея Windows",
   "spotlight.sys.customization.title": "Кастомизация",
-  "spotlight.sys.customization.sub": "Фон верхней панели и стиль логотипа",
+  "spotlight.sys.customization.sub": "Стиль верхней панели, логотипа и тема окна настроек",
   "spotlight.sys.language.title": "Настройки языка",
   "spotlight.sys.language.sub": "Язык интерфейса (английский, украинский, русский)",
   "spotlight.sys.winSettings.title": "Параметры Windows",

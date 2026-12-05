@@ -1463,6 +1463,9 @@ const SHELL_AUTOSTART_VALUE_NAME: &str = "GGShell";
 
 #[tauri::command]
 pub fn get_shell_autostart() -> AppResult<bool> {
+    if matches!(ffi::get_scheduled_autostart(SHELL_AUTOSTART_VALUE_NAME), Ok(true)) {
+        return Ok(true);
+    }
     let c_name = ffi::to_cstring(SHELL_AUTOSTART_VALUE_NAME)?;
     let mut enabled: u8 = 0;
     // SAFETY: Valid pointers for duration of call.
@@ -1474,28 +1477,88 @@ pub fn get_shell_autostart() -> AppResult<bool> {
 #[tauri::command]
 pub fn set_shell_autostart(enabled: bool) -> AppResult<bool> {
     let c_name = ffi::to_cstring(SHELL_AUTOSTART_VALUE_NAME)?;
-    let exe_str = if enabled {
-        let exe = std::env::current_exe()?;
-        let raw = exe.to_string_lossy();
-        let s = raw.strip_prefix(r"\\?\").unwrap_or(&raw).to_string();
-        validate_login_arg("current_exe", &s, 1024)?;
-        s
-    } else {
-        String::new()
+    if !enabled {
+        let c_empty = ffi::to_cstring("")?;
+        // SAFETY: Valid null-terminated strings for duration of call.
+        let run_res = unsafe {
+            ffi::gg_set_shell_autostart(
+                c_name.as_ptr(),
+                c_empty.as_ptr(),
+                c_empty.as_ptr(),
+                0,
+            )
+        };
+        ffi::check_result(run_res)?;
+
+        if matches!(ffi::get_scheduled_autostart(SHELL_AUTOSTART_VALUE_NAME), Ok(true)) {
+            match ffi::set_scheduled_autostart(SHELL_AUTOSTART_VALUE_NAME, "", "", "", false) {
+                Ok(()) => {}
+                Err(AppError::Native { code: 5, .. }) => {
+                    let _ = ffi::run_elevated_self("--uninstall-autostart");
+                }
+                Err(err) => return Err(err),
+            }
+            if matches!(ffi::get_scheduled_autostart(SHELL_AUTOSTART_VALUE_NAME), Ok(true)) {
+                return Err(AppError::Invalid(
+                    "Administrator approval is required to remove the GGShell scheduled startup task.".into(),
+                ));
+            }
+        }
+        return Ok(false);
+    }
+
+    let exe = std::env::current_exe()?;
+    let raw = exe.to_string_lossy();
+    let exe_str = raw.strip_prefix(r"\\?\").unwrap_or(&raw).to_string();
+    validate_login_arg("current_exe", &exe_str, 1024)?;
+
+    let user_sid = ffi::get_current_user_sid().unwrap_or_default();
+    let _ = ffi::enable_arso_restart_apps(&user_sid);
+
+    let scheduled_ok = match ffi::set_scheduled_autostart(
+        SHELL_AUTOSTART_VALUE_NAME,
+        &user_sid,
+        &exe_str,
+        "--desktop",
+        true,
+    ) {
+        Ok(()) => true,
+        Err(AppError::Native { code: 5, .. }) => {
+            let elevated_args = if user_sid.is_empty() {
+                format!("--install-autostart --autostart-exe \"{exe_str}\"")
+            } else {
+                format!(
+                    "--install-autostart --autostart-exe \"{exe_str}\" --autostart-user-sid \"{user_sid}\""
+                )
+            };
+            matches!(ffi::run_elevated_self(&elevated_args), Ok(0))
+                && matches!(ffi::get_scheduled_autostart(SHELL_AUTOSTART_VALUE_NAME), Ok(true))
+        }
+        Err(_) => false,
     };
+
+    if scheduled_ok {
+        let c_empty = ffi::to_cstring("")?;
+        // SAFETY: Remove legacy HKCU Run entry once Task Scheduler task is registered.
+        unsafe {
+            let _ = ffi::gg_set_shell_autostart(
+                c_name.as_ptr(),
+                c_empty.as_ptr(),
+                c_empty.as_ptr(),
+                0,
+            );
+        }
+        return Ok(true);
+    }
+
     let c_exe = ffi::to_cstring(&exe_str)?;
     let c_args = ffi::to_cstring("--desktop")?;
-    // SAFETY: Valid null-terminated strings for duration of call.
+    // SAFETY: Fallback to HKCU Run if UAC elevation for Task Scheduler was declined.
     let res = unsafe {
-        ffi::gg_set_shell_autostart(
-            c_name.as_ptr(),
-            c_exe.as_ptr(),
-            c_args.as_ptr(),
-            u8::from(enabled),
-        )
+        ffi::gg_set_shell_autostart(c_name.as_ptr(), c_exe.as_ptr(), c_args.as_ptr(), 1)
     };
     ffi::check_result(res)?;
-    Ok(enabled)
+    Ok(true)
 }
 
 #[tauri::command]
@@ -1622,7 +1685,7 @@ pub fn ensure_dock_overlay_window_internal(
             .focused(false)
             .focusable(false)
             .shadow(false)
-            .visible(true)
+            .visible(false)
             .build()?;
 
             let hwnd = hwnd_from_webview(&built)?;
@@ -1829,13 +1892,92 @@ fn should_reveal_popover_for_seq(state: &AppState, seq: u64) -> bool {
     state.popover_cloaked.swap(false, Ordering::AcqRel)
 }
 
+const POPOVER_REVEAL_FALLBACK_MS: u64 = 1800;
+
 pub(crate) fn spawn_popover_reveal_fallback(app: AppHandle, seq: u64) {
     drop(tauri::async_runtime::spawn_blocking(move || {
-        std::thread::sleep(std::time::Duration::from_millis(650));
+        std::thread::sleep(std::time::Duration::from_millis(POPOVER_REVEAL_FALLBACK_MS));
         if let Some(st) = app.try_state::<AppState>() {
             let _ = try_reveal_popover_for_seq(&app, &st, seq, None);
         }
     }));
+}
+
+pub(crate) fn should_finish_popover_prewarm(state: &AppState) -> bool {
+    if state.popover_reveal_seq.load(Ordering::Acquire) != 0 {
+        return false;
+    }
+    let Ok(shell_guard) = state.pending_shell_popover.lock() else {
+        return false;
+    };
+    if shell_guard.is_some() {
+        return false;
+    }
+    let Ok(dock_guard) = state.pending_dock_menu.lock() else {
+        return false;
+    };
+    if dock_guard.is_some() {
+        return false;
+    }
+    let Ok(ghost_guard) = state.pending_dock_drag_ghost.lock() else {
+        return false;
+    };
+    ghost_guard.is_none()
+}
+
+fn hide_prewarmed_popover_if_idle(app: &AppHandle) {
+    let Some(state) = app.try_state::<AppState>() else {
+        return;
+    };
+    if !should_finish_popover_prewarm(&state) {
+        return;
+    }
+    if let Some(win) = app.get_webview_window("popover") {
+        if let Ok(hwnd) = hwnd_from_webview(&win) {
+            // SAFETY: Keeps prewarmed popover cloaked and parked 1x1 hidden until first menu open.
+            unsafe {
+                let _ = ffi::gg_set_window_cloaked(hwnd, 1);
+                let _ = ffi::gg_position_window(hwnd, 0, 0, 1, 1, 0, 0);
+            }
+        }
+    }
+}
+
+pub(crate) fn prewarm_popover_window(app: &AppHandle) -> AppResult<()> {
+    if app.get_webview_window("popover").is_some() {
+        return Ok(());
+    }
+    let win = get_or_create_popover_window(app)?;
+    let hwnd = hwnd_from_webview(&win)?;
+    let Some(state) = app.try_state::<AppState>() else {
+        return Ok(());
+    };
+    if !should_finish_popover_prewarm(&state) {
+        return Ok(());
+    }
+    // SAFETY: Shows a cloaked, click-through, non-activating 16x16 surface so WebView2 loads and warms
+    // its DirectWrite/Skia text pipeline without flashing a visible window or stealing clicks.
+    unsafe {
+        let _ = ffi::gg_set_window_cloaked(hwnd, 1);
+        let _ = ffi::gg_set_window_click_through_rects(hwnd, std::ptr::null(), 0);
+        let _ = ffi::gg_position_window(hwnd, 0, 0, 16, 16, 1, 0);
+    }
+    let app_safety = app.clone();
+    drop(tauri::async_runtime::spawn_blocking(move || {
+        std::thread::sleep(std::time::Duration::from_millis(3000));
+        hide_prewarmed_popover_if_idle(&app_safety);
+    }));
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn finish_popover_prewarm(app: AppHandle) -> AppResult<()> {
+    tauri::async_runtime::spawn_blocking(move || {
+        hide_prewarmed_popover_if_idle(&app);
+    })
+    .await
+    .map_err(|e| AppError::Invalid(format!("worker join failed: {e}")))?;
+    Ok(())
 }
 
 pub(crate) fn hide_and_cloak_popover(app: &AppHandle, state: &AppState) -> AppResult<()> {
@@ -1896,9 +2038,13 @@ pub(crate) fn get_or_create_popover_window(app: &AppHandle) -> AppResult<Webview
             .build()?;
 
             let hwnd = hwnd_from_webview(&built)?;
-            // SAFETY: Non-activating popover never steals focus from active Win32 app.
+            // SAFETY: Non-activating popover never steals focus from active Win32 app; keep cloaked and click-through on creation.
             let res = unsafe { ffi::gg_make_window_non_activating(hwnd, 1) };
             ffi::check_result(res)?;
+            unsafe {
+                let _ = ffi::gg_set_window_cloaked(hwnd, 1);
+                let _ = ffi::gg_set_window_click_through_rects(hwnd, std::ptr::null(), 0);
+            }
             Ok(built)
         }
     }
@@ -2808,6 +2954,42 @@ mod tests {
         assert!(should_reveal_popover_for_seq(&state, seq2));
         assert!(!state.popover_cloaked.load(Ordering::Acquire));
         assert!(!should_reveal_popover_for_seq(&state, seq2));
+    }
+
+    #[test]
+    fn popover_prewarm_finish_guard_blocks_once_popover_opens() {
+        let dir = std::env::temp_dir();
+        let state = AppState::new(dir.clone(), dir);
+
+        assert!(should_finish_popover_prewarm(&state));
+
+        if let Ok(mut guard) = state.pending_shell_popover.lock() {
+            *guard = Some(serde_json::json!({ "kind": "menubar-menu" }));
+        }
+        assert!(!should_finish_popover_prewarm(&state));
+        if let Ok(mut guard) = state.pending_shell_popover.lock() {
+            *guard = None;
+        }
+        assert!(should_finish_popover_prewarm(&state));
+
+        if let Ok(mut guard) = state.pending_dock_menu.lock() {
+            *guard = Some(serde_json::json!({ "slotId": "finder" }));
+        }
+        assert!(!should_finish_popover_prewarm(&state));
+        if let Ok(mut guard) = state.pending_dock_menu.lock() {
+            *guard = None;
+        }
+
+        if let Ok(mut guard) = state.pending_dock_drag_ghost.lock() {
+            *guard = Some(serde_json::json!({ "seq": 1 }));
+        }
+        assert!(!should_finish_popover_prewarm(&state));
+        if let Ok(mut guard) = state.pending_dock_drag_ghost.lock() {
+            *guard = None;
+        }
+
+        state.popover_reveal_seq.store(1, Ordering::Release);
+        assert!(!should_finish_popover_prewarm(&state));
     }
 
     #[test]

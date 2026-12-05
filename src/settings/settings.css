@@ -794,3 +794,268 @@
   transition-duration: var(--gg-theme-duration);
   transition-timing-function: var(--gg-theme-ease);
 }
+
+/* GGShell Signature Red-on-Black Settings Theme */
+.gg-settings-window.gg-settings-red-black,
+.gg-theme-dark .gg-settings-window.gg-settings-red-black {
+  color-scheme: dark;
+  --gg-accent: #e5243b;
+  --gg-text-primary: #f7f2f3;
+  --gg-text-secondary: #b8a4a8;
+  --gg-text-disabled: rgba(184, 164, 168, 0.52);
+  --gg-separator: rgba(229, 36, 59, 0.18);
+  --gg-hover-pill: rgba(229, 36, 59, 0.14);
+  color: #f7f2f3;
+  background: #08080a;
+  border-color: rgba(229, 36, 59, 0.34);
+  box-shadow:
+    0 26px 64px rgba(0, 0, 0, 0.82),
+    0 0 0 1px rgba(229, 36, 59, 0.14);
+}
+
+.gg-settings-window.gg-settings-red-black :focus-visible {
+  outline-color: #ff4757;
+}
+
+.gg-settings-window.gg-settings-red-black .gg-set-sidebar,
+.gg-theme-dark .gg-settings-window.gg-settings-red-black .gg-set-sidebar {
+  background: linear-gradient(
+    180deg,
+    rgba(220, 38, 38, 0.08) 0%,
+    rgba(13, 13, 16, 0.98) 28%,
+    #0b0b0e 100%
+  );
+  border-right-color: rgba(229, 36, 59, 0.18);
+}
+
+.gg-settings-window.gg-settings-red-black .gg-set-brand-card {
+  border-bottom-color: rgba(229, 36, 59, 0.16);
+}
+
+.gg-settings-window.gg-settings-red-black .gg-set-brand-avatar {
+  background: linear-gradient(145deg, #ff3b4e, #a81224);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 190, 195, 0.35),
+    0 3px 10px rgba(229, 36, 59, 0.42);
+}
+
+.gg-settings-window.gg-settings-red-black .gg-set-nav-item:hover,
+.gg-theme-dark .gg-settings-window.gg-settings-red-black .gg-set-nav-item:hover {
+  background: rgba(229, 36, 59, 0.1);
+}
+
+.gg-settings-window.gg-settings-red-black .gg-set-nav-item.is-active,
+.gg-theme-dark .gg-settings-window.gg-settings-red-black .gg-set-nav-item.is-active {
+  background: rgba(229, 36, 59, 0.2);
+  color: #ff707c;
+  box-shadow:
+    inset 2px 0 0 #ff3b4e,
+    inset 0 0 0 1px rgba(229, 36, 59, 0.28);
+}
+
+.gg-settings-window.gg-settings-red-black .gg-set-squircle {
+  background: rgba(229, 36, 59, 0.16);
+  color: #ff5c6a;
+  border: 1px solid rgba(229, 36, 59, 0.28);
+  box-shadow: inset 0 1px 0 rgba(255, 110, 125, 0.18);
+}
+
+.gg-settings-window.gg-settings-red-black .gg-set-nav-item.is-active .gg-set-squircle {
+  background: linear-gradient(145deg, #ff3b4e, #b91c1c);
+  color: #ffffff;
+  border-color: rgba(255, 130, 140, 0.45);
+  box-shadow: 0 2px 8px rgba(229, 36, 59, 0.42);
+}
+
+.gg-settings-window.gg-settings-red-black .gg-set-header {
+  background: rgba(11, 11, 14, 0.92);
+  border-bottom-color: rgba(229, 36, 59, 0.16);
+}
+
+.gg-settings-window.gg-settings-red-black .gg-set-header h1 {
+  color: #fff5f6;
+}
+
+.gg-settings-window.gg-settings-red-black .gg-set-scroll {
+  scrollbar-color: rgba(229, 36, 59, 0.42) #0b0b0e;
+}
+
+.gg-settings-window.gg-settings-red-black .gg-set-scroll::-webkit-scrollbar {
+  width: 8px;
+}
+
+.gg-settings-window.gg-settings-red-black .gg-set-scroll::-webkit-scrollbar-track {
+  background: #0b0b0e;
+}
+
+.gg-settings-window.gg-settings-red-black .gg-set-scroll::-webkit-scrollbar-thumb {
+  background: rgba(229, 36, 59, 0.36);
+  border-radius: 999px;
+  border: 2px solid #0b0b0e;
+}
+
+.gg-settings-window.gg-settings-red-black .gg-set-scroll::-webkit-scrollbar-thumb:hover {
+  background: rgba(255, 71, 87, 0.58);
+}
+
+.gg-settings-window.gg-settings-red-black .gg-set-section-label {
+  color: #ff5c6a;
+}
+
+.gg-settings-window.gg-settings-red-black .gg-set-group,
+.gg-theme-dark .gg-settings-window.gg-settings-red-black .gg-set-group {
+  background: #121216;
+  border-color: rgba(229, 36, 59, 0.22);
+  box-shadow:
+    0 2px 10px rgba(0, 0, 0, 0.45),
+    inset 0 1px 0 rgba(255, 72, 88, 0.06);
+}
+
+.gg-settings-window.gg-settings-red-black .gg-set-row + .gg-set-row,
+.gg-settings-window.gg-settings-red-black .gg-set-row-col + .gg-set-row,
+.gg-settings-window.gg-settings-red-black .gg-set-row + .gg-set-row-col,
+.gg-settings-window.gg-settings-red-black .gg-lang-row + .gg-lang-row {
+  border-top-color: rgba(229, 36, 59, 0.14);
+}
+
+.gg-settings-window.gg-settings-red-black .gg-pill-switch {
+  background: rgba(255, 255, 255, 0.14);
+  box-shadow: inset 0 0 0 1px rgba(229, 36, 59, 0.26);
+}
+
+.gg-settings-window.gg-settings-red-black .gg-pill-switch.is-on {
+  background: linear-gradient(135deg, #ff3b4e, #c8192e);
+  box-shadow: 0 0 10px rgba(229, 36, 59, 0.36);
+}
+
+.gg-settings-window.gg-settings-red-black .gg-apple-range {
+  accent-color: #e5243b;
+}
+
+.gg-settings-window.gg-settings-red-black .gg-segmented {
+  background: #0b0b0f;
+  box-shadow: inset 0 0 0 1px rgba(229, 36, 59, 0.22);
+}
+
+.gg-settings-window.gg-settings-red-black .gg-seg-btn.is-active,
+.gg-theme-dark .gg-settings-window.gg-settings-red-black .gg-seg-btn.is-active {
+  background: #c8192e;
+  color: #ffffff;
+  box-shadow: 0 1px 4px rgba(200, 25, 46, 0.4);
+}
+
+.gg-settings-window.gg-settings-red-black .gg-set-select,
+.gg-theme-dark .gg-settings-window.gg-settings-red-black .gg-set-select {
+  background: #17171d;
+  border-color: rgba(229, 36, 59, 0.3);
+  color: #f7f2f3;
+}
+
+.gg-settings-window.gg-settings-red-black .gg-set-select option {
+  background: #141419;
+  color: #f7f2f3;
+}
+
+.gg-settings-window.gg-settings-red-black .gg-mac-btn,
+.gg-theme-dark .gg-settings-window.gg-settings-red-black .gg-mac-btn {
+  background: rgba(229, 36, 59, 0.14);
+  border-color: rgba(229, 36, 59, 0.34);
+  color: #ffd8dc;
+}
+
+.gg-settings-window.gg-settings-red-black .gg-mac-btn:hover:not(:disabled) {
+  background: rgba(229, 36, 59, 0.24);
+  border-color: rgba(255, 71, 87, 0.55);
+}
+
+.gg-settings-window.gg-settings-red-black .gg-mac-btn.is-primary {
+  background: #c8192e;
+  border-color: #ff4757;
+  color: #ffffff;
+}
+
+.gg-settings-window.gg-settings-red-black .gg-wall-chip {
+  border-color: rgba(229, 36, 59, 0.28);
+  color: #e8dce0;
+}
+
+.gg-settings-window.gg-settings-red-black .gg-wall-chip:hover {
+  background: rgba(229, 36, 59, 0.14);
+}
+
+.gg-settings-window.gg-settings-red-black .gg-wall-chip.is-active {
+  background: #c8192e;
+  border-color: #ff4757;
+  color: #ffffff;
+}
+
+.gg-settings-window.gg-settings-red-black .gg-theme-card.is-selected,
+.gg-theme-dark .gg-settings-window.gg-settings-red-black .gg-theme-card.is-selected {
+  color: #ff707c;
+}
+
+.gg-settings-window.gg-settings-red-black .gg-theme-card.is-selected .gg-theme-thumb,
+.gg-theme-dark .gg-settings-window.gg-settings-red-black .gg-theme-card.is-selected .gg-theme-thumb {
+  border-color: #ff4757;
+  box-shadow: 0 0 0 2px rgba(229, 36, 59, 0.34);
+}
+
+.gg-settings-window.gg-settings-red-black .gg-live-preview-stage {
+  border-color: rgba(229, 36, 59, 0.28);
+  --gg-accent: #0060df;
+}
+
+.gg-settings-window.gg-settings-red-black .gg-lang-row:hover,
+.gg-theme-dark .gg-settings-window.gg-settings-red-black .gg-lang-row:hover {
+  background: rgba(229, 36, 59, 0.08);
+}
+
+.gg-settings-window.gg-settings-red-black .gg-lang-row.is-selected,
+.gg-theme-dark .gg-settings-window.gg-settings-red-black .gg-lang-row.is-selected {
+  background: rgba(229, 36, 59, 0.15);
+}
+
+.gg-settings-window.gg-settings-red-black .gg-lang-code-badge {
+  background: rgba(229, 36, 59, 0.16);
+  color: #ff8c96;
+}
+
+.gg-settings-window.gg-settings-red-black .gg-lang-row.is-selected .gg-lang-code-badge {
+  background: #c8192e;
+  color: #ffffff;
+}
+
+.gg-settings-window.gg-settings-red-black .gg-lang-default-pill {
+  background: rgba(229, 36, 59, 0.16);
+  color: #ff8c96;
+}
+
+.gg-settings-window.gg-settings-red-black .gg-lang-check,
+.gg-theme-dark .gg-settings-window.gg-settings-red-black .gg-lang-check {
+  color: #ff4757;
+}
+
+.gg-settings-window.gg-settings-red-black .gg-lang-preview-item,
+.gg-theme-dark .gg-settings-window.gg-settings-red-black .gg-lang-preview-item {
+  background: #18181f;
+  border: 1px solid rgba(229, 36, 59, 0.16);
+}
+
+.gg-settings-window.gg-settings-red-black .gg-tray-set-notice,
+.gg-theme-dark .gg-settings-window.gg-settings-red-black .gg-tray-set-notice {
+  background: rgba(229, 36, 59, 0.1);
+  border-color: rgba(229, 36, 59, 0.28);
+  color: #e2cfd3;
+}
+
+.gg-settings-window.gg-settings-red-black .gg-tray-set-icon-box,
+.gg-theme-dark .gg-settings-window.gg-settings-red-black .gg-tray-set-icon-box {
+  background: #1b1b22;
+  border-color: rgba(229, 36, 59, 0.2);
+}
+
+.gg-settings-window.gg-settings-red-black .gg-status-pill.is-muted {
+  background: rgba(229, 36, 59, 0.14);
+  color: #ff8c96;
+  border: 1px solid rgba(229, 36, 59, 0.24);
+}

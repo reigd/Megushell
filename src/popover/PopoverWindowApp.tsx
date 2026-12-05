@@ -169,6 +169,12 @@ function computePopoverCloseAnimSpec(
   });
 }
 
+function applyPayloadSettingsSnapshot(payload: ShellPopoverPayload) {
+  if (payload.settingsSnapshot) {
+    useAppearanceStore.getState().applyShellSettings(payload.settingsSnapshot);
+  }
+}
+
 export function PopoverWindowApp() {
   const bridge = useMemo(() => getNativeBridge(), []);
   const { t } = useI18n();
@@ -182,6 +188,7 @@ export function PopoverWindowApp() {
   const [liveTrayIcons, setLiveTrayIcons] = useState<TrayIconEntry[]>([]);
   const [revealedSeq, setRevealedSeq] = useState<number | null>(null);
   const [isClosing, setIsClosing] = useState(false);
+  const [prewarmDone, setPrewarmDone] = useState(false);
 
   const openedAtRef = useRef<number>(0);
   const statusPopoverWrapRef = useRef<HTMLDivElement | null>(null);
@@ -193,6 +200,9 @@ export function PopoverWindowApp() {
   const isClosingRef = useRef<boolean>(false);
   const closingSeqRef = useRef<number | null>(null);
   const closeTimerRef = useRef<number | null>(null);
+  const syncFromSystemPromiseRef = useRef<Promise<void> | null>(null);
+  const reduceMotionRef = useRef<boolean>(store.reduceMotion);
+  reduceMotionRef.current = store.reduceMotion;
   const shellPayloadRef = useRef<ShellPopoverPayload | null>(null);
   shellPayloadRef.current = shellPayload;
   const dockPayloadRef = useRef<DockContextMenuPayload | null>(null);
@@ -284,6 +294,8 @@ export function PopoverWindowApp() {
     },
     [bridge, effectiveTheme, pushClickThroughRects, store.liquidGlass, store.reduceTransparency]
   );
+  const syncPopoverBlurAndRectsRef = useRef(syncPopoverBlurAndRects);
+  syncPopoverBlurAndRectsRef.current = syncPopoverBlurAndRects;
 
   const handleCcFloatingRects = useCallback(
     (rects: FloatingGlassTileRect[]) => {
@@ -356,7 +368,7 @@ export function PopoverWindowApp() {
 
   useEffect(() => {
     document.body.className = "mode-overlay";
-    void store.syncFromSystem();
+    syncFromSystemPromiseRef.current = useAppearanceStore.getState().syncFromSystem().catch(() => {});
 
     let alive = true;
     let unlistenDockPayload: (() => void) | null = null;
@@ -397,6 +409,7 @@ export function PopoverWindowApp() {
         clearDragGhostPoofTimer();
         setDragGhostPayload(null);
         resetClosingState();
+        setPrewarmDone(true);
         openedAtRef.current = performance.now();
         lastRectSigRef.current = "__unset__";
         lastBlurRectsSigRef.current = "";
@@ -415,6 +428,8 @@ export function PopoverWindowApp() {
         clearDragGhostPoofTimer();
         setDragGhostPayload(null);
         resetClosingState();
+        applyPayloadSettingsSnapshot(next);
+        setPrewarmDone(true);
         openedAtRef.current = performance.now();
         lastRectSigRef.current = "__unset__";
         lastBlurRectsSigRef.current = "";
@@ -460,6 +475,7 @@ export function PopoverWindowApp() {
         if (!alive) return;
         clearDragGhostPoofTimer();
         resetClosingState();
+        setPrewarmDone(true);
         lastRectSigRef.current = "__unset__";
         lastBlurRectsSigRef.current = "";
         ccCssRectsRef.current = [];
@@ -547,7 +563,13 @@ export function PopoverWindowApp() {
       .getPendingDockMenuPayload()
       .then((pending) => {
         if (alive && pending) {
+          setPrewarmDone(true);
           openedAtRef.current = performance.now();
+          if (dockPayloadRef.current === null) {
+            lastRectSigRef.current = "__unset__";
+            lastBlurRectsSigRef.current = "";
+            ccCssRectsRef.current = [];
+          }
           setDockPayload((cur) => cur ?? pending);
         }
       })
@@ -557,7 +579,14 @@ export function PopoverWindowApp() {
       .getPendingShellPopover()
       .then((pending) => {
         if (alive && pending) {
+          applyPayloadSettingsSnapshot(pending);
+          setPrewarmDone(true);
           openedAtRef.current = performance.now();
+          if (shellPayloadRef.current === null) {
+            lastRectSigRef.current = "__unset__";
+            lastBlurRectsSigRef.current = "";
+            ccCssRectsRef.current = [];
+          }
           setShellPayload((cur) => cur ?? pending);
           setAltHeld(Boolean(pending.altHeld));
           if (pending.statusSnapshot) setLiveStatus(pending.statusSnapshot);
@@ -569,6 +598,12 @@ export function PopoverWindowApp() {
       .getPendingDockDragGhost()
       .then((pending) => {
         if (alive && pending) {
+          setPrewarmDone(true);
+          if (dragGhostPayloadRef.current === null) {
+            lastRectSigRef.current = "__unset__";
+            lastBlurRectsSigRef.current = "";
+            ccCssRectsRef.current = [];
+          }
           setDragGhostPayload((cur) => cur ?? pending);
         }
       })
@@ -689,18 +724,18 @@ export function PopoverWindowApp() {
     };
     const trySyncThenArm = () => {
       if (!alive || isClosingRef.current || activeRevealSeqRef.current !== activeRevealSeq) return;
-      const active = Boolean(dockPayload) || isFloatingGlassPopover(shellPayload?.kind);
+      const curDock = dockPayloadRef.current;
+      const curShell = shellPayloadRef.current;
+      const active = Boolean(curDock) || isFloatingGlassPopover(curShell?.kind);
       if (active && ccCssRectsRef.current.length === 0 && layoutWaitCount < 2) {
         layoutWaitCount += 1;
         rafId = window.requestAnimationFrame(trySyncThenArm);
         return;
       }
       if (active && ccCssRectsRef.current.length > 0) {
-        void syncPopoverBlurAndRects(
-          ccCssRectsRef.current,
-          dockPayload?._hostRect ?? shellPayload?._hostRect,
-          true
-        ).finally(armReactOpen);
+        void syncPopoverBlurAndRectsRef
+          .current(ccCssRectsRef.current, curDock?._hostRect ?? curShell?._hostRect, true)
+          .finally(armReactOpen);
       } else {
         armReactOpen();
       }
@@ -710,14 +745,7 @@ export function PopoverWindowApp() {
       alive = false;
       window.cancelAnimationFrame(rafId);
     };
-  }, [
-    activeRevealSeq,
-    bridge,
-    dockPayload,
-    isClosing,
-    shellPayload,
-    syncPopoverBlurAndRects,
-  ]);
+  }, [activeRevealSeq, bridge, isClosing]);
 
   // Stage 2: After React commits openReady = true, wait two frames so motion/react starts
   // and WebView2 prepares its first visible frame before uncloaking + starting DComp animation.
@@ -734,7 +762,11 @@ export function PopoverWindowApp() {
     let alive = true;
     let raf1 = 0;
     let raf2 = 0;
-    const openAnim = computePopoverOpenAnimSpec(shellPayload, dockPayload, store.reduceMotion);
+    const openAnim = computePopoverOpenAnimSpec(
+      shellPayloadRef.current,
+      dockPayloadRef.current,
+      reduceMotionRef.current
+    );
     raf1 = window.requestAnimationFrame(() => {
       if (!alive || isClosingRef.current || activeRevealSeqRef.current !== activeRevealSeq) return;
       raf2 = window.requestAnimationFrame(() => {
@@ -748,15 +780,90 @@ export function PopoverWindowApp() {
       window.cancelAnimationFrame(raf1);
       window.cancelAnimationFrame(raf2);
     };
-  }, [
-    activeRevealSeq,
-    bridge,
-    dockPayload,
-    isClosing,
-    revealedSeq,
-    shellPayload,
-    store.reduceMotion,
-  ]);
+  }, [activeRevealSeq, bridge, isClosing, revealedSeq]);
+
+  // Warm WebView2's DirectWrite/Skia text compositor while cloaked at startup, then hide until first click.
+  useEffect(() => {
+    if (!bridge.isNative || prewarmDone || dockPayload || shellPayload || dragGhostPayload) {
+      return;
+    }
+    let alive = true;
+    let raf1 = 0;
+    let raf2 = 0;
+    const activeTimers = new Set<number>();
+
+    const awaitBounded = (promise: Promise<unknown> | null | undefined, maxMs: number) => {
+      if (!promise) return Promise.resolve();
+      return new Promise<void>((resolve) => {
+        let settled = false;
+        let timerId: number | null = null;
+        const finish = () => {
+          if (settled) return;
+          settled = true;
+          if (timerId !== null) {
+            window.clearTimeout(timerId);
+            activeTimers.delete(timerId);
+            timerId = null;
+          }
+          resolve();
+        };
+        timerId = window.setTimeout(finish, maxMs);
+        activeTimers.add(timerId);
+        void promise.then(finish, finish);
+      });
+    };
+
+    const fontsReady =
+      typeof document !== "undefined" && "fonts" in document && document.fonts?.ready
+        ? document.fonts.ready
+        : null;
+
+    void Promise.all([
+      awaitBounded(syncFromSystemPromiseRef.current, 250),
+      awaitBounded(fontsReady, 250),
+    ]).then(() => {
+      if (
+        !alive ||
+        dockPayloadRef.current ||
+        shellPayloadRef.current ||
+        dragGhostPayloadRef.current
+      ) {
+        return;
+      }
+      raf1 = window.requestAnimationFrame(() => {
+        if (
+          !alive ||
+          dockPayloadRef.current ||
+          shellPayloadRef.current ||
+          dragGhostPayloadRef.current
+        ) {
+          return;
+        }
+        raf2 = window.requestAnimationFrame(() => {
+          if (
+            !alive ||
+            dockPayloadRef.current ||
+            shellPayloadRef.current ||
+            dragGhostPayloadRef.current
+          ) {
+            return;
+          }
+          setPrewarmDone(true);
+          void bridge.finishPopoverPrewarm().catch(() => {});
+        });
+      });
+    });
+
+    return () => {
+      alive = false;
+      for (const id of activeTimers) {
+        window.clearTimeout(id);
+      }
+      activeTimers.clear();
+      window.cancelAnimationFrame(raf1);
+      window.cancelAnimationFrame(raf2);
+    };
+  }, [bridge, dockPayload, dragGhostPayload, prewarmDone, shellPayload]);
 
   useEffect(() => {
     return () => {
@@ -1294,6 +1401,28 @@ export function PopoverWindowApp() {
             onDismiss={dismiss}
           />
         </div>
+      </div>
+    );
+  }
+
+  if (bridge.isNative && !prewarmDone) {
+    return (
+      <div
+        className="gg-popover-prewarm-probe"
+        aria-hidden="true"
+        style={{
+          position: "fixed",
+          left: 0,
+          top: 0,
+          width: 1,
+          height: 1,
+          opacity: 0.001,
+          overflow: "hidden",
+          pointerEvents: "none",
+          fontSize: "13px",
+        }}
+      >
+        AaАа01
       </div>
     );
   }

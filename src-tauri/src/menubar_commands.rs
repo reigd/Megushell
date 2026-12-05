@@ -52,6 +52,8 @@ pub struct ShellSettingsDto {
     pub use_custom_menu_bar_logo: bool,
     #[serde(default)]
     pub show_menu_bar_hover_pill: bool,
+    #[serde(default = "default_true")]
+    pub use_red_black_settings_theme: bool,
     pub menu_bar_autohide: String,
     pub show_clock_seconds: bool,
     pub clock_use_24h: bool,
@@ -99,6 +101,7 @@ impl Default for ShellSettingsDto {
             show_menu_bar_background: false,
             use_custom_menu_bar_logo: false,
             show_menu_bar_hover_pill: false,
+            use_red_black_settings_theme: true,
             menu_bar_autohide: "fullscreen".to_string(),
             show_clock_seconds: false,
             clock_use_24h: false,
@@ -2205,18 +2208,20 @@ mod tests {
         assert_eq!(parsed.menu_bar_autohide, "never");
         assert!(!parsed.use_custom_menu_bar_logo);
         assert!(!parsed.show_menu_bar_hover_pill);
+        assert!(parsed.use_red_black_settings_theme);
         assert!(parsed.show_spotlight);
         assert!(parsed.show_control_center);
         assert_eq!(parsed.language, "en");
 
         let custom_logo_json = legacy_json.replace(
             r#""showMenuBarBackground": false,"#,
-            r#""showMenuBarBackground": false, "useCustomMenuBarLogo": true, "showMenuBarHoverPill": true, "language": "uk","#,
+            r#""showMenuBarBackground": false, "useCustomMenuBarLogo": true, "showMenuBarHoverPill": true, "useRedBlackSettingsTheme": false, "language": "uk","#,
         );
         let parsed_custom: ShellSettingsDto = serde_json::from_str(&custom_logo_json)
             .expect("custom logo settings json parses cleanly");
         assert!(parsed_custom.use_custom_menu_bar_logo);
         assert!(parsed_custom.show_menu_bar_hover_pill);
+        assert!(!parsed_custom.use_red_black_settings_theme);
         assert_eq!(parsed_custom.language, "uk");
         assert!(parsed_custom.show_input_source);
         assert!(!parsed_custom.show_bluetooth);

@@ -224,6 +224,7 @@ export function createMockNativeBridge(): NativeBridge {
     showMenuBarBackground: false,
     useCustomMenuBarLogo: false,
     showMenuBarHoverPill: false,
+    useRedBlackSettingsTheme: true,
     menuBarAutohide: "fullscreen",
     showClockSeconds: false,
     clockUse24h: false,
@@ -774,6 +775,10 @@ export function createMockNativeBridge(): NativeBridge {
 
     async revealPopoverWindow(_seq: number, _openAnim?: PopoverOpenAnimSpec): Promise<void> {
       // Sandbox has no native DWM cloak.
+    },
+
+    async finishPopoverPrewarm(): Promise<void> {
+      // Sandbox has no prewarmed popover window.
     },
 
     async dispatchDockMenuAction(action: DockMenuActionEvent): Promise<void> {

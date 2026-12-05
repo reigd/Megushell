@@ -324,6 +324,19 @@ GgResult gg_set_shell_autostart(
     const char* exe_utf8,
     const char* args_utf8,
     uint8_t enabled);
+GgResult gg_get_current_user_sid(char* out_buf, uint32_t cap);
+GgResult gg_get_scheduled_autostart(const char* task_name_utf8, uint8_t* out_enabled);
+GgResult gg_set_scheduled_autostart(
+    const char* task_name_utf8,
+    const char* user_sid_utf8,
+    const char* exe_utf8,
+    const char* args_utf8,
+    uint8_t enabled);
+GgResult gg_enable_arso_restart_apps(const char* user_sid_utf8);
+GgResult gg_register_app_restart(const char* args_utf8);
+void gg_unregister_app_restart(void);
+GgResult gg_set_process_startup_priority(uint8_t boost);
+GgResult gg_run_elevated_self(const char* args_utf8, uint32_t* out_exit_code);
 
 GgResult gg_position_window(
     intptr_t hwnd,

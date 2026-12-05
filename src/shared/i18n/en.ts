@@ -184,6 +184,12 @@ export const EN_MESSAGES = {
     "Off (Apple) — tray icons appear directly on the menu bar; On (GGShell) — icons are grouped inside a compact tray button.",
   "settings.customization.menubarTrayDrawer.appleTitle": "Apple style (inline icons on menu bar)",
   "settings.customization.menubarTrayDrawer.ggshellTitle": "GGShell style (compact tray drawer)",
+  "settings.customization.section.settingsWindow": "Settings Window",
+  "settings.customization.settingsTheme.title": "Red-on-black settings theme",
+  "settings.customization.settingsTheme.desc":
+    "Off (Apple) — classic macOS System Settings appearance; On (GGShell) — signature crimson-red on black settings design.",
+  "settings.customization.settingsTheme.appleTitle": "Apple style (classic System Settings appearance)",
+  "settings.customization.settingsTheme.ggshellTitle": "GGShell style (red-on-black settings theme)",
 
   "settings.tray.section.general": "System Tray",
   "settings.tray.section.icons": "Tray Icons",
@@ -456,7 +462,7 @@ export const EN_MESSAGES = {
   "spotlight.sys.tray.title": "Tray Settings",
   "spotlight.sys.tray.sub": "Show or hide individual Windows system tray icons",
   "spotlight.sys.customization.title": "Customization",
-  "spotlight.sys.customization.sub": "Menu bar background and logo style",
+  "spotlight.sys.customization.sub": "Menu bar style, logo, and settings window theme",
   "spotlight.sys.language.title": "Language Settings",
   "spotlight.sys.language.sub": "Interface language (English, Ukrainian, Russian)",
   "spotlight.sys.winSettings.title": "Windows Settings",

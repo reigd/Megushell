@@ -1,4 +1,4 @@
-import { StrictMode } from "react";
+import { StrictMode, Suspense, lazy } from "react";
 import { createRoot } from "react-dom/client";
 import "./assets/slots/fonts";
 import "./styles/base.css";
@@ -7,15 +7,32 @@ import "./dock/dock.css";
 import "./menubar/menubar.css";
 import "./settings/settings.css";
 import "./dev/designSandbox.css";
-import { DevWorkspace } from "./dev/DevWorkspace";
-import { OverlaySpikeApp } from "./dev/OverlaySpikeApp";
-import { DockWindowApp } from "./dock/DockWindowApp";
-import { ForceQuitWindowApp } from "./menubar/ForceQuitWindowApp";
-import { MenuBarWindowApp } from "./menubar/MenuBarWindowApp";
-import { PowerDialogWindowApp } from "./menubar/PowerDialogWindowApp";
-import { PopoverWindowApp } from "./popover/PopoverWindowApp";
-import { SettingsWindowApp } from "./settings/SettingsWindowApp";
 import { installGlobalContextMenuBlocker } from "./shared/contextMenuBlocker";
+
+const DevWorkspace = lazy(() =>
+  import("./dev/DevWorkspace").then((m) => ({ default: m.DevWorkspace }))
+);
+const OverlaySpikeApp = lazy(() =>
+  import("./dev/OverlaySpikeApp").then((m) => ({ default: m.OverlaySpikeApp }))
+);
+const DockWindowApp = lazy(() =>
+  import("./dock/DockWindowApp").then((m) => ({ default: m.DockWindowApp }))
+);
+const ForceQuitWindowApp = lazy(() =>
+  import("./menubar/ForceQuitWindowApp").then((m) => ({ default: m.ForceQuitWindowApp }))
+);
+const MenuBarWindowApp = lazy(() =>
+  import("./menubar/MenuBarWindowApp").then((m) => ({ default: m.MenuBarWindowApp }))
+);
+const PowerDialogWindowApp = lazy(() =>
+  import("./menubar/PowerDialogWindowApp").then((m) => ({ default: m.PowerDialogWindowApp }))
+);
+const PopoverWindowApp = lazy(() =>
+  import("./popover/PopoverWindowApp").then((m) => ({ default: m.PopoverWindowApp }))
+);
+const SettingsWindowApp = lazy(() =>
+  import("./settings/SettingsWindowApp").then((m) => ({ default: m.SettingsWindowApp }))
+);
 
 installGlobalContextMenuBlocker();
 
@@ -41,4 +58,8 @@ function renderView() {
   return <DevWorkspace />;
 }
 
-createRoot(rootEl).render(<StrictMode>{renderView()}</StrictMode>);
+createRoot(rootEl).render(
+  <StrictMode>
+    <Suspense fallback={null}>{renderView()}</Suspense>
+  </StrictMode>
+);

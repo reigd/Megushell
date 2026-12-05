@@ -19,6 +19,9 @@
     Pop $1
 
   ggshell_preun_cleanup:
+  nsExec::ExecToStack 'schtasks.exe /Delete /TN "\GGShell" /F'
+  Pop $0
+  Pop $1
   DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "GGShell"
   Delete "$SMPROGRAMS\GGShell Restore Explorer.lnk"
 !macroend

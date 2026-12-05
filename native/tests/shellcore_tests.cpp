@@ -3314,3 +3314,23 @@ TEST(ShellCoreMenuBarFreeze, RepeatedStripLuminanceSystemStatusAndRecentItemsRem
   EXPECT_EQ(rec_res.code, 0) << rec_res.message;
   gg_free_recent_items(recent);
 }
+
+TEST(ShellCoreFastAutostart, UserSidPriorityRestartAndMissingTaskQueryWorkSafely) {
+  char sid_buf[256]{};
+  ASSERT_EQ(gg_get_current_user_sid(sid_buf, static_cast<uint32_t>(sizeof(sid_buf))).code, 0);
+  EXPECT_EQ(std::string_view(sid_buf).substr(0, 4), "S-1-");
+  EXPECT_NE(gg_get_current_user_sid(nullptr, 16).code, 0);
+  EXPECT_NE(gg_get_current_user_sid(sid_buf, 0).code, 0);
+
+  ASSERT_EQ(gg_set_process_startup_priority(1).code, 0);
+  ASSERT_EQ(gg_set_process_startup_priority(0).code, 0);
+
+  ASSERT_EQ(gg_register_app_restart("--desktop").code, 0);
+  gg_unregister_app_restart();
+
+  uint8_t enabled = 1;
+  const GgResult task_res =
+      gg_get_scheduled_autostart("GGShell_NonExistent_UnitTest_Task_99999", &enabled);
+  EXPECT_EQ(task_res.code, 0) << task_res.message;
+  EXPECT_EQ(enabled, 0);
+}

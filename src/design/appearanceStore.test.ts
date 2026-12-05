@@ -11,6 +11,7 @@ describe("appearanceStore root theme transition sync", () => {
     useAppearanceStore.setState({
       themePreference: "auto",
       systemDarkMode: false,
+      useRedBlackSettingsTheme: true,
       reduceMotion: false,
       syncedFromNative: false,
     });
@@ -29,6 +30,7 @@ describe("appearanceStore root theme transition sync", () => {
     useAppearanceStore.setState({
       themePreference: "auto",
       systemDarkMode: false,
+      useRedBlackSettingsTheme: true,
       reduceMotion: false,
       syncedFromNative: false,
     });
@@ -130,5 +132,27 @@ describe("appearanceStore root theme transition sync", () => {
     expect(syncSpy).toHaveBeenCalledTimes(1);
 
     syncSpy.mockRestore();
+  });
+
+  it("triggers gg-theme-transitioning when toggling useRedBlackSettingsTheme unless reduceMotion is enabled", () => {
+    useAppearanceStore.setState({
+      themePreference: "light",
+      systemDarkMode: false,
+      useRedBlackSettingsTheme: true,
+      reduceMotion: false,
+      syncedFromNative: true,
+    });
+    cleanupSync = attachRootAppearanceSync();
+
+    useAppearanceStore.getState().setUseRedBlackSettingsTheme(false);
+    expect(document.documentElement.classList.contains("gg-theme-transitioning")).toBe(true);
+
+    const holdMs = Math.round(MOTION_TIMINGS.themeSwitch.durationSec * 1000) + 60;
+    vi.advanceTimersByTime(holdMs);
+    expect(document.documentElement.classList.contains("gg-theme-transitioning")).toBe(false);
+
+    useAppearanceStore.getState().setReduceMotion(true);
+    useAppearanceStore.getState().setUseRedBlackSettingsTheme(true);
+    expect(document.documentElement.classList.contains("gg-theme-transitioning")).toBe(false);
   });
 });

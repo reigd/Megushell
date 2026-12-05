@@ -403,6 +403,7 @@ export interface ShellSettings {
   showMenuBarBackground: boolean;
   useCustomMenuBarLogo: boolean;
   showMenuBarHoverPill: boolean;
+  useRedBlackSettingsTheme: boolean;
   menuBarAutohide: MenuBarAutohideMode;
   showClockSeconds: boolean;
   clockUse24h: boolean;
@@ -643,6 +644,7 @@ export interface NativeBridge {
   getPendingDockMenuPayload(): Promise<DockContextMenuPayload | null>;
   closePopoverWindow(expectedSeq?: number): Promise<void>;
   revealPopoverWindow(seq: number, openAnim?: PopoverOpenAnimSpec): Promise<void>;
+  finishPopoverPrewarm(): Promise<void>;
   dispatchDockMenuAction(action: DockMenuActionEvent): Promise<void>;
   onDockContextMenuPayload(cb: (payload: DockContextMenuPayload) => void): Promise<() => void>;
   onDockMenuAction(cb: (action: DockMenuActionEvent) => void): Promise<() => void>;

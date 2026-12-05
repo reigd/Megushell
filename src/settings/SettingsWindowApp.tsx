@@ -113,7 +113,10 @@ export function SettingsShellView({
 
   return (
     <div
-      className={`gg-settings-window ${effectiveTheme === "dark" ? "gg-theme-dark" : "gg-theme-light"}`}
+      className={`gg-settings-window ${effectiveTheme === "dark" ? "gg-theme-dark" : "gg-theme-light"} ${
+        store.useRedBlackSettingsTheme ? "gg-settings-red-black" : ""
+      }`.trim()}
+      data-settings-theme={store.useRedBlackSettingsTheme ? "red-black" : "classic"}
     >
       <aside className="gg-set-sidebar" aria-label={t("settings.aria.navigation")}>
         {showTrafficLights && (

@@ -1,11 +1,14 @@
 #include "common.hpp"
 
+#include <oleauto.h>
 #include <propkey.h>
 #include <propsys.h>
 #include <propvarutil.h>
+#include <sddl.h>
 #include <shellapi.h>
 #include <shlobj.h>
 #include <shobjidl.h>
+#include <taskschd.h>
 #include <tlhelp32.h>
 #include <wrl/client.h>
 
@@ -27,6 +30,147 @@ constexpr wchar_t kRunRegPath[] = L"Software\\Microsoft\\Windows\\CurrentVersion
 constexpr wchar_t kStartupApprovedRunPath[] =
     L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\StartupApproved\\Run";
 constexpr wchar_t kTaskbandRegPath[] = L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Taskband";
+constexpr wchar_t kWinlogonUserRegPath[] = L"Software\\Microsoft\\Windows NT\\CurrentVersion\\Winlogon";
+constexpr wchar_t kUserArsoRegBasePath[] = L"SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Winlogon\\UserARSO";
+
+class ScopedBstr {
+ public:
+  ScopedBstr() noexcept = default;
+  explicit ScopedBstr(const wchar_t* s) noexcept : bstr_(s ? SysAllocString(s) : nullptr) {}
+  explicit ScopedBstr(const std::wstring& s) noexcept : bstr_(SysAllocStringLen(s.data(), static_cast<UINT>(s.size()))) {}
+  ~ScopedBstr() {
+    if (bstr_) SysFreeString(bstr_);
+  }
+  ScopedBstr(const ScopedBstr&) = delete;
+  ScopedBstr& operator=(const ScopedBstr&) = delete;
+  BSTR get() const noexcept { return bstr_; }
+  explicit operator bool() const noexcept { return bstr_ != nullptr; }
+
+ private:
+  BSTR bstr_ = nullptr;
+};
+
+std::wstring xml_escape_wide(std::wstring_view in) {
+  std::wstring out;
+  out.reserve(in.size() + 16);
+  for (wchar_t ch : in) {
+    switch (ch) {
+      case L'&':
+        out += L"&amp;";
+        break;
+      case L'<':
+        out += L"&lt;";
+        break;
+      case L'>':
+        out += L"&gt;";
+        break;
+      case L'"':
+        out += L"&quot;";
+        break;
+      case L'\'':
+        out += L"&apos;";
+        break;
+      default:
+        out.push_back(ch);
+        break;
+    }
+  }
+  return out;
+}
+
+std::wstring build_scheduled_autostart_xml(
+    std::wstring_view user_sid,
+    std::wstring_view exe,
+    std::wstring_view args) {
+  const std::filesystem::path exe_path(exe);
+  const std::wstring work_dir = exe_path.has_parent_path() ? exe_path.parent_path().wstring() : L"";
+  std::wstring xml =
+      L"<?xml version=\"1.0\" encoding=\"UTF-16\"?>\r\n"
+      L"<Task version=\"1.2\" xmlns=\"http://schemas.microsoft.com/windows/2004/02/mit/task\">\r\n"
+      L"  <RegistrationInfo>\r\n"
+      L"    <Description>GGShell early logon startup</Description>\r\n"
+      L"  </RegistrationInfo>\r\n"
+      L"  <Triggers>\r\n"
+      L"    <LogonTrigger>\r\n"
+      L"      <Enabled>true</Enabled>\r\n";
+  if (!user_sid.empty()) {
+    xml += L"      <UserId>" + xml_escape_wide(user_sid) + L"</UserId>\r\n";
+  }
+  xml +=
+      L"    </LogonTrigger>\r\n"
+      L"  </Triggers>\r\n"
+      L"  <Principals>\r\n"
+      L"    <Principal id=\"Author\">\r\n";
+  if (!user_sid.empty()) {
+    xml += L"      <UserId>" + xml_escape_wide(user_sid) + L"</UserId>\r\n";
+  }
+  xml +=
+      L"      <LogonType>InteractiveToken</LogonType>\r\n"
+      L"      <RunLevel>LeastPrivilege</RunLevel>\r\n"
+      L"    </Principal>\r\n"
+      L"  </Principals>\r\n"
+      L"  <Settings>\r\n"
+      L"    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>\r\n"
+      L"    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>\r\n"
+      L"    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>\r\n"
+      L"    <AllowHardTerminate>false</AllowHardTerminate>\r\n"
+      L"    <StartWhenAvailable>true</StartWhenAvailable>\r\n"
+      L"    <RunOnlyIfNetworkAvailable>false</RunOnlyIfNetworkAvailable>\r\n"
+      L"    <AllowStartOnDemand>true</AllowStartOnDemand>\r\n"
+      L"    <Enabled>true</Enabled>\r\n"
+      L"    <Hidden>false</Hidden>\r\n"
+      L"    <RunOnlyIfIdle>false</RunOnlyIfIdle>\r\n"
+      L"    <WakeToRun>false</WakeToRun>\r\n"
+      L"    <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>\r\n"
+      L"    <Priority>4</Priority>\r\n"
+      L"  </Settings>\r\n"
+      L"  <Actions Context=\"Author\">\r\n"
+      L"    <Exec>\r\n"
+      L"      <Command>" + xml_escape_wide(exe) + L"</Command>\r\n";
+  if (!args.empty()) {
+    xml += L"      <Arguments>" + xml_escape_wide(args) + L"</Arguments>\r\n";
+  }
+  if (!work_dir.empty()) {
+    xml += L"      <WorkingDirectory>" + xml_escape_wide(work_dir) + L"</WorkingDirectory>\r\n";
+  }
+  xml +=
+      L"    </Exec>\r\n"
+      L"  </Actions>\r\n"
+      L"</Task>\r\n";
+  return xml;
+}
+
+bool is_task_not_found_hr(HRESULT hr) noexcept {
+  return hr == HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND) ||
+         hr == HRESULT_FROM_WIN32(ERROR_PATH_NOT_FOUND);
+}
+
+bool is_access_denied_hr(HRESULT hr) noexcept {
+  return hr == E_ACCESSDENIED || hr == HRESULT_FROM_WIN32(ERROR_ACCESS_DENIED);
+}
+
+HRESULT connect_task_root(ComPtr<ITaskService>& out_service, ComPtr<ITaskFolder>& out_root) {
+  HRESULT hr = CoCreateInstance(
+      CLSID_TaskScheduler, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&out_service));
+  if (FAILED(hr) || !out_service) return FAILED(hr) ? hr : E_FAIL;
+
+  VARIANT empty{};
+  VariantInit(&empty);
+  hr = out_service->Connect(empty, empty, empty, empty);
+  if (FAILED(hr)) return hr;
+
+  ScopedBstr root_path(L"\\");
+  if (!root_path) return E_OUTOFMEMORY;
+  return out_service->GetFolder(root_path.get(), &out_root);
+}
+
+std::wstring normalize_task_name(const char* task_name_utf8) {
+  std::wstring name = gg::utf8_to_wide(task_name_utf8 ? task_name_utf8 : "");
+  while (!name.empty() && name.front() == L'\\') {
+    name.erase(name.begin());
+  }
+  return name;
+}
 
 uint64_t fnv1a_64_hash(std::string_view s) noexcept {
   uint64_t h = 14695981039346656037ULL;
@@ -925,6 +1069,278 @@ GgResult gg_set_shell_autostart(
     cmd += L" " + args_w;
   }
   return write_hkcu_run_value(val_name, cmd, 1);
+}
+
+GgResult gg_get_current_user_sid(char* out_buf, uint32_t cap) {
+  if (!out_buf || cap == 0) {
+    return gg::err_result(ERROR_INVALID_PARAMETER, "invalid output buffer");
+  }
+  out_buf[0] = '\0';
+
+  HANDLE raw_token = nullptr;
+  if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &raw_token)) {
+    return gg::win32_err(GetLastError(), "OpenProcessToken failed");
+  }
+  gg::UniqueHandle token(raw_token);
+
+  DWORD needed = 0;
+  GetTokenInformation(token.h, TokenUser, nullptr, 0, &needed);
+  if (needed == 0) {
+    return gg::win32_err(GetLastError(), "GetTokenInformation size failed");
+  }
+  std::vector<BYTE> buf(needed);
+  if (!GetTokenInformation(token.h, TokenUser, buf.data(), needed, &needed)) {
+    return gg::win32_err(GetLastError(), "GetTokenInformation failed");
+  }
+  const auto* tu = reinterpret_cast<const TOKEN_USER*>(buf.data());
+  LPWSTR sid_w = nullptr;
+  if (!ConvertSidToStringSidW(tu->User.Sid, &sid_w) || !sid_w) {
+    return gg::win32_err(GetLastError(), "ConvertSidToStringSidW failed");
+  }
+  const std::string sid_utf8 = gg::wide_to_utf8(sid_w);
+  LocalFree(sid_w);
+  if (sid_utf8.empty()) {
+    return gg::err_result(ERROR_INVALID_DATA, "empty SID conversion");
+  }
+  gg::copy_cstr(out_buf, cap, sid_utf8);
+  return gg::ok_result();
+}
+
+GgResult gg_get_scheduled_autostart(const char* task_name_utf8, uint8_t* out_enabled) {
+  if (!task_name_utf8 || task_name_utf8[0] == '\0' || !out_enabled) {
+    return gg::err_result(ERROR_INVALID_PARAMETER, "invalid scheduled autostart param");
+  }
+  *out_enabled = 0;
+  const std::wstring task_name = normalize_task_name(task_name_utf8);
+  if (task_name.empty()) {
+    return gg::err_result(ERROR_INVALID_PARAMETER, "empty task name");
+  }
+
+  gg::ScopedComInit com(COINIT_MULTITHREADED);
+  ComPtr<ITaskService> svc;
+  ComPtr<ITaskFolder> root;
+  HRESULT hr = connect_task_root(svc, root);
+  if (FAILED(hr) || !root) {
+    return gg::hr_err(hr, "TaskScheduler connect failed");
+  }
+
+  ScopedBstr name_bstr(task_name);
+  if (!name_bstr) return gg::err_result(ERROR_OUTOFMEMORY, "SysAllocString failed");
+
+  ComPtr<IRegisteredTask> task;
+  hr = root->GetTask(name_bstr.get(), &task);
+  if (is_task_not_found_hr(hr)) {
+    *out_enabled = 0;
+    return gg::ok_result();
+  }
+  if (FAILED(hr) || !task) {
+    return is_access_denied_hr(hr)
+               ? gg::win32_err(ERROR_ACCESS_DENIED, "TaskScheduler GetTask denied")
+               : gg::hr_err(hr, "TaskScheduler GetTask failed");
+  }
+
+  VARIANT_BOOL en = VARIANT_FALSE;
+  hr = task->get_Enabled(&en);
+  if (FAILED(hr)) {
+    return gg::hr_err(hr, "IRegisteredTask::get_Enabled failed");
+  }
+  *out_enabled = (en == VARIANT_TRUE) ? 1 : 0;
+  return gg::ok_result();
+}
+
+GgResult gg_set_scheduled_autostart(
+    const char* task_name_utf8,
+    const char* user_sid_utf8,
+    const char* exe_utf8,
+    const char* args_utf8,
+    uint8_t enabled) {
+  if (!task_name_utf8 || task_name_utf8[0] == '\0') {
+    return gg::err_result(ERROR_INVALID_PARAMETER, "empty task name");
+  }
+  const std::wstring task_name = normalize_task_name(task_name_utf8);
+  if (task_name.empty()) {
+    return gg::err_result(ERROR_INVALID_PARAMETER, "empty task name");
+  }
+
+  gg::ScopedComInit com(COINIT_MULTITHREADED);
+  ComPtr<ITaskService> svc;
+  ComPtr<ITaskFolder> root;
+  HRESULT hr = connect_task_root(svc, root);
+  if (FAILED(hr) || !root) {
+    return gg::hr_err(hr, "TaskScheduler connect failed");
+  }
+
+  ScopedBstr name_bstr(task_name);
+  if (!name_bstr) return gg::err_result(ERROR_OUTOFMEMORY, "SysAllocString failed");
+
+  if (!enabled) {
+    hr = root->DeleteTask(name_bstr.get(), 0);
+    if (SUCCEEDED(hr) || is_task_not_found_hr(hr)) {
+      return gg::ok_result();
+    }
+    return is_access_denied_hr(hr)
+               ? gg::win32_err(ERROR_ACCESS_DENIED, "TaskScheduler DeleteTask denied")
+               : gg::hr_err(hr, "TaskScheduler DeleteTask failed");
+  }
+
+  const std::wstring exe_w = gg::utf8_to_wide(exe_utf8 ? exe_utf8 : "");
+  if (exe_w.empty()) {
+    return gg::err_result(ERROR_INVALID_PARAMETER, "missing exe path for scheduled autostart");
+  }
+  std::wstring sid_w = gg::utf8_to_wide(user_sid_utf8 ? user_sid_utf8 : "");
+  if (sid_w.empty()) {
+    char sid_buf[256]{};
+    if (gg_get_current_user_sid(sid_buf, static_cast<uint32_t>(sizeof(sid_buf))).code == 0) {
+      sid_w = gg::utf8_to_wide(sid_buf);
+    }
+  }
+  const std::wstring args_w = gg::utf8_to_wide(args_utf8 ? args_utf8 : "");
+  const std::wstring xml = build_scheduled_autostart_xml(sid_w, exe_w, args_w);
+
+  ScopedBstr xml_bstr(xml);
+  if (!xml_bstr) return gg::err_result(ERROR_OUTOFMEMORY, "SysAllocString(xml) failed");
+
+  VARIANT empty{};
+  VariantInit(&empty);
+  ComPtr<IRegisteredTask> registered;
+  hr = root->RegisterTask(
+      name_bstr.get(),
+      xml_bstr.get(),
+      TASK_CREATE_OR_UPDATE,
+      empty,
+      empty,
+      TASK_LOGON_INTERACTIVE_TOKEN,
+      empty,
+      &registered);
+  if (FAILED(hr)) {
+    return is_access_denied_hr(hr)
+               ? gg::win32_err(ERROR_ACCESS_DENIED, "TaskScheduler RegisterTask denied")
+               : gg::hr_err(hr, "TaskScheduler RegisterTask failed");
+  }
+  return gg::ok_result();
+}
+
+GgResult gg_enable_arso_restart_apps(const char* user_sid_utf8) {
+  HKEY h_winlogon = nullptr;
+  LSTATUS st = RegCreateKeyExW(
+      HKEY_CURRENT_USER,
+      kWinlogonUserRegPath,
+      0,
+      nullptr,
+      REG_OPTION_NON_VOLATILE,
+      KEY_SET_VALUE,
+      nullptr,
+      &h_winlogon,
+      nullptr);
+  if (st != ERROR_SUCCESS) {
+    return gg::win32_err(static_cast<DWORD>(st), "RegCreateKeyExW(HKCU Winlogon) failed");
+  }
+  const DWORD one = 1;
+  st = RegSetValueExW(
+      h_winlogon,
+      L"RestartApps",
+      0,
+      REG_DWORD,
+      reinterpret_cast<const BYTE*>(&one),
+      sizeof(one));
+  RegCloseKey(h_winlogon);
+  if (st != ERROR_SUCCESS) {
+    return gg::win32_err(static_cast<DWORD>(st), "RegSetValueExW(RestartApps) failed");
+  }
+
+  std::wstring sid_w = gg::utf8_to_wide(user_sid_utf8 ? user_sid_utf8 : "");
+  if (!sid_w.empty()) {
+    const std::wstring arso_path = std::wstring(kUserArsoRegBasePath) + L"\\" + sid_w;
+    HKEY h_arso = nullptr;
+    if (RegCreateKeyExW(
+            HKEY_LOCAL_MACHINE,
+            arso_path.c_str(),
+            0,
+            nullptr,
+            REG_OPTION_NON_VOLATILE,
+            KEY_SET_VALUE,
+            nullptr,
+            &h_arso,
+            nullptr) == ERROR_SUCCESS) {
+      const DWORD opt_out = 0;
+      RegSetValueExW(
+          h_arso,
+          L"OptOut",
+          0,
+          REG_DWORD,
+          reinterpret_cast<const BYTE*>(&opt_out),
+          sizeof(opt_out));
+      RegCloseKey(h_arso);
+    }
+  }
+  return gg::ok_result();
+}
+
+GgResult gg_register_app_restart(const char* args_utf8) {
+  const std::wstring args_w = gg::utf8_to_wide(args_utf8 ? args_utf8 : "");
+  const HRESULT hr = RegisterApplicationRestart(
+      args_w.empty() ? L"" : args_w.c_str(),
+      RESTART_NO_CRASH | RESTART_NO_HANG);
+  if (FAILED(hr)) {
+    return gg::hr_err(hr, "RegisterApplicationRestart failed");
+  }
+  return gg::ok_result();
+}
+
+void gg_unregister_app_restart(void) {
+  UnregisterApplicationRestart();
+}
+
+GgResult gg_set_process_startup_priority(uint8_t boost) {
+  const DWORD cls = boost ? ABOVE_NORMAL_PRIORITY_CLASS : NORMAL_PRIORITY_CLASS;
+  if (!SetPriorityClass(GetCurrentProcess(), cls)) {
+    return gg::win32_err(GetLastError(), "SetPriorityClass failed");
+  }
+  return gg::ok_result();
+}
+
+GgResult gg_run_elevated_self(const char* args_utf8, uint32_t* out_exit_code) {
+  if (out_exit_code) {
+    *out_exit_code = 1;
+  }
+  wchar_t exe_buf[MAX_PATH * 4]{};
+  const DWORD len = GetModuleFileNameW(nullptr, exe_buf, static_cast<DWORD>(std::size(exe_buf)));
+  if (len == 0 || len >= std::size(exe_buf)) {
+    return gg::win32_err(GetLastError(), "GetModuleFileNameW failed");
+  }
+
+  const std::wstring args_w = gg::utf8_to_wide(args_utf8 ? args_utf8 : "");
+  SHELLEXECUTEINFOW sei{};
+  sei.cbSize = sizeof(sei);
+  sei.fMask = SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC;
+  sei.lpVerb = L"runas";
+  sei.lpFile = exe_buf;
+  sei.lpParameters = args_w.empty() ? nullptr : args_w.c_str();
+  sei.nShow = SW_HIDE;
+
+  if (!ShellExecuteExW(&sei)) {
+    const DWORD err = GetLastError();
+    if (err == ERROR_CANCELLED) {
+      return gg::win32_err(ERROR_CANCELLED, "UAC elevation cancelled");
+    }
+    return gg::win32_err(err, "ShellExecuteExW(runas) failed");
+  }
+
+  DWORD exit_code = 0;
+  if (sei.hProcess) {
+    const DWORD wait_res = WaitForSingleObject(sei.hProcess, 30000);
+    if (wait_res == WAIT_OBJECT_0) {
+      GetExitCodeProcess(sei.hProcess, &exit_code);
+    } else {
+      CloseHandle(sei.hProcess);
+      return gg::err_result(ERROR_TIMEOUT, "elevated helper timed out");
+    }
+    CloseHandle(sei.hProcess);
+  }
+  if (out_exit_code) {
+    *out_exit_code = static_cast<uint32_t>(exit_code);
+  }
+  return gg::ok_result();
 }
 
 GgResult gg_position_window(

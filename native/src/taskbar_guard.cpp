@@ -67,9 +67,8 @@ std::optional<bool> read_flag_orig_autohide(const std::filesystem::path& path) {
   return std::nullopt;
 }
 
-void write_flag_file(const char* flag_file_utf8, std::optional<bool> orig_autohide) {
-  if (!flag_file_utf8 || flag_file_utf8[0] == '\0') return;
-  auto path = gg::path_from_utf8(flag_file_utf8);
+void write_flag_file_path(const std::filesystem::path& path, std::optional<bool> orig_autohide) {
+  if (path.empty()) return;
   std::error_code ec;
   if (path.has_parent_path()) {
     std::filesystem::create_directories(path.parent_path(), ec);
@@ -87,6 +86,11 @@ void write_flag_file(const char* flag_file_utf8, std::optional<bool> orig_autohi
   if (ec) {
     std::filesystem::remove(tmp, ec);
   }
+}
+
+void write_flag_file(const char* flag_file_utf8, std::optional<bool> orig_autohide) {
+  if (!flag_file_utf8 || flag_file_utf8[0] == '\0') return;
+  write_flag_file_path(gg::path_from_utf8(flag_file_utf8), orig_autohide);
 }
 
 void remove_flag_file_path(const std::filesystem::path& path) {
@@ -241,11 +245,40 @@ void CALLBACK taskbar_win_event_proc(
   if (check_external_flag_disarm()) return;
   if (!allow_hide_burst(ws)) return;
 
-  if (IsWindowVisible(hwnd)) {
+  if (IsWindowVisible(hwnd) || event == EVENT_OBJECT_CREATE) {
     ShowWindowAsync(hwnd, SW_HIDE);
   }
-  if (IsWindowEnabled(hwnd) && ws.hwnd) {
+  if (ws.hwnd && (event == EVENT_OBJECT_CREATE || IsWindowEnabled(hwnd))) {
     PostMessageW(ws.hwnd, WM_GG_TASKBAR_ENFORCE_NOW, 0, reinterpret_cast<LPARAM>(hwnd));
+  }
+}
+
+void capture_and_enforce_primary_autohide_if_needed() noexcept {
+  auto& ws = watch_state();
+  if (!ws.should_hide.load(std::memory_order_acquire)) return;
+  HWND primary = gg::find_explorer_shell_tray_hwnd();
+  if (!primary) return;
+
+  std::optional<bool> saved_auto;
+  std::filesystem::path flag_copy;
+  {
+    std::lock_guard<std::mutex> g(ws.mtx);
+    saved_auto = ws.saved_orig_autohide;
+    flag_copy = ws.flag_path;
+  }
+  if (!saved_auto.has_value()) {
+    const bool orig = get_taskbar_autohide(primary);
+    {
+      std::lock_guard<std::mutex> g(ws.mtx);
+      if (!ws.saved_orig_autohide.has_value()) {
+        ws.saved_orig_autohide = orig;
+      }
+      saved_auto = ws.saved_orig_autohide;
+      flag_copy = ws.flag_path;
+    }
+    write_flag_file_path(flag_copy, saved_auto);
+    set_taskbar_autohide(primary, true);
+    hide_taskbar_hwnd_sync(primary);
   }
 }
 
@@ -281,6 +314,7 @@ LRESULT CALLBACK taskbar_watch_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
 
   if (msg == WM_GG_TASKBAR_ENFORCE_NOW) {
     if (ws.should_hide.load(std::memory_order_acquire) && !check_external_flag_disarm()) {
+      capture_and_enforce_primary_autohide_if_needed();
       HWND tb = reinterpret_cast<HWND>(lparam);
       if (is_taskbar_window_class(tb)) {
         if (IsWindowEnabled(tb)) {
@@ -302,6 +336,7 @@ LRESULT CALLBACK taskbar_watch_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
     if (check_external_flag_disarm()) {
       return 0;
     }
+    capture_and_enforce_primary_autohide_if_needed();
     for (HWND tb : find_all_taskbar_windows()) {
       if (IsWindowEnabled(tb)) {
         EnableWindow(tb, FALSE);
@@ -321,15 +356,9 @@ LRESULT CALLBACK taskbar_watch_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
       if (check_external_flag_disarm()) {
         return 0;
       }
-      std::optional<bool> saved_auto;
-      {
-        std::lock_guard<std::mutex> g(ws.mtx);
-        saved_auto = ws.saved_orig_autohide;
-      }
-      if (saved_auto.has_value()) {
-        if (HWND primary = gg::find_explorer_shell_tray_hwnd()) {
-          set_taskbar_autohide(primary, true);
-        }
+      capture_and_enforce_primary_autohide_if_needed();
+      if (HWND primary = gg::find_explorer_shell_tray_hwnd()) {
+        set_taskbar_autohide(primary, true);
       }
       for (HWND tb : find_all_taskbar_windows()) {
         hide_taskbar_hwnd_sync(tb);

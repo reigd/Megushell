@@ -155,6 +155,45 @@ export function CustomizationPane() {
           </div>
         </div>
       </div>
+
+      <div className="gg-set-section-label">{t("settings.customization.section.settingsWindow")}</div>
+      <div className="gg-set-group">
+        <div className="gg-set-row">
+          <div className="gg-set-row-copy">
+            <span className="gg-set-row-title">{t("settings.customization.settingsTheme.title")}</span>
+            <span className="gg-set-row-desc">
+              {t("settings.customization.settingsTheme.desc")}
+            </span>
+          </div>
+
+          <div className="gg-branded-switch-wrap">
+            <span
+              className={`gg-branded-switch-side ${!store.useRedBlackSettingsTheme ? "is-active" : ""}`.trim()}
+              data-testid="settings-theme-apple-logo"
+              title={t("settings.customization.settingsTheme.appleTitle")}
+              aria-hidden="true"
+            >
+              <AppleLogoSlot size={16} />
+            </span>
+
+            <PillSwitch
+              label={t("settings.customization.settingsTheme.title")}
+              testId="customization-settings-theme-switch"
+              checked={store.useRedBlackSettingsTheme}
+              onChange={(next) => void store.persistShellPatch({ useRedBlackSettingsTheme: next })}
+            />
+
+            <span
+              className={`gg-branded-switch-side ${store.useRedBlackSettingsTheme ? "is-active" : ""}`.trim()}
+              data-testid="settings-theme-app-logo"
+              title={t("settings.customization.settingsTheme.ggshellTitle")}
+              aria-hidden="true"
+            >
+              <GgshellAppLogoIcon size={18} />
+            </span>
+          </div>
+        </div>
+      </div>
     </div>
   );
 }

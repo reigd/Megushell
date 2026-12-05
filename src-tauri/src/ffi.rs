@@ -446,6 +446,23 @@ extern "C" {
         args_utf8: *const c_char,
         enabled: u8,
     ) -> GgResult;
+    pub fn gg_get_current_user_sid(out_buf: *mut c_char, cap: u32) -> GgResult;
+    pub fn gg_get_scheduled_autostart(
+        task_name_utf8: *const c_char,
+        out_enabled: *mut u8,
+    ) -> GgResult;
+    pub fn gg_set_scheduled_autostart(
+        task_name_utf8: *const c_char,
+        user_sid_utf8: *const c_char,
+        exe_utf8: *const c_char,
+        args_utf8: *const c_char,
+        enabled: u8,
+    ) -> GgResult;
+    pub fn gg_enable_arso_restart_apps(user_sid_utf8: *const c_char) -> GgResult;
+    pub fn gg_register_app_restart(args_utf8: *const c_char) -> GgResult;
+    pub fn gg_unregister_app_restart();
+    pub fn gg_set_process_startup_priority(boost: u8) -> GgResult;
+    pub fn gg_run_elevated_self(args_utf8: *const c_char, out_exit_code: *mut u32) -> GgResult;
 
     pub fn gg_position_window(
         hwnd: isize,
@@ -569,6 +586,83 @@ pub fn restore_taskbar_safe(flag_path: &Path) {
             let _ = gg_taskbar_restore(c.as_ptr());
         }
     }
+}
+
+pub fn get_current_user_sid() -> AppResult<String> {
+    let mut buf = [0 as c_char; 256];
+    // SAFETY: `buf` is a valid mutable stack buffer of length 256.
+    let res = unsafe { gg_get_current_user_sid(buf.as_mut_ptr(), buf.len() as u32) };
+    check_result(res)?;
+    Ok(cstr_array_to_string(&buf))
+}
+
+pub fn get_scheduled_autostart(task_name: &str) -> AppResult<bool> {
+    let c_name = to_cstring(task_name)?;
+    let mut enabled: u8 = 0;
+    // SAFETY: Valid pointers for duration of call.
+    let res = unsafe { gg_get_scheduled_autostart(c_name.as_ptr(), &mut enabled) };
+    check_result(res)?;
+    Ok(enabled != 0)
+}
+
+pub fn set_scheduled_autostart(
+    task_name: &str,
+    user_sid: &str,
+    exe: &str,
+    args: &str,
+    enabled: bool,
+) -> AppResult<()> {
+    let c_name = to_cstring(task_name)?;
+    let c_sid = to_cstring(user_sid)?;
+    let c_exe = to_cstring(exe)?;
+    let c_args = to_cstring(args)?;
+    // SAFETY: Valid NUL-terminated UTF-8 pointers for duration of call.
+    let res = unsafe {
+        gg_set_scheduled_autostart(
+            c_name.as_ptr(),
+            c_sid.as_ptr(),
+            c_exe.as_ptr(),
+            c_args.as_ptr(),
+            u8::from(enabled),
+        )
+    };
+    check_result(res)
+}
+
+pub fn enable_arso_restart_apps(user_sid: &str) -> AppResult<()> {
+    let c_sid = to_cstring(user_sid)?;
+    // SAFETY: Valid NUL-terminated UTF-8 pointer for duration of call.
+    let res = unsafe { gg_enable_arso_restart_apps(c_sid.as_ptr()) };
+    check_result(res)
+}
+
+pub fn register_app_restart(args: &str) -> AppResult<()> {
+    let c_args = to_cstring(args)?;
+    // SAFETY: Valid NUL-terminated UTF-8 pointer for duration of call.
+    let res = unsafe { gg_register_app_restart(c_args.as_ptr()) };
+    check_result(res)
+}
+
+pub fn unregister_app_restart() {
+    // SAFETY: Process-global Win32 restart unregistration.
+    unsafe {
+        gg_unregister_app_restart();
+    }
+}
+
+pub fn set_process_startup_priority(boost: bool) -> AppResult<()> {
+    // SAFETY: Sets current process priority class.
+    let res = unsafe { gg_set_process_startup_priority(u8::from(boost)) };
+    check_result(res)
+}
+
+pub fn run_elevated_self(args: &str) -> AppResult<u32> {
+    let c_args = to_cstring(args)?;
+    let mut exit_code: u32 = 1;
+    // SAFETY: Valid NUL-terminated UTF-8 string and out pointer.
+    let res = unsafe { gg_run_elevated_self(c_args.as_ptr(), &mut exit_code) };
+    check_result(res)?;
+    Ok(exit_code)
 }
 
 #[cfg(test)]

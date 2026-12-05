@@ -1,7 +1,8 @@
 param(
     [switch]$DryRun,
     [switch]$KeepRunning,
-    [switch]$NoExplorerRestart
+    [switch]$NoExplorerRestart,
+    [switch]$RemoveAutostart
 )
 
 $ErrorActionPreference = "Stop"
@@ -169,10 +170,37 @@ if (-not $NoExplorerRestart -and -not $sessionExplorer) {
     Write-Host "[5/5] Windows Explorer already running (or -NoExplorerRestart specified)."
 }
 
-# Also clear optional GGShell HKCU\Run autostart if caller wants manual verification
-$runProps = Get-ItemProperty -Path $RunPath -ErrorAction SilentlyContinue
-if ($null -ne $runProps -and $null -ne $runProps.PSObject.Properties["GGShell"]) {
-    Write-Host "[Info] HKCU Run autostart is currently enabled ($($runProps.GGShell)). Toggle off in Settings if unwanted."
+# Also report or clean up GGShell autostart (Scheduled Task + HKCU\Run)
+$taskPresent = $false
+try {
+    $ts = New-Object -ComObject Schedule.Service
+    $ts.Connect()
+    $null = $ts.GetFolder("\").GetTask("GGShell")
+    $taskPresent = $true
+} catch {
+    $taskPresent = $false
+}
+
+if ($RemoveAutostart) {
+    if ($taskPresent) {
+        Write-Host "[Info] Removing Scheduled Task '\GGShell'"
+        if (-not $DryRun) {
+            & schtasks.exe /Delete /TN "\GGShell" /F 2>$null | Out-Null
+        }
+    }
+    if (Get-ItemProperty -Path $RunPath -Name "GGShell" -ErrorAction SilentlyContinue) {
+        Write-Host "[Info] Removing HKCU Run 'GGShell'"
+        if (-not $DryRun) {
+            Remove-ItemProperty -Path $RunPath -Name "GGShell" -Force -ErrorAction SilentlyContinue
+        }
+    }
+} else {
+    $runProps = Get-ItemProperty -Path $RunPath -ErrorAction SilentlyContinue
+    if ($taskPresent) {
+        Write-Host "[Info] Fast autostart Scheduled Task '\GGShell' is currently enabled. Pass -RemoveAutostart or toggle off in Settings if unwanted."
+    } elseif ($null -ne $runProps -and $null -ne $runProps.PSObject.Properties["GGShell"]) {
+        Write-Host "[Info] HKCU Run autostart is currently enabled ($($runProps.GGShell)). Toggle off in Settings if unwanted."
+    }
 }
 
 Write-Host "[GGShell Recovery] Done."

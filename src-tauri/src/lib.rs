@@ -8,15 +8,41 @@ use state::AppState;
 use std::path::PathBuf;
 use tauri::{Emitter, Manager, WebviewUrl, WebviewWindowBuilder};
 
-fn ensure_webview2_memory_flags() {
-    let existing = std::env::var("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS").unwrap_or_default();
+fn merge_webview2_browser_args(existing: &str) -> String {
     let mut parts: Vec<String> = existing.split_whitespace().map(str::to_string).collect();
     for flag in ["--process-per-site", "--renderer-process-limit=1"] {
         if !parts.iter().any(|p| p == flag) {
             parts.push(flag.to_string());
         }
     }
-    std::env::set_var("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", parts.join(" "));
+    const OCCLUSION_FEATURE: &str = "CalculateNativeWinOcclusion";
+    const DISABLE_FEATURES_PREFIX: &str = "--disable-features=";
+    if let Some(existing_disable) = parts
+        .iter_mut()
+        .find(|p| p.starts_with(DISABLE_FEATURES_PREFIX))
+    {
+        let raw_list = &existing_disable[DISABLE_FEATURES_PREFIX.len()..];
+        let has_occlusion = raw_list
+            .split(',')
+            .any(|feat| feat.trim() == OCCLUSION_FEATURE);
+        if !has_occlusion {
+            if raw_list.trim().is_empty() {
+                *existing_disable = format!("{DISABLE_FEATURES_PREFIX}{OCCLUSION_FEATURE}");
+            } else {
+                existing_disable.push(',');
+                existing_disable.push_str(OCCLUSION_FEATURE);
+            }
+        }
+    } else {
+        parts.push(format!("{DISABLE_FEATURES_PREFIX}{OCCLUSION_FEATURE}"));
+    }
+    parts.join(" ")
+}
+
+fn ensure_webview2_memory_flags() {
+    let existing = std::env::var("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS").unwrap_or_default();
+    let merged = merge_webview2_browser_args(&existing);
+    std::env::set_var("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", merged);
 }
 
 fn ensure_main_window(app: &tauri::AppHandle) -> tauri::Result<()> {
@@ -53,6 +79,97 @@ pub fn restore_taskbar_cli() -> i32 {
     let flag_file = default_app_data_dir().join("taskbar_hidden.flag");
     ffi::restore_taskbar_safe(&flag_file);
     println!("GGShell: taskbar restored and flag cleared.");
+    0
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AutostartCliArgs {
+    pub exe_override: Option<String>,
+    pub user_sid_override: Option<String>,
+}
+
+pub fn parse_autostart_cli_args(args: &[String]) -> AutostartCliArgs {
+    let mut exe_override = None;
+    let mut user_sid_override = None;
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--autostart-exe" => {
+                if let Some(val) = args.get(i + 1) {
+                    if !val.trim().is_empty() {
+                        exe_override = Some(val.clone());
+                    }
+                    i += 2;
+                    continue;
+                }
+            }
+            "--autostart-user-sid" => {
+                if let Some(val) = args.get(i + 1) {
+                    if !val.trim().is_empty() {
+                        user_sid_override = Some(val.clone());
+                    }
+                    i += 2;
+                    continue;
+                }
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    AutostartCliArgs {
+        exe_override,
+        user_sid_override,
+    }
+}
+
+pub fn install_autostart_cli(args: &[String]) -> i32 {
+    let parsed = parse_autostart_cli_args(args);
+    let exe_str = match parsed.exe_override {
+        Some(v) => v,
+        None => match std::env::current_exe() {
+            Ok(p) => {
+                let raw = p.to_string_lossy();
+                raw.strip_prefix(r"\\?\").unwrap_or(&raw).to_string()
+            }
+            Err(err) => {
+                eprintln!("GGShell: failed to resolve current_exe: {err}");
+                return 1;
+            }
+        },
+    };
+    let current_sid = ffi::get_current_user_sid().unwrap_or_default();
+    let target_sid = parsed
+        .user_sid_override
+        .unwrap_or_else(|| current_sid.clone());
+
+    if let Err(err) =
+        ffi::set_scheduled_autostart("GGShell", &target_sid, &exe_str, "--desktop", true)
+    {
+        eprintln!("GGShell: failed to register scheduled autostart: {err}");
+        return 1;
+    }
+    let _ = ffi::enable_arso_restart_apps(&target_sid);
+    if !current_sid.is_empty() && (target_sid.is_empty() || target_sid == current_sid) {
+        if let (Ok(c_name), Ok(c_empty)) = (ffi::to_cstring("GGShell"), ffi::to_cstring("")) {
+            // SAFETY: Removes legacy HKCU Run entry for the matching user once Task Scheduler is active.
+            unsafe {
+                let _ = ffi::gg_set_shell_autostart(
+                    c_name.as_ptr(),
+                    c_empty.as_ptr(),
+                    c_empty.as_ptr(),
+                    0,
+                );
+            }
+        }
+    }
+    0
+}
+
+pub fn uninstall_autostart_cli() -> i32 {
+    if let Err(err) = ffi::set_scheduled_autostart("GGShell", "", "", "", false) {
+        eprintln!("GGShell: failed to remove scheduled autostart: {err}");
+        return 1;
+    }
     0
 }
 
@@ -284,6 +401,21 @@ fn apply_launch_intent(app: &tauri::AppHandle, intent: &LaunchIntent, flag_file:
         let _ = menubar_commands::ensure_menubar_overlay_windows_internal(app, true, 24.0);
     }
 
+    if intent.start_menubar || intent.start_dock {
+        let _ = ffi::set_process_startup_priority(true);
+        let _ = ffi::register_app_restart("--desktop");
+        let handle = app.clone();
+        drop(tauri::async_runtime::spawn_blocking(move || {
+            std::thread::sleep(std::time::Duration::from_millis(1500));
+            let handle_main = handle.clone();
+            let _ = handle.run_on_main_thread(move || {
+                let _ = commands::prewarm_popover_window(&handle_main);
+            });
+            std::thread::sleep(std::time::Duration::from_millis(2500));
+            let _ = ffi::set_process_startup_priority(false);
+        }));
+    }
+
     if let Some(pane) = &intent.open_settings {
         let handle = app.clone();
         let pane_cloned = pane.clone();
@@ -408,6 +540,7 @@ pub fn run() {
             commands::get_pending_dock_menu_payload,
             commands::close_popover_window,
             commands::reveal_popover_window,
+            commands::finish_popover_prewarm,
             commands::dispatch_dock_menu_action,
             commands::open_dock_drag_ghost,
             commands::get_pending_dock_drag_ghost,
@@ -471,6 +604,7 @@ pub fn run() {
                 ffi::gg_stop_tray_monitor();
                 ffi::gg_appbar_remove_all();
             }
+            ffi::unregister_app_restart();
             ffi::restore_taskbar_safe(&exit_flag);
             // SAFETY: Clean shutdown of taskbar watcher and glass GPU runtime.
             unsafe {
@@ -578,5 +712,41 @@ mod tests {
         );
         assert!(dock_keep_tb.start_dock);
         assert!(!dock_keep_tb.hide_taskbar);
+    }
+
+    #[test]
+    fn webview2_browser_args_disable_native_occlusion_without_clobbering_existing() {
+        let from_empty = merge_webview2_browser_args("");
+        assert_eq!(
+            from_empty,
+            "--process-per-site --renderer-process-limit=1 --disable-features=CalculateNativeWinOcclusion"
+        );
+
+        let with_existing = merge_webview2_browser_args("--disable-features=FooBar --some-flag");
+        assert_eq!(
+            with_existing,
+            "--disable-features=FooBar,CalculateNativeWinOcclusion --some-flag --process-per-site --renderer-process-limit=1"
+        );
+
+        let idempotent = merge_webview2_browser_args(&with_existing);
+        assert_eq!(idempotent, with_existing);
+    }
+
+    #[test]
+    fn parse_autostart_cli_args_extracts_exe_and_sid() {
+        let empty = parse_autostart_cli_args(&s(&["ggshell.exe", "--install-autostart"]));
+        assert_eq!(empty.exe_override, None);
+        assert_eq!(empty.user_sid_override, None);
+
+        let full = parse_autostart_cli_args(&s(&[
+            "ggshell.exe",
+            "--install-autostart",
+            "--autostart-exe",
+            r"D:\App\ggshell.exe",
+            "--autostart-user-sid",
+            "S-1-5-21-1000",
+        ]));
+        assert_eq!(full.exe_override.as_deref(), Some(r"D:\App\ggshell.exe"));
+        assert_eq!(full.user_sid_override.as_deref(), Some("S-1-5-21-1000"));
     }
 }

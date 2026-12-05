@@ -77,6 +77,7 @@ export function MenuBarWindowApp() {
   const [edgeHovered, setEdgeHovered] = useState(false);
   const [gameOverlayReveal, setGameOverlayReveal] = useState(false);
   const [staticWallpaperUrl, setStaticWallpaperUrl] = useState<string | null>(null);
+  const [barReady, setBarReady] = useState<boolean>(() => !bridge.isNative);
 
   const edgeHideTimerRef = useRef<number | null>(null);
   const lastRectSigRef = useRef<string>("__init__");
@@ -107,7 +108,6 @@ export function MenuBarWindowApp() {
 
   useEffect(() => {
     document.body.className = "mode-overlay";
-    void store.syncFromSystem();
   }, []);
 
   const sampleTopLuminanceNow = useCallback(
@@ -186,7 +186,18 @@ export function MenuBarWindowApp() {
 
   useEffect(() => {
     let alive = true;
-    void refreshSystemTelemetry();
+    const readySafetyTimer = bridge.isNative
+      ? window.setTimeout(() => {
+          if (alive) setBarReady(true);
+        }, 450)
+      : null;
+
+    void Promise.all([
+      useAppearanceStore.getState().syncFromSystem().catch(() => {}),
+      refreshSystemTelemetry(),
+    ]).finally(() => {
+      if (alive) setBarReady(true);
+    });
     void bridge
       .enumerateWindows(false)
       .then((wins) => {
@@ -476,6 +487,7 @@ export function MenuBarWindowApp() {
 
     return () => {
       alive = false;
+      if (readySafetyTimer !== null) window.clearTimeout(readySafetyTimer);
       if (fsDebounceTimer !== null) window.clearTimeout(fsDebounceTimer);
       if (lumDebounceTimer !== null) window.clearTimeout(lumDebounceTimer);
       if (winDebounceTimer !== null) window.clearTimeout(winDebounceTimer);
@@ -995,6 +1007,8 @@ export function MenuBarWindowApp() {
         position: "relative",
         background: "transparent",
         overflow: "hidden",
+        opacity: barReady ? 1 : 0,
+        pointerEvents: barReady ? "auto" : "none",
       }}
       onMouseEnter={() => {
         if (edgeHideTimerRef.current !== null) {

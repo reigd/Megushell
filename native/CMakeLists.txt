@@ -61,6 +61,7 @@ target_link_libraries(shellcore PUBLIC
   iphlpapi
   ws2_32
   powrprof
+  taskschd
 )
 
 install(TARGETS shellcore ARCHIVE DESTINATION lib)

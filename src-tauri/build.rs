@@ -74,6 +74,7 @@ fn main() {
         "../scripts/restore-explorer.ps1",
         "../scripts/restore-explorer.bat",
         "../scripts/enable-shell-mode.ps1",
+        "../scripts/enable-fast-autostart.ps1",
         "../scripts/ggshell-sandbox.wsb",
         "../scripts/sandbox-test-shell-mode.ps1",
     ];
@@ -165,6 +166,7 @@ fn main() {
         "iphlpapi",
         "ws2_32",
         "powrprof",
+        "taskschd",
     ] {
         println!("cargo:rustc-link-lib=dylib={sys_lib}");
     }

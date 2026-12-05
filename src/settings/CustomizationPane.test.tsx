@@ -41,6 +41,7 @@ describe("CustomizationPane & Settings tab", () => {
       useCustomMenuBarLogo: false,
       showMenuBarHoverPill: false,
       collapseTrayIcons: false,
+      useRedBlackSettingsTheme: true,
       reduceMotion: true,
       language: "en",
     });
@@ -387,5 +388,57 @@ describe("CustomizationPane & Settings tab", () => {
     const inputBtn = container.querySelector('[data-trigger-key="input-source"]') as HTMLElement;
     expect(drawerBtn).toBeTruthy();
     expect(drawerBtn.nextElementSibling).toBe(inputBtn);
+  });
+
+  it("defaults 'Red-on-black settings theme' to ON (GGShell logo on right, Apple on left), toggles SettingsShellView theme class, persists, and translates RU/UK", async () => {
+    const onPaneChange = vi.fn();
+    const { container, rerender } = render(
+      <SettingsShellView pane="customization" onPaneChange={onPaneChange} />,
+    );
+
+    expect(screen.getByText("Red-on-black settings theme")).toBeTruthy();
+    const sw = screen.getByTestId("customization-settings-theme-switch");
+    const appleLogo = screen.getByTestId("settings-theme-apple-logo");
+    const appLogo = screen.getByTestId("settings-theme-app-logo");
+    const win = container.querySelector(".gg-settings-window") as HTMLElement;
+
+    expect(sw.getAttribute("aria-label")).toBe("Red-on-black settings theme");
+    expect(sw.getAttribute("aria-checked")).toBe("true");
+    expect(appleLogo.className).not.toContain("is-active");
+    expect(appLogo.className).toContain("is-active");
+    expect(win.className).toContain("gg-settings-red-black");
+    expect(win.getAttribute("data-settings-theme")).toBe("red-black");
+
+    fireEvent.click(sw);
+
+    await waitFor(async () => {
+      expect(sw.getAttribute("aria-checked")).toBe("false");
+      expect(appleLogo.className).toContain("is-active");
+      expect(appLogo.className).not.toContain("is-active");
+      expect(win.className).not.toContain("gg-settings-red-black");
+      expect(win.getAttribute("data-settings-theme")).toBe("classic");
+      const saved = await getNativeBridge().getShellSettings();
+      expect(saved.useRedBlackSettingsTheme).toBe(false);
+    });
+
+    fireEvent.click(sw);
+
+    await waitFor(async () => {
+      expect(sw.getAttribute("aria-checked")).toBe("true");
+      expect(appleLogo.className).not.toContain("is-active");
+      expect(appLogo.className).toContain("is-active");
+      expect(win.className).toContain("gg-settings-red-black");
+      expect(win.getAttribute("data-settings-theme")).toBe("red-black");
+      const saved = await getNativeBridge().getShellSettings();
+      expect(saved.useRedBlackSettingsTheme).toBe(true);
+    });
+
+    useAppearanceStore.setState({ language: "ru" });
+    rerender(<SettingsShellView pane="customization" onPaneChange={onPaneChange} />);
+    expect(screen.getByText("Красно-чёрная тема настроек")).toBeTruthy();
+
+    useAppearanceStore.setState({ language: "uk" });
+    rerender(<SettingsShellView pane="customization" onPaneChange={onPaneChange} />);
+    expect(screen.getByText("Червоно-чорна тема налаштувань")).toBeTruthy();
   });
 });

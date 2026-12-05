@@ -109,12 +109,29 @@ describe("PopoverWindowApp two-stage reveal synchronization", () => {
       y: 8,
       toJSON: () => ({}),
     }));
-    useAppearanceStore.setState({ reduceMotion: false, reduceTransparency: false });
+    useAppearanceStore.setState({
+      reduceMotion: false,
+      reduceTransparency: false,
+      systemDarkMode: false,
+      themePreference: "auto",
+      liquidGlass: 0.5,
+      language: "en",
+      syncedFromNative: false,
+    });
   });
 
   afterEach(() => {
     cleanup();
     vi.restoreAllMocks();
+    useAppearanceStore.setState({
+      reduceMotion: false,
+      reduceTransparency: false,
+      systemDarkMode: false,
+      themePreference: "auto",
+      liquidGlass: 0.5,
+      language: "en",
+      syncedFromNative: false,
+    });
   });
 
   async function flushOneFrame(nowMs: number) {
@@ -128,7 +145,10 @@ describe("PopoverWindowApp two-stage reveal synchronization", () => {
     });
   }
 
-  function setupNativeBridge() {
+  function setupNativeBridge(overrides?: {
+    getSystemAppearance?: NativeBridge["getSystemAppearance"];
+    getShellSettings?: NativeBridge["getShellSettings"];
+  }) {
     const shellListeners = new Set<(payload: ShellPopoverPayload) => void>();
     const closeReqListeners = new Set<() => void>();
     const ghostListeners = new Set<(payload: DockDragGhostPayload) => void>();
@@ -142,14 +162,18 @@ describe("PopoverWindowApp two-stage reveal synchronization", () => {
       });
     });
     const revealSpy = vi.fn().mockResolvedValue(undefined);
+    const finishPrewarmSpy = vi.fn().mockResolvedValue(undefined);
     const beginCloseSpy = vi.fn().mockResolvedValue(undefined);
     const setClickThroughSpy = vi.fn().mockResolvedValue(undefined);
     const notifyGhostReadySpy = vi.fn().mockResolvedValue(undefined);
     const closeGhostSpy = vi.fn().mockResolvedValue(undefined);
 
+    const baseMock = createMockNativeBridge();
     const mockBridge: NativeBridge = {
-      ...createMockNativeBridge(),
+      ...baseMock,
       isNative: true,
+      getSystemAppearance: overrides?.getSystemAppearance ?? baseMock.getSystemAppearance,
+      getShellSettings: overrides?.getShellSettings ?? baseMock.getShellSettings,
       getPendingDockMenuPayload: vi.fn().mockResolvedValue(null),
       getPendingShellPopover: vi.fn().mockResolvedValue(null),
       getPendingDockDragGhost: vi.fn().mockResolvedValue(null),
@@ -175,6 +199,7 @@ describe("PopoverWindowApp two-stage reveal synchronization", () => {
       }),
       syncWindowBackdropBlurRects: syncBlurSpy,
       revealPopoverWindow: revealSpy,
+      finishPopoverPrewarm: finishPrewarmSpy,
       beginCloseShellPopover: beginCloseSpy,
       setWindowClickThroughRects: setClickThroughSpy,
       notifyDockDragGhostReady: notifyGhostReadySpy,
@@ -186,6 +211,7 @@ describe("PopoverWindowApp two-stage reveal synchronization", () => {
     return {
       syncBlurSpy,
       revealSpy,
+      finishPrewarmSpy,
       beginCloseSpy,
       setClickThroughSpy,
       notifyGhostReadySpy,
@@ -441,5 +467,139 @@ describe("PopoverWindowApp two-stage reveal synchronization", () => {
     expect(container.querySelector(".gg-dock-drag-ghost-stage")).toBeNull();
 
     vi.useRealTimers();
+  });
+
+  it("hydrates settingsSnapshot synchronously when opening a shell popover", async () => {
+    const never = new Promise<never>(() => {});
+    const harness = setupNativeBridge({
+      getSystemAppearance: () => never,
+      getShellSettings: () => never,
+    });
+    render(<PopoverWindowApp />);
+
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    const basePayload = makeMenuPayload(10);
+    await harness.emitShellPayload({
+      ...basePayload,
+      settingsSnapshot: {
+        ...useAppearanceStore.getState().toShellSettingsDto(),
+        language: "ru",
+        liquidGlass: 0.8,
+        themePreference: "dark",
+      },
+    });
+
+    const state = useAppearanceStore.getState();
+    expect(state.language).toBe("ru");
+    expect(state.liquidGlass).toBe(0.8);
+    expect(state.themePreference).toBe("dark");
+  });
+
+  it("does not cancel or delay Stage 1 reveal when syncFromSystem resolves mid-Stage 1", async () => {
+    let resolveSysApp!: (v: Awaited<ReturnType<NativeBridge["getSystemAppearance"]>>) => void;
+    let resolveShellSettings!: (v: Awaited<ReturnType<NativeBridge["getShellSettings"]>>) => void;
+    const baseSettings = useAppearanceStore.getState().toShellSettingsDto();
+
+    const harness = setupNativeBridge({
+      getSystemAppearance: () =>
+        new Promise((resolve) => {
+          resolveSysApp = resolve;
+        }),
+      getShellSettings: () =>
+        new Promise((resolve) => {
+          resolveShellSettings = resolve;
+        }),
+    });
+    render(<PopoverWindowApp />);
+
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    await harness.emitShellPayload(makeMenuPayload(11));
+
+    const enabledBlurCallCount = () =>
+      harness.syncBlurSpy.mock.calls.filter((c) => Boolean(c[1]?.enabled)).length;
+
+    // Stage 1 rAF starts blur sync while still waiting on syncFromSystem.
+    await flushOneFrame(16);
+    expect(enabledBlurCallCount()).toBe(1);
+    expect(harness.revealSpy).not.toHaveBeenCalled();
+
+    // Hydrate system appearance + shell settings mid-Stage 1 (flips theme & liquidGlass).
+    await act(async () => {
+      resolveSysApp({
+        darkMode: true,
+        reduceTransparency: false,
+        reduceMotion: false,
+        accentHex: "#0a84ff",
+        textScale: 1,
+      });
+      resolveShellSettings({
+        ...baseSettings,
+        liquidGlass: 0.75,
+        language: "uk",
+      });
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    // Resolving blur sync commits openReady=true without Stage 1 restarting.
+    await harness.resolveBlurSync();
+    expect(harness.revealSpy).not.toHaveBeenCalled();
+
+    await flushOneFrame(32);
+    expect(harness.revealSpy).not.toHaveBeenCalled();
+
+    await flushOneFrame(48);
+    expect(harness.revealSpy).toHaveBeenCalledTimes(1);
+    expect(harness.revealSpy).toHaveBeenCalledWith(
+      11,
+      expect.objectContaining({ springEnabled: true, originYNorm: 0 })
+    );
+    expect(enabledBlurCallCount()).toBe(1);
+  });
+
+  it("completes prewarm when idle and aborts prewarm if a popover opens before completion", async () => {
+    const harness = setupNativeBridge();
+    const { container } = render(<PopoverWindowApp />);
+
+    expect(container.querySelector(".gg-popover-prewarm-probe")).toBeTruthy();
+
+    // Flush syncFromSystem + Promise.all microtasks, then 2 rAFs for the prewarm paint.
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    await flushOneFrame(16);
+    expect(harness.finishPrewarmSpy).not.toHaveBeenCalled();
+    await flushOneFrame(32);
+    expect(harness.finishPrewarmSpy).toHaveBeenCalledTimes(1);
+    expect(container.querySelector(".gg-popover-prewarm-probe")).toBeNull();
+
+    cleanup();
+
+    // If a real popover payload arrives mid-prewarm, finishPopoverPrewarm must not fire.
+    const harness2 = setupNativeBridge();
+    render(<PopoverWindowApp />);
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    await flushOneFrame(16);
+    expect(harness2.finishPrewarmSpy).not.toHaveBeenCalled();
+
+    await harness2.emitShellPayload(makeMenuPayload(12));
+    await flushOneFrame(32);
+    await harness2.resolveBlurSync();
+    await flushOneFrame(48);
+    await flushOneFrame(64);
+    expect(harness2.finishPrewarmSpy).not.toHaveBeenCalled();
+    expect(harness2.revealSpy).toHaveBeenCalledTimes(1);
   });
 });

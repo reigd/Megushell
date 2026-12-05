@@ -45,6 +45,7 @@ export interface AppearanceState {
   showMenuBarBackground: boolean;
   useCustomMenuBarLogo: boolean;
   showMenuBarHoverPill: boolean;
+  useRedBlackSettingsTheme: boolean;
   menuBarAutohide: MenuBarAutohideMode;
   showClockSeconds: boolean;
   clockUse24h: boolean;
@@ -80,6 +81,7 @@ export interface AppearanceState {
   setShowMenuBarBackground: (enabled: boolean) => void;
   setUseCustomMenuBarLogo: (enabled: boolean) => void;
   setShowMenuBarHoverPill: (enabled: boolean) => void;
+  setUseRedBlackSettingsTheme: (enabled: boolean) => void;
   setMenuBarAutohide: (mode: MenuBarAutohideMode) => void;
   setShowClockSeconds: (enabled: boolean) => void;
   setClockUse24h: (enabled: boolean) => void;
@@ -127,6 +129,7 @@ function extractShellSettings(s: AppearanceState): ShellSettings {
     showMenuBarBackground: s.showMenuBarBackground,
     useCustomMenuBarLogo: s.useCustomMenuBarLogo,
     showMenuBarHoverPill: s.showMenuBarHoverPill,
+    useRedBlackSettingsTheme: s.useRedBlackSettingsTheme,
     menuBarAutohide: s.menuBarAutohide,
     showClockSeconds: s.showClockSeconds,
     clockUse24h: s.clockUse24h,
@@ -163,6 +166,7 @@ export const useAppearanceStore = create<AppearanceState>((set, get) => ({
   showMenuBarBackground: false,
   useCustomMenuBarLogo: false,
   showMenuBarHoverPill: false,
+  useRedBlackSettingsTheme: true,
   menuBarAutohide: "fullscreen",
   showClockSeconds: false,
   clockUse24h: false,
@@ -198,6 +202,7 @@ export const useAppearanceStore = create<AppearanceState>((set, get) => ({
   setShowMenuBarBackground: (showMenuBarBackground) => set({ showMenuBarBackground }),
   setUseCustomMenuBarLogo: (useCustomMenuBarLogo) => set({ useCustomMenuBarLogo }),
   setShowMenuBarHoverPill: (showMenuBarHoverPill) => set({ showMenuBarHoverPill }),
+  setUseRedBlackSettingsTheme: (useRedBlackSettingsTheme) => set({ useRedBlackSettingsTheme }),
   setMenuBarAutohide: (menuBarAutohide) => set({ menuBarAutohide }),
   setShowClockSeconds: (showClockSeconds) => set({ showClockSeconds }),
   setClockUse24h: (clockUse24h) => set({ clockUse24h }),
@@ -235,6 +240,7 @@ export const useAppearanceStore = create<AppearanceState>((set, get) => ({
       showMenuBarBackground: settings.showMenuBarBackground,
       useCustomMenuBarLogo: settings.useCustomMenuBarLogo ?? false,
       showMenuBarHoverPill: settings.showMenuBarHoverPill ?? false,
+      useRedBlackSettingsTheme: settings.useRedBlackSettingsTheme ?? true,
       menuBarAutohide: settings.menuBarAutohide,
       showClockSeconds: settings.showClockSeconds,
       clockUse24h: settings.clockUse24h,
@@ -276,6 +282,7 @@ export const useAppearanceStore = create<AppearanceState>((set, get) => ({
       showMenuBarBackground: nextDto.showMenuBarBackground,
       useCustomMenuBarLogo: nextDto.useCustomMenuBarLogo ?? false,
       showMenuBarHoverPill: nextDto.showMenuBarHoverPill ?? false,
+      useRedBlackSettingsTheme: nextDto.useRedBlackSettingsTheme ?? true,
       menuBarAutohide: nextDto.menuBarAutohide,
       showClockSeconds: nextDto.showClockSeconds,
       clockUse24h: nextDto.clockUse24h,
@@ -330,6 +337,7 @@ export const useAppearanceStore = create<AppearanceState>((set, get) => ({
         showMenuBarBackground: shell.showMenuBarBackground,
         useCustomMenuBarLogo: shell.useCustomMenuBarLogo ?? false,
         showMenuBarHoverPill: shell.showMenuBarHoverPill ?? false,
+        useRedBlackSettingsTheme: shell.useRedBlackSettingsTheme ?? true,
         menuBarAutohide: shell.menuBarAutohide,
         showClockSeconds: shell.showClockSeconds,
         clockUse24h: shell.clockUse24h,
@@ -398,6 +406,7 @@ export function attachRootAppearanceSync(): () => void {
     initialState.themePreference,
     initialState.systemDarkMode
   );
+  let lastRedBlackSettingsTheme = initialState.useRedBlackSettingsTheme;
   let wasSyncedFromNative = initialState.syncedFromNative;
   let transitionTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -419,22 +428,29 @@ export function attachRootAppearanceSync(): () => void {
     applyStaticPrefs(s);
 
     const nextEffectiveTheme = resolveEffectiveTheme(s.themePreference, s.systemDarkMode);
+    const nextRedBlackSettingsTheme = s.useRedBlackSettingsTheme;
     const isInitialNativeHydration = !wasSyncedFromNative && s.syncedFromNative;
     wasSyncedFromNative = s.syncedFromNative;
 
     if (s.reduceMotion) {
       lastEffectiveTheme = nextEffectiveTheme;
+      lastRedBlackSettingsTheme = nextRedBlackSettingsTheme;
       clearTransitionClass();
       return;
     }
 
     if (isInitialNativeHydration) {
       lastEffectiveTheme = nextEffectiveTheme;
+      lastRedBlackSettingsTheme = nextRedBlackSettingsTheme;
       return;
     }
 
-    if (nextEffectiveTheme !== lastEffectiveTheme) {
+    if (
+      nextEffectiveTheme !== lastEffectiveTheme ||
+      nextRedBlackSettingsTheme !== lastRedBlackSettingsTheme
+    ) {
       lastEffectiveTheme = nextEffectiveTheme;
+      lastRedBlackSettingsTheme = nextRedBlackSettingsTheme;
       if (transitionTimer !== null) {
         clearTimeout(transitionTimer);
       }
