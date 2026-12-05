@@ -1808,6 +1808,41 @@ describe("DockBar backdrop mode", () => {
     expect(trashImg?.getAttribute("src")).toBeTruthy();
   });
 
+  it("renders the macOS 27 Golden Gate Finder icon image unplated inside .gg-dock-finder-frame", () => {
+    const { container } = render(
+      <DockBar
+        entries={BASE_ENTRIES}
+        settings={BASE_SETTINGS}
+        slider={0.5}
+        theme="dark"
+        reduceTransparency={false}
+        reduceMotion={false}
+        launchingSlotIds={new Set()}
+        flashingSlotIds={new Set()}
+        poofs={[]}
+        isFullscreenHidden={false}
+        isD3dExclusive={false}
+        activeMenu={null}
+        onDismissMenu={() => {}}
+        onClickSlot={() => {}}
+        onOpenContextMenu={() => {}}
+        onMenuAction={() => {}}
+        onDropFiles={() => {}}
+        onReorderPinned={() => {}}
+        onRemovePinned={() => {}}
+      />,
+    );
+
+    const finderFrame = container.querySelector(".gg-dock-finder-frame");
+    expect(finderFrame).toBeTruthy();
+    expect(finderFrame?.classList.contains("gg-squircle-icon--plated")).toBe(false);
+
+    const finderImg = finderFrame?.querySelector("img.gg-dock-finder-img") as HTMLImageElement | null;
+    expect(finderImg).toBeTruthy();
+    expect(finderImg?.getAttribute("data-finder-icon")).toBe("macos27");
+    expect(finderImg?.getAttribute("src")).toBeTruthy();
+  });
+
   it("switches Trash icon between empty and full states and renders Empty Trash in DockContextMenu", async () => {
     const emptySrc = (() => {
       const { container } = render(

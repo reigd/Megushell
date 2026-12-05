@@ -65,8 +65,15 @@ export function DockSlotIcon({
     );
   }
 
+  if (item.kind === "finder" || item.iconKey === "finder") {
+    return (
+      <SquircleFrame size={size} fullBleed className="gg-dock-finder-frame">
+        <DockSampleIcon kind="finder" size={size} />
+      </SquircleFrame>
+    );
+  }
+
   if (
-    item.iconKey === "finder" ||
     item.iconKey === "browser" ||
     item.iconKey === "terminal" ||
     item.iconKey === "music" ||
@@ -78,14 +85,6 @@ export function DockSlotIcon({
     return (
       <SquircleFrame size={size} fullBleed={item.iconFullBleed}>
         <DockSampleIcon kind={item.iconKey} size={innerSize} />
-      </SquircleFrame>
-    );
-  }
-
-  if (item.kind === "finder") {
-    return (
-      <SquircleFrame size={size} fullBleed>
-        <DockSampleIcon kind="finder" size={size} />
       </SquircleFrame>
     );
   }

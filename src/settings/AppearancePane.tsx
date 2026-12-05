@@ -169,8 +169,8 @@ export function AppearancePane() {
               {(["finder", "browser", "terminal", "music"] as const).map((k) => (
                 <div
                   key={k}
-                  className="gg-squircle-icon"
-                  style={{ width: 28, height: 28, borderRadius: 7 }}
+                  className={k === "finder" ? "gg-squircle-icon gg-dock-finder-frame" : "gg-squircle-icon"}
+                  style={{ width: 28, height: 28, borderRadius: k === "finder" ? 0 : 7 }}
                 >
                   <DockSampleIcon kind={k} size={28} />
                 </div>

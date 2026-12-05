@@ -1,4 +1,5 @@
 import { useId, type SVGProps } from "react";
+import finderIconUrl from "./finder/finder.png";
 import trashEmptyUrl from "./trash/trash-empty.svg";
 import trashFullUrl from "./trash/trash-full.svg";
 
@@ -566,7 +567,7 @@ export function MediaPauseIcon({ size = 20, ...rest }: IconProps) {
 }
 
 /**
- * Sample non-proprietary Dock icons (Finder-slot, Browser, Terminal, Music, Settings, Legacy non-bleed, Trash).
+ * Dock icon slot renderer (Finder and Trash slots backed by finder/ and trash/; others are sample icons).
  */
 export function DockSampleIcon({
   kind,
@@ -579,22 +580,15 @@ export function DockSampleIcon({
 }) {
   if (kind === "finder") {
     return (
-      <svg width={size} height={size} viewBox="0 0 64 64" fill="none" aria-hidden="true">
-        <defs>
-          <linearGradient id="gg-finder-l" x1="0" y1="0" x2="0" y2="1">
-            <stop offset="0%" stopColor="#65c4ff" />
-            <stop offset="100%" stopColor="#1b6ef3" />
-          </linearGradient>
-          <linearGradient id="gg-finder-r" x1="0" y1="0" x2="1" y2="1">
-            <stop offset="0%" stopColor="#e8f6ff" />
-            <stop offset="100%" stopColor="#b8dcff" />
-          </linearGradient>
-        </defs>
-        <rect width="64" height="64" fill="url(#gg-finder-r)" />
-        <path d="M0 0H34C29.5 19 29.5 41 35 64H0V0Z" fill="url(#gg-finder-l)" />
-        <path d="M22 21V26M42 21V26" stroke="#102542" strokeWidth="3.2" strokeLinecap="round" />
-        <path d="M19.5 40C25.5 45.5 38.5 45.5 44.5 40" stroke="#102542" strokeWidth="3.2" strokeLinecap="round" />
-      </svg>
+      <img
+        src={finderIconUrl}
+        alt=""
+        width={size}
+        height={size}
+        draggable={false}
+        className="gg-dock-finder-img"
+        data-finder-icon="macos27"
+      />
     );
   }
   if (kind === "browser") {

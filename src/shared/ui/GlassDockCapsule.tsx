@@ -180,7 +180,13 @@ export function GlassDockCapsule({
                     <SquircleFrame
                       size={scaledSize}
                       fullBleed={entry.fullBleed}
-                      className={entry.icon === "trash" ? "gg-dock-trash-frame" : undefined}
+                      className={
+                        entry.icon === "trash"
+                          ? "gg-dock-trash-frame"
+                          : entry.icon === "finder"
+                            ? "gg-dock-finder-frame"
+                            : undefined
+                      }
                     >
                       <DockSampleIcon kind={entry.icon} size={scaledSize} />
                     </SquircleFrame>
